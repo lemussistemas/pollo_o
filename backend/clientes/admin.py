@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Cliente, Equipo, PuntoVenta
+from .models import AsignacionEquipo, Cliente, Equipo, PuntoVenta
 
 
 class EquipoInline(admin.TabularInline):
@@ -19,3 +19,10 @@ class ClienteAdmin(admin.ModelAdmin):
     list_filter = ("punto", "dia_ruta", "credito_habilitado", "activo")
     search_fields = ("nombre", "rtn", "codigo", "telefono")
     inlines = [EquipoInline]
+
+
+@admin.register(AsignacionEquipo)
+class AsignacionEquipoAdmin(admin.ModelAdmin):
+    list_display = ("sku", "nombre", "cliente_final", "serie", "toma", "fecha_instalacion")
+    list_filter = ("toma", "tipo", "marca")
+    search_fields = ("cliente_final", "serie", "sku", "nombre", "modelo")

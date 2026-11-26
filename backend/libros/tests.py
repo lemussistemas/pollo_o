@@ -1,9 +1,10 @@
 from datetime import datetime
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from django.test import TestCase
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from rest_framework.test import APIClient
 
 from accounts.seed import DEMO_PASSWORD, seed
@@ -170,7 +171,36 @@ class LibroApiTests(TestCase):
         self.assertEqual(documents.data["count"], 1)
         self.assertEqual(documents.data["results"][0]["numero"], "00030986")
 
+        exported = client.get("/api/libros/documentos/excel/", {"q": "emanuel", "condicion": "CREDITO"})
+        self.assertEqual(exported.status_code, 200)
+        self.assertIn("spreadsheet", exported["Content-Type"])
+        self.assertTrue(exported.content.startswith(b"PK"))
+        workbook = load_workbook(BytesIO(exported.content))
+        self.assertEqual(workbook.sheetnames, ["Resumen", "Documentos"])
+        self.assertEqual(workbook["Documentos"]["A5"].value, "Fecha")
+        self.assertIn("DocumentosLibro", workbook["Documentos"].tables)
+        self.assertEqual(workbook["Documentos"]["H6"].value, "PULP. EMANUEL")
+        self.assertEqual(blocked.get("/api/libros/documentos/excel/").status_code, 403)
+
         facturacion = self.login("facturacion")
         visible = facturacion.get("/api/libros/documentos/")
         self.assertEqual(visible.status_code, 200)
         self.assertEqual(visible.data["count"], 2)
+
+    def test_company_report_charts_the_sales_book(self):
+        gerencia = self.login("gerencia")
+        report = gerencia.get("/api/reportes/empresa/")
+        self.assertEqual(report.status_code, 200, report.content)
+        self.assertEqual(report.data["alcance"], "empresa")
+        libro = report.data["libro"]
+        self.assertEqual(libro["documentos"], 1)
+        self.assertEqual(libro["anulados"], 1)
+        self.assertEqual(libro["ventas_netas"], "1618.20")
+        self.assertEqual(libro["meses"][0]["etiqueta"], "Ene")
+        self.assertEqual(libro["meses"][0]["total"], "1618.20")
+        self.assertEqual(libro["condiciones"][0]["nombre"], "CREDITO")
+
+        own = self.login("vendedor").get("/api/reportes/empresa/")
+        self.assertEqual(own.status_code, 200, own.content)
+        self.assertEqual(own.data["alcance"], "propio")
+        self.assertNotIn("libro", own.data)

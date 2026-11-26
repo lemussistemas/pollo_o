@@ -106,6 +106,7 @@ export type ClienteOpciones = {
   puntos: PuntoVenta[]
   dias: { code: string; name: string }[]
   vendedores?: { id: number; full_name: string }[]
+  modelos?: string[]
   nuevos: number
 }
 

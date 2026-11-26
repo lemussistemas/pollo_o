@@ -5,10 +5,16 @@ import { Shell } from "./components/Shell.tsx"
 import { BooksPage } from "./pages/BooksPage.tsx"
 import { WarehousePage } from "./pages/WarehousePage.tsx"
 import { ClientsPage } from "./pages/ClientsPage.tsx"
+import { DispatchPage } from "./pages/DispatchPage.tsx"
+import { EquipmentPage } from "./pages/EquipmentPage.tsx"
 import { LoadsPage } from "./pages/LoadsPage.tsx"
 import { HomePage } from "./pages/HomePage.tsx"
+import { ReportsPage } from "./pages/ReportsPage.tsx"
+import { InvoicesPage } from "./pages/InvoicesPage.tsx"
 import { LoginPage } from "./pages/LoginPage.tsx"
 import { ProductsPage } from "./pages/ProductsPage.tsx"
+import { ReturnPage } from "./pages/ReturnPage.tsx"
+import { RouteInvoicePage } from "./pages/RouteInvoicePage.tsx"
 import { RolesPage } from "./pages/RolesPage.tsx"
 import { UsersPage } from "./pages/UsersPage.tsx"
 
@@ -35,10 +41,16 @@ export function App() {
         <Route path="/roles" element={<RolesPage />} />
         <Route path="/usuarios" element={<UsersPage />} />
         <Route path="/clientes" element={<ClientsPage />} />
-        <Route path="/libros" element={<BooksPage />} />
+        <Route path="/equipo" element={<EquipmentPage />} />
+          <Route path="/libros" element={<BooksPage />} />
+          <Route path="/reportes" element={<ReportsPage />} />
         <Route path="/productos" element={<ProductsPage />} />
         <Route path="/bodega" element={<WarehousePage />} />
         <Route path="/carga" element={<LoadsPage />} />
+        <Route path="/despacho" element={<DispatchPage />} />
+        <Route path="/regreso" element={<ReturnPage />} />
+        <Route path="/facturas" element={<InvoicesPage />} />
+        <Route path="/ruta" element={<RouteInvoicePage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

@@ -6,6 +6,7 @@ class TipoMovimiento(models.TextChoices):
     INGRESO = "ingreso", "Ingreso"
     SALIDA_DANADO = "salida_danado", "Salida por dañado"
     CARGA = "carga", "Carga a vehículo"
+    RETORNO = "retorno", "Regreso a bodega"
 
 
 def clave_de(lote, fecha):

@@ -67,6 +67,8 @@ class MovimientoListCreateView(generics.ListCreateAPIView):
         write = MovimientoWriteSerializer(data=request.data)
         write.is_valid(raise_exception=True)
         tipo = write.validated_data["tipo"]
+        if tipo not in (TipoMovimiento.INGRESO, TipoMovimiento.SALIDA_DANADO):
+            raise ValidationError({"tipo": "El movimiento es un ingreso o una salida por dañado."})
         if tipo == TipoMovimiento.INGRESO and not request.user.has_access("inventario.ingreso", "operate"):
             raise PermissionDenied("No tienes permiso para esta acción.")
         if tipo == TipoMovimiento.SALIDA_DANADO and not request.user.has_access("inventario.mal_estado", "operate"):

@@ -123,3 +123,39 @@ class Equipo(models.Model):
             self.ubicacion_bloqueada = False
             self.retirado_en = None
         super().save(*args, **kwargs)
+
+
+class TomaFisica(models.TextChoices):
+    CONFIRMADO = "confirmado", "En toma física"
+    PENDIENTE = "pendiente", "Pendiente"
+    SIN_TOMA = "sin_toma", "Sin toma"
+
+
+class AsignacionEquipo(models.Model):
+    sku = models.CharField("SKU", max_length=32, unique=True)
+    serie = models.CharField("serie", max_length=40, blank=True)
+    descripcion = models.CharField("descripción", max_length=160)
+    nombre = models.CharField("nombre", max_length=160)
+    tipo = models.CharField("tipo", max_length=20)
+    marca = models.CharField("marca", max_length=40, blank=True)
+    modelo = models.CharField("modelo", max_length=80, blank=True)
+    cliente_final = models.CharField("cliente", max_length=160, blank=True)
+    toma = models.CharField("toma física", max_length=16, choices=TomaFisica.choices, default=TomaFisica.SIN_TOMA)
+    fecha_entrega = models.DateField("fecha de entrega", null=True, blank=True)
+    fecha_instalacion = models.DateField("fecha de instalación", null=True, blank=True)
+    nota_instalacion = models.CharField("nota de instalación", max_length=80, blank=True)
+    fecha_venta = models.DateField("fecha de la venta", null=True, blank=True)
+    venta = models.DecimalField("venta", max_digits=14, decimal_places=2, null=True, blank=True)
+    municipio = models.CharField("municipio", max_length=80, blank=True)
+    supervisor = models.CharField("supervisor", max_length=80, blank=True)
+    deposito = models.CharField("depósito", max_length=80, blank=True)
+    latitud = models.DecimalField("latitud", max_digits=9, decimal_places=6, null=True, blank=True)
+    longitud = models.DecimalField("longitud", max_digits=9, decimal_places=6, null=True, blank=True)
+
+    class Meta:
+        verbose_name = "equipo asignado"
+        verbose_name_plural = "equipos asignados"
+        ordering = ["cliente_final", "nombre", "sku"]
+
+    def __str__(self):
+        return f"{self.nombre} · {self.cliente_final or self.sku}"

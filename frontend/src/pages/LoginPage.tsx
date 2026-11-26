@@ -34,8 +34,11 @@ export function LoginPage() {
   return (
     <div className="login">
       <section className="login-story">
-        <p className="eyebrow">Bodega principal</p>
-        <h1>El día del pollo, de la bodega al punto de venta.</h1>
+        <p className="brand-name login-lockup">
+          <span className="brand-pollo">Pollo</span> <span className="brand-rey">Rey</span>
+        </p>
+        <p className="eyebrow">Depósito Olanchito</p>
+        <h1>Distribución y contabilidad del depósito.</h1>
         <ol className="story-list">
           {STEPS.map((step) => (
             <li key={step}>{step}</li>

@@ -1,16 +1,18 @@
 from datetime import timedelta
 
+from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from rest_framework import generics, status
 from rest_framework.pagination import PageNumberPagination
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.permissions import require_access
 
-from .models import Cliente, DiaRuta, Equipo, PuntoVenta
+from .models import AsignacionEquipo, Cliente, DiaRuta, Equipo, PuntoVenta, TomaFisica
 from .serializers import ClienteSerializer, ClienteWriteSerializer, EquipoSerializer, EquipoWriteSerializer
 
 
@@ -47,6 +49,9 @@ class ClienteOpcionesView(APIView):
             ).count(),
         }
         if request.user.has_access("clientes.gestionar", "operate"):
+            payload["modelos"] = list(
+                AsignacionEquipo.objects.exclude(nombre="").values_list("nombre", flat=True).distinct().order_by("nombre")
+            )
             payload["vendedores"] = [
                 {"id": seller.id, "full_name": seller.get_full_name().strip() or seller.username}
                 for seller in User.objects.filter(role__code="vendedor", is_active=True).order_by("first_name", "username")
@@ -105,8 +110,28 @@ class ClienteListCreateView(generics.ListCreateAPIView):
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        cliente = serializer.save()
+        equipo = EquipoWriteSerializer(
+            data={
+                "modelo": request.data.get("equipo_modelo", ""),
+                "placa": request.data.get("equipo_placa", ""),
+                "foto": request.FILES.get("equipo_foto"),
+                "ubicacion": request.data.get("equipo_ubicacion", ""),
+                "latitud": request.data.get("equipo_latitud") or None,
+                "longitud": request.data.get("equipo_longitud") or None,
+            }
+        )
+        cliente_ok = serializer.is_valid()
+        equipo_ok = equipo.is_valid()
+        if not cliente_ok or not equipo_ok:
+            errors = {}
+            if not cliente_ok:
+                errors.update(serializer.errors)
+            if not equipo_ok:
+                errors.update({f"equipo_{key}": value for key, value in equipo.errors.items()})
+            raise ValidationError(errors)
+        with transaction.atomic():
+            cliente = serializer.save()
+            equipo.save(cliente=cliente)
         cliente = clientes_para(request.user).get(pk=cliente.pk)
         return Response(ClienteSerializer(cliente, context={"request": request}).data, status=status.HTTP_201_CREATED)
 
@@ -185,3 +210,122 @@ class EquipoDetailView(generics.RetrieveUpdateAPIView):
         serializer.is_valid(raise_exception=True)
         equipo = serializer.save()
         return Response(EquipoSerializer(equipo, context={"request": request}).data)
+
+
+TIPOS = {
+    "congelador": "Congelador",
+    "camara": "Cámara",
+    "dual": "Equipo dual",
+    "vitrina": "Vitrina",
+    "freidora": "Freidora",
+    "otro": "Otro",
+}
+
+
+def _fecha(value):
+    return value.isoformat() if value else None
+
+
+def _money(value):
+    return f"{value:.2f}" if value is not None else None
+
+
+class AsignacionEquipoView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        user = request.user
+        if not user.has_access("clientes.ver") and not user.has_access("inventario.ingreso"):
+            raise PermissionDenied("No tienes permiso para esta acción.")
+        rows = AsignacionEquipo.objects.all()
+        query = (request.query_params.get("q") or "").strip()
+        toma = (request.query_params.get("toma") or "").strip()
+        tipo = (request.query_params.get("tipo") or "").strip()
+        if query:
+            rows = rows.filter(
+                Q(cliente_final__icontains=query)
+                | Q(nombre__icontains=query)
+                | Q(serie__icontains=query)
+                | Q(sku__icontains=query)
+                | Q(marca__icontains=query)
+                | Q(modelo__icontains=query)
+            )
+        if toma in TomaFisica.values:
+            rows = rows.filter(toma=toma)
+        if tipo in TIPOS:
+            rows = rows.filter(tipo=tipo)
+        ubicacion = (request.query_params.get("ubicacion") or "").strip()
+        if ubicacion == "sin":
+            rows = rows.filter(Q(latitud=None) | Q(longitud=None))
+        elif ubicacion == "con":
+            rows = rows.exclude(latitud=None).exclude(longitud=None)
+        grupos = {}
+        for item in rows:
+            key = item.cliente_final or "Sin cliente asignado"
+            latitud = f"{item.latitud:.6f}" if item.latitud is not None else None
+            longitud = f"{item.longitud:.6f}" if item.longitud is not None else None
+            grupos.setdefault(key, []).append(
+                {
+                    "id": item.id,
+                    "nombre": item.nombre,
+                    "descripcion": item.descripcion,
+                    "tipo": item.tipo,
+                    "tipo_label": TIPOS.get(item.tipo, item.tipo),
+                    "marca": item.marca,
+                    "modelo": item.modelo,
+                    "serie": item.serie,
+                    "sku": item.sku,
+                    "toma": item.toma,
+                    "toma_label": item.get_toma_display(),
+                    "fecha_entrega": _fecha(item.fecha_entrega),
+                    "fecha_instalacion": _fecha(item.fecha_instalacion),
+                    "nota_instalacion": item.nota_instalacion,
+                    "fecha_venta": _fecha(item.fecha_venta),
+                    "venta": _money(item.venta),
+                    "municipio": item.municipio,
+                    "supervisor": item.supervisor,
+                    "latitud": latitud,
+                    "longitud": longitud,
+                    "ubicacion": f"{latitud}, {longitud}" if latitud and longitud else "Sin coordenadas",
+                }
+            )
+        payload = [
+            {"cliente": nombre, "equipos": equipos}
+            for nombre, equipos in sorted(grupos.items(), key=lambda pair: (-len(pair[1]), pair[0].casefold()))
+        ]
+        todos = AsignacionEquipo.objects.all()
+        primero = todos.order_by("id").first()
+        sin_coordenadas = todos.filter(Q(latitud=None) | Q(longitud=None))
+        por_tipo = []
+        for codigo, etiqueta in TIPOS.items():
+            subset = todos.filter(tipo=codigo)
+            cantidad = subset.count()
+            if not cantidad:
+                continue
+            por_tipo.append(
+                {
+                    "tipo": codigo,
+                    "etiqueta": etiqueta,
+                    "equipos": cantidad,
+                    "en_mapa": subset.exclude(latitud=None).exclude(longitud=None).count(),
+                    "sin_coordenadas": subset.filter(Q(latitud=None) | Q(longitud=None)).count(),
+                }
+            )
+        return Response(
+            {
+                "deposito": primero.deposito if primero else "",
+                "municipio": primero.municipio if primero else "",
+                "supervisor": primero.supervisor if primero else "",
+                "resumen": {
+                    "equipos": todos.count(),
+                    "confirmados": todos.filter(toma=TomaFisica.CONFIRMADO).count(),
+                    "pendientes": todos.filter(toma=TomaFisica.PENDIENTE).count(),
+                    "sin_toma": todos.filter(toma=TomaFisica.SIN_TOMA).count(),
+                    "lugares": todos.values("cliente_final").distinct().count(),
+                    "georreferenciados": todos.exclude(latitud=None).exclude(longitud=None).count(),
+                    "sin_coordenadas": sin_coordenadas.count(),
+                    "por_tipo": por_tipo,
+                },
+                "grupos": payload,
+            }
+        )

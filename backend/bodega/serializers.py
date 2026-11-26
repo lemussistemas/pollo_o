@@ -70,7 +70,7 @@ class MovimientoWriteSerializer(serializers.ModelSerializer):
         fields = ["tipo", "producto_id", "lote", "fecha_vencimiento", "cantidad", "nota"]
 
     def validate_tipo(self, value):
-        if value not in TipoMovimiento.values:
+        if value not in (TipoMovimiento.INGRESO, TipoMovimiento.SALIDA_DANADO):
             raise serializers.ValidationError("El movimiento es un ingreso o una salida por dañado.")
         return value
 

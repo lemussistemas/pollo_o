@@ -22,6 +22,11 @@ const FIELD_LABELS: Record<string, string> = {
   dia_ruta: "Día de ruta",
   modelo: "Modelo",
   placa: "Placa",
+  equipo_modelo: "Modelo del equipo",
+  equipo_placa: "Placa",
+  equipo_foto: "Foto",
+  equipo_latitud: "Latitud del equipo",
+  equipo_longitud: "Longitud del equipo",
   ubicacion: "Ubicación",
   precio: "Precio",
   precio_base: "Precio de lista",
@@ -34,6 +39,14 @@ const FIELD_LABELS: Record<string, string> = {
   existencia_id: "Existencia",
   vehiculo_id: "Vehículo",
   fecha: "Fecha",
+  linea_id: "Línea",
+  carga_id: "Carga",
+  regresado: "Regresó",
+  lineas: "Conteo",
+  despacho_linea_id: "Producto",
+  carga_linea_id: "Producto",
+  monto: "Monto",
+  forma: "Forma de pago",
 }
 
 export class ApiError extends Error {
@@ -110,6 +123,30 @@ export async function api<T>(path: string, init: RequestInit = {}, retry = true)
   const data = text ? (JSON.parse(text) as unknown) : null
   if (!response.ok) throw new ApiError(response.status, formatApiError(data))
   return data as T
+}
+
+export async function downloadAuthorized(path: string, filename: string) {
+  const headers = new Headers()
+  const access = localStorage.getItem(ACCESS_KEY)
+  if (access) headers.set("Authorization", `Bearer ${access}`)
+  const response = await fetch(path, { headers })
+  if (!response.ok) {
+    const text = await response.text()
+    let payload: unknown = null
+    try {
+      payload = text ? JSON.parse(text) : null
+    } catch {
+      payload = null
+    }
+    throw new ApiError(response.status, formatApiError(payload))
+  }
+  const blob = await response.blob()
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement("a")
+  link.href = url
+  link.download = filename
+  link.click()
+  URL.revokeObjectURL(url)
 }
 
 export function saveSession(session: LoginResponse) {

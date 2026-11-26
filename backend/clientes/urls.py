@@ -1,6 +1,7 @@
 from django.urls import path
 
 from .views import (
+    AsignacionEquipoView,
     ClienteAvisosView,
     ClienteDetailView,
     ClienteListCreateView,
@@ -10,6 +11,7 @@ from .views import (
 )
 
 urlpatterns = [
+    path("equipo/", AsignacionEquipoView.as_view(), name="equipo-asignado"),
     path("clientes/opciones/", ClienteOpcionesView.as_view()),
     path("clientes/avisos/", ClienteAvisosView.as_view()),
     path("clientes/", ClienteListCreateView.as_view()),

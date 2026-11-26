@@ -81,7 +81,14 @@ export function ClientsPage() {
   const [onlyNew, setOnlyNew] = useState(params.get("nuevos") === "1")
   const [onlyCredit, setOnlyCredit] = useState(false)
   const [draft, setDraft] = useState<Draft>(EMPTY)
-  const [equipo, setEquipo] = useState({ modelo: "", placa: "", ubicacion: "", foto: null as File | null })
+  const [equipo, setEquipo] = useState({
+    modelo: "",
+    placa: "",
+    ubicacion: "",
+    latitud: "",
+    longitud: "",
+    foto: null as File | null,
+  })
   const [equipoTick, setEquipoTick] = useState(0)
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
@@ -125,6 +132,43 @@ export function ClientsPage() {
     setError("")
     setNotice("")
     setPending(true)
+    if (!draft.id) {
+      try {
+        const body = new FormData()
+        body.set("nombre", draft.nombre)
+        body.set("rtn", draft.rtn)
+        body.set("telefono", draft.telefono)
+        body.set("direccion", draft.direccion)
+        body.set("punto_id", draft.punto_id)
+        body.set("dia_ruta", draft.dia_ruta)
+        if (draft.vendedor_id) body.set("vendedor_id", draft.vendedor_id)
+        if (draft.latitud) body.set("latitud", draft.latitud)
+        if (draft.longitud) body.set("longitud", draft.longitud)
+        body.set("notas", draft.notas)
+        body.set("activo", draft.activo ? "true" : "false")
+        body.set("equipo_modelo", equipo.modelo)
+        body.set("equipo_placa", equipo.placa)
+        body.set("equipo_ubicacion", equipo.ubicacion)
+        body.set("equipo_latitud", equipo.latitud)
+        body.set("equipo_longitud", equipo.longitud)
+        if (equipo.foto) body.set("equipo_foto", equipo.foto)
+        if (canCredit) {
+          body.set("credito_habilitado", draft.credito_habilitado ? "true" : "false")
+          if (draft.credito_habilitado) body.set("limite_credito", draft.limite_credito)
+        }
+        const saved = await api<Cliente>("/api/clientes/", { method: "POST", body })
+        setDraft(draftFrom(saved))
+        setEquipo({ modelo: "", placa: "", ubicacion: "", latitud: "", longitud: "", foto: null })
+        setEquipoTick((current) => current + 1)
+        setNotice(`Se creó ${saved.nombre} con su equipo.`)
+        await load(1)
+      } catch (cause) {
+        setError(cause instanceof ApiError ? cause.message : "No se pudo guardar el cliente.")
+      } finally {
+        setPending(false)
+      }
+      return
+    }
     const payload: Record<string, unknown> = {
       nombre: draft.nombre,
       rtn: draft.rtn,
@@ -165,12 +209,14 @@ export function ClientsPage() {
     body.set("modelo", equipo.modelo)
     body.set("placa", equipo.placa)
     body.set("ubicacion", equipo.ubicacion)
+    body.set("latitud", equipo.latitud)
+    body.set("longitud", equipo.longitud)
     if (equipo.foto) body.set("foto", equipo.foto)
     try {
       await api<Equipo>(`/api/clientes/${draft.id}/equipos/`, { method: "POST", body })
       const refreshed = await api<Cliente>(`/api/clientes/${draft.id}/`)
       setDraft(draftFrom(refreshed))
-      setEquipo({ modelo: "", placa: "", ubicacion: "", foto: null })
+      setEquipo({ modelo: "", placa: "", ubicacion: "", latitud: "", longitud: "", foto: null })
       setEquipoTick((current) => current + 1)
       setNotice("Se agregó el equipo.")
     } catch (cause) {
@@ -205,7 +251,7 @@ export function ClientsPage() {
           <p className="eyebrow">Cartera</p>
           <h1>Clientes</h1>
           <p className="lede">
-            Facturación y admin registran al cliente, su equipo y su ubicación. El crédito lo autoriza gerencia,
+            Gerencia y facturación registran al cliente con la foto, la placa, el modelo y la ubicación del equipo. El crédito lo autoriza gerencia,
             y no es para todos. El abono parcial se aplicará cuando existan las facturas.
           </p>
         </div>
@@ -410,6 +456,67 @@ export function ClientsPage() {
                   : "Este cliente no tiene crédito. Solo gerencia puede autorizarlo."}
               </p>
             )}
+            {draft.id ? null : (
+              <>
+                <h3>Equipo</h3>
+                <label>
+                  Modelo
+                  <input
+                    list="modelos-equipo"
+                    value={equipo.modelo}
+                    onChange={(event) => setEquipo({ ...equipo, modelo: event.target.value })}
+                    required
+                  />
+                  <datalist id="modelos-equipo">
+                    {(options?.modelos ?? []).map((modelo) => (
+                      <option key={modelo} value={modelo} />
+                    ))}
+                  </datalist>
+                </label>
+                <label>
+                  Placa
+                  <input value={equipo.placa} onChange={(event) => setEquipo({ ...equipo, placa: event.target.value })} required />
+                </label>
+                <div className="split">
+                  <label>
+                    Latitud
+                    <input
+                      value={equipo.latitud}
+                      onChange={(event) => setEquipo({ ...equipo, latitud: event.target.value })}
+                      inputMode="decimal"
+                      required
+                    />
+                  </label>
+                  <label>
+                    Longitud
+                    <input
+                      value={equipo.longitud}
+                      onChange={(event) => setEquipo({ ...equipo, longitud: event.target.value })}
+                      inputMode="decimal"
+                      required
+                    />
+                  </label>
+                </div>
+                <label>
+                  Dónde está
+                  <input
+                    value={equipo.ubicacion}
+                    onChange={(event) => setEquipo({ ...equipo, ubicacion: event.target.value })}
+                    placeholder="Por ejemplo, Suyapa"
+                  />
+                </label>
+                <label>
+                  Foto
+                  <input
+                    key={equipoTick}
+                    type="file"
+                    accept="image/*"
+                    required
+                    onChange={(event) => setEquipo({ ...equipo, foto: event.target.files?.[0] ?? null })}
+                  />
+                </label>
+              </>
+            )}
             <button className="button" type="submit" disabled={pending}>
               {pending ? "Guardando…" : "Guardar cliente"}
             </button>
@@ -427,6 +534,7 @@ export function ClientsPage() {
                     <p>
                       {item.placa ? `Placa ${item.placa}. ` : ""}
                       {item.ubicacion || "Sin ubicación"}
+                      {item.latitud && item.longitud ? ` · ${item.latitud}, ${item.longitud}` : ""}
                       {item.ubicacion_bloqueada ? " · Ubicación cerrada" : ""}
                     </p>
                     {item.foto ? <img className="equipo-foto" src={item.foto} alt="" /> : null}
@@ -444,8 +552,28 @@ export function ClientsPage() {
                   </label>
                   <label>
                     Placa
-                    <input value={equipo.placa} onChange={(event) => setEquipo({ ...equipo, placa: event.target.value })} />
+                    <input value={equipo.placa} onChange={(event) => setEquipo({ ...equipo, placa: event.target.value })} required />
                   </label>
+                  <div className="split">
+                    <label>
+                      Latitud
+                      <input
+                        value={equipo.latitud}
+                        onChange={(event) => setEquipo({ ...equipo, latitud: event.target.value })}
+                        inputMode="decimal"
+                        required
+                      />
+                    </label>
+                    <label>
+                      Longitud
+                      <input
+                        value={equipo.longitud}
+                        onChange={(event) => setEquipo({ ...equipo, longitud: event.target.value })}
+                        inputMode="decimal"
+                        required
+                      />
+                    </label>
+                  </div>
                   <label>
                     Dónde está
                     <input value={equipo.ubicacion} onChange={(event) => setEquipo({ ...equipo, ubicacion: event.target.value })} placeholder="Por ejemplo, Suyapa" />
@@ -456,15 +584,14 @@ export function ClientsPage() {
                       key={equipoTick}
                       type="file"
                       accept="image/*"
+                      required
                       onChange={(event) => setEquipo({ ...equipo, foto: event.target.files?.[0] ?? null })}
                     />
                   </label>
                   <button className="button button-secondary" type="submit" disabled={pending}>Agregar equipo</button>
                 </form>
               </div>
-            ) : (
-              <p className="section-note">Guarda el cliente para poder agregar la foto y la placa del equipo.</p>
-            )}
+            ) : null}
           </div>
         ) : null}
       </div>

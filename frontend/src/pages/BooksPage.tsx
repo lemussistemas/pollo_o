@@ -2,8 +2,10 @@ import { useEffect, useState } from "react"
 import type { FormEvent } from "react"
 import { Navigate } from "react-router-dom"
 
-import { ApiError, api } from "../api.ts"
+import { ApiError, api, downloadAuthorized } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import { ExportBar } from "../components/ExportBar.tsx"
+import { downloadExcel, downloadPdf, type Hoja } from "../export.ts"
 import type { CierreDiario, DocumentoVenta, LibroResumen, Page, ReporteMensual } from "../types.ts"
 
 const moneyFormat = new Intl.NumberFormat("es-HN", { style: "currency", currency: "HNL" })
@@ -12,6 +14,23 @@ function lempiras(value: string) {
   const amount = Number(value)
   if (Number.isNaN(amount)) return value
   return moneyFormat.format(amount)
+}
+
+function dinero(value: string) {
+  const amount = Number(value)
+  if (Number.isNaN(amount)) return value
+  return amount.toLocaleString("es-HN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+}
+
+function matriz(nombre: string, months: string[], rows: { nombre: string; meses: string[]; total: string }[]): Hoja {
+  return {
+    nombre,
+    columnasMonto: [...months.map((_, index) => index + 1), months.length + 1],
+    filas: [
+      ["Nombre", ...months, "Total"],
+      ...rows.map((row) => [row.nombre, ...row.meses.map((amount) => Number(amount)), Number(row.total)]),
+    ],
+  }
 }
 
 function fecha(value: string | null) {
@@ -74,7 +93,10 @@ export function BooksPage() {
   const [proveedores, setProveedores] = useState<ReporteMensual | null>(null)
   const [vendedores, setVendedores] = useState<ReporteMensual | null>(null)
   const [cierres, setCierres] = useState<{ total: string; cierres: CierreDiario[] } | null>(null)
+  const [section, setSection] = useState<"ventas" | "compras" | "canales" | "cierres">("ventas")
   const [error, setError] = useState("")
+  const [aviso, setAviso] = useState("")
+  const [busy, setBusy] = useState(false)
 
   useEffect(() => {
     if (!can("contabilidad.libros")) return
@@ -122,6 +144,103 @@ export function BooksPage() {
 
   if (!can("contabilidad.libros")) return <Navigate to="/" replace />
 
+  function hojasActivas(): Hoja[] {
+    if (section === "ventas" && resumen) {
+      return [
+        {
+          nombre: "Resumen",
+          filas: [
+            ["Concepto", "Valor"],
+            ["Razón social", resumen.razon_social],
+            ["Desde", fecha(resumen.desde)],
+            ["Hasta", fecha(resumen.hasta)],
+            ["Ventas netas", dinero(resumen.ventas_netas)],
+            ["Vigentes", resumen.vigentes],
+            ["Anulados", resumen.anulados],
+            ["Exentas", dinero(resumen.exentas)],
+            ["ISV 15%", dinero(resumen.isv_15)],
+            ["Contado", dinero(resumen.contado.total)],
+            ["Crédito", dinero(resumen.credito.total)],
+            ["Nota", "Cada documento del libro va en el Excel."],
+          ],
+        },
+      ]
+    }
+    if (section === "compras" && proveedores?.proveedores) return [matriz("Compras", proveedores.meses, proveedores.proveedores)]
+    if (section === "canales" && vendedores?.vendedores) return [matriz("Canales", vendedores.meses, vendedores.vendedores)]
+    if (section === "cierres" && cierres) {
+      return [
+        {
+          nombre: "Cierres",
+          columnasMonto: [3, 4, 5, 6],
+          filas: [
+            ["Fecha", "Cierre", "Facturas", "Libre", "Gravada", "Impuesto", "Total"],
+            ...cierres.cierres.map((closing) => [
+              fecha(closing.fecha),
+              closing.numero ?? closing.concepto,
+              `${closing.factura_desde}–${closing.factura_hasta}`,
+              Number(closing.venta_libre),
+              Number(closing.venta_gravada),
+              Number(closing.impuesto),
+              Number(closing.total),
+            ]),
+            ["", "", "", "", "", "Total de cierres", Number(cierres.total)],
+          ],
+        },
+      ]
+    }
+    return []
+  }
+
+  const titulos = {
+    ventas: "Libro de ventas",
+    compras: "Compras por proveedor",
+    canales: "Ventas por canal",
+    cierres: "Cierres diarios",
+  } as const
+
+  async function excel() {
+    setAviso("")
+    if (section === "ventas") {
+      setBusy(true)
+      const params = new URLSearchParams()
+      if (query.trim()) params.set("q", query.trim())
+      if (caja) params.set("caja", caja)
+      if (condicion) params.set("condicion", condicion)
+      if (estado) params.set("estado", estado)
+      const suffix = params.toString() ? `?${params.toString()}` : ""
+      try {
+        await downloadAuthorized(`/api/libros/documentos/excel/${suffix}`, "libro-ventas.xlsx")
+      } catch (cause) {
+        setError(cause instanceof ApiError ? cause.message : "No se pudo exportar el libro.")
+      } finally {
+        setBusy(false)
+      }
+      return
+    }
+    const hojas = hojasActivas()
+    if (hojas.length === 0) return
+    const archivo = section === "compras" ? "compras" : section === "canales" ? "canales" : "cierres"
+    void downloadExcel(archivo, hojas, {
+      titulo: titulos[section],
+      subtitulo: resumen
+        ? `${resumen.razon_social}${resumen.desde && resumen.hasta ? ` · ${fecha(resumen.desde)} al ${fecha(resumen.hasta)}` : ""}.`
+        : "Depósito Olanchito",
+    }).catch(() => setAviso("No se pudo crear el Excel."))
+  }
+
+  function pdf() {
+    const hojas = hojasActivas()
+    if (hojas.length === 0) return
+    const abierto = downloadPdf(
+      `${section}.pdf`,
+      titulos[section],
+      resumen ? `${resumen.razon_social}${resumen.desde && resumen.hasta ? ` · ${fecha(resumen.desde)} al ${fecha(resumen.hasta)}` : ""}.` : "Depósito Olanchito",
+      hojas,
+    )
+    setAviso(abierto ? "" : "El navegador bloqueó la ventana del PDF. Permite ventanas emergentes e inténtalo de nuevo.")
+  }
+
   function search(event: FormEvent) {
     event.preventDefault()
     const form = new FormData(event.currentTarget as HTMLFormElement)
@@ -137,20 +256,41 @@ export function BooksPage() {
       <header className="page-head">
         <div>
           <p className="eyebrow">Contabilidad</p>
-          <h1>Libro de ventas</h1>
+          <h1>Contabilidad</h1>
           <p className="lede">
             {resumen?.razon_social || "Depósito"}
             {resumen?.desde && resumen.hasta ? ` · ${fecha(resumen.desde)} al ${fecha(resumen.hasta)}` : ""}.
-            Los documentos salieron del Excel y quedaron en SQLite. Caja y oficina facturan cada una con su serie.
           </p>
         </div>
       </header>
+      <nav className="account-tabs" aria-label="Libros contables">
+        <button type="button" className={section === "ventas" ? "active" : ""} onClick={() => setSection("ventas")}>
+          Libro de ventas
+        </button>
+        <button type="button" className={section === "compras" ? "active" : ""} onClick={() => setSection("compras")}>
+          Compras
+        </button>
+        <button type="button" className={section === "canales" ? "active" : ""} onClick={() => setSection("canales")}>
+          Canales
+        </button>
+        <button type="button" className={section === "cierres" ? "active" : ""} onClick={() => setSection("cierres")}>
+          Cierres
+        </button>
+      </nav>
+      <div className="report-tools">
+        <ExportBar excel={() => void excel()} pdf={pdf} busy={busy} />
+      </div>
       {error ? (
         <p className="notice" role="alert">
           {error}
         </p>
       ) : null}
-      {resumen ? (
+      {aviso ? (
+        <p className="notice" role="alert">
+          {aviso}
+        </p>
+      ) : null}
+      {section === "ventas" && resumen ? (
         <section className="stats">
           <article className="stat">
             <span>Ventas netas</span>
@@ -178,6 +318,8 @@ export function BooksPage() {
           </article>
         </section>
       ) : null}
+      {section === "ventas" ? (
+      <>
       <form className="filters" onSubmit={search}>
         <label>
           Buscar
@@ -271,21 +413,17 @@ export function BooksPage() {
           </button>
         </div>
       ) : null}
-      {proveedores?.proveedores && proveedores.proveedores.length > 0 ? (
-        <details className="book-section">
-          <summary>Compras por proveedor</summary>
-          <MonthTable caption="Año del reporte" rows={proveedores.proveedores} months={proveedores.meses} />
-        </details>
+      </>
       ) : null}
-      {vendedores?.vendedores && vendedores.vendedores.length > 0 ? (
-        <details className="book-section">
-          <summary>Ventas por vendedor</summary>
-          <MonthTable caption="Rutas del reporte" rows={vendedores.vendedores} months={vendedores.meses} />
-        </details>
+      {section === "compras" && proveedores?.proveedores && proveedores.proveedores.length > 0 ? (
+        <MonthTable caption="Compras por proveedor" rows={proveedores.proveedores} months={proveedores.meses} />
       ) : null}
-      {cierres && cierres.cierres.length > 0 ? (
-        <details className="book-section">
-          <summary>Cierres diarios · {lempiras(cierres.total)}</summary>
+      {section === "canales" && vendedores?.vendedores && vendedores.vendedores.length > 0 ? (
+        <MonthTable caption="Ventas por canal" rows={vendedores.vendedores} months={vendedores.meses} />
+      ) : null}
+      {section === "cierres" && cierres && cierres.cierres.length > 0 ? (
+        <>
+          <p className="section-note">Total de cierres {lempiras(cierres.total)}</p>
           <div className="table-wrap">
             <table>
               <thead>
@@ -316,7 +454,7 @@ export function BooksPage() {
               </tbody>
             </table>
           </div>
-        </details>
+        </>
       ) : null}
     </div>
   )

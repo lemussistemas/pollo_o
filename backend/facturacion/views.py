@@ -1,0 +1,550 @@
+from datetime import date
+from decimal import Decimal
+
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from rest_framework import status
+from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from accounts.permissions import require_access
+from clientes.models import Cliente, PuntoVenta
+from distribucion.models import Carga, DespachoLinea, Vehiculo
+from distribucion.serializers import VehiculoSerializer
+
+from libros.models import EmpresaFiscal
+
+from .models import CanalFactura, EstadoFactura, EstadoNota, Factura, RangoFiscal
+from .services import FacturaError, _facturado, abonar, anular, emitir_nota, en_camion, facturar, facturar_ruta, abrir_rango, saldos_de
+
+
+def _origen(line):
+    if line.despacho_linea_id:
+        return line.despacho_linea.linea
+    return line.carga_linea
+
+
+def _rango(rango):
+    return {
+        "id": rango.id,
+        "tipo": rango.tipo,
+        "serie": rango.serie,
+        "cai": rango.cai,
+        "fecha_limite": rango.fecha_limite,
+        "desde": rango.desde,
+        "hasta": rango.hasta,
+        "siguiente": rango.siguiente,
+        "activo": rango.activo,
+    }
+
+
+def _factura(factura):
+    acreditado = {}
+    for nota in factura.notas.all():
+        if nota.estado != EstadoNota.VIGENTE:
+            continue
+        for line in nota.lineas.all():
+            acreditado[line.factura_linea_id] = acreditado.get(line.factura_linea_id, Decimal("0")) + line.cantidad
+    return {
+        "id": factura.id,
+        "codigo": factura.codigo,
+        "canal": factura.canal,
+        "fecha": factura.fecha,
+        "estado": factura.estado,
+        "rtn": factura.rtn,
+        "tipo_fiscal": factura.tipo_fiscal,
+        "serie": factura.serie,
+        "numero": factura.numero,
+        "cai": factura.cai,
+        "fecha_limite": factura.fecha_limite,
+        "condicion": factura.condicion,
+        "forma_pago": factura.forma_pago,
+        "exenta": factura.exenta,
+        "descuento": factura.descuento,
+        "gravada_15": factura.gravada_15,
+        "isv_15": factura.isv_15,
+        "gravada_18": factura.gravada_18,
+        "isv_18": factura.isv_18,
+        "total_documento": factura.total_documento,
+        "motivo_anulacion": factura.motivo_anulacion,
+        "anulado_en": factura.anulado_en,
+        "cliente": {
+            "id": factura.cliente_id,
+            "nombre": factura.cliente.nombre,
+            "rtn": factura.cliente.rtn,
+            "codigo": factura.cliente.codigo,
+        },
+        "punto": {"id": factura.punto_id, "name": factura.punto.name},
+        "total": factura.total(),
+        "pagado": factura.pagado(),
+        "saldo": factura.saldo(),
+        "lineas": [
+            {
+                "id": line.id,
+                "producto_nombre": _origen(line).producto.nombre,
+                "lote": _origen(line).lote,
+                "unidad": _origen(line).producto.unidad,
+                "cantidad": line.cantidad,
+                "acreditado": acreditado.get(line.id, Decimal("0")),
+                "precio": line.precio,
+                "importe": line.importe,
+            }
+            for line in factura.lineas.all()
+        ],
+        "pagos": [
+            {
+                "id": pago.id,
+                "forma": pago.forma,
+                "monto": pago.monto,
+                "referencia": pago.referencia,
+                "creado_en": pago.creado_en,
+            }
+            for pago in factura.pagos.all()
+        ],
+        "notas": [
+            {
+                "id": nota.id,
+                "codigo": nota.codigo,
+                "fecha": nota.fecha,
+                "motivo": nota.motivo,
+                "total": nota.total,
+                "lineas": [
+                    {"factura_linea_id": line.factura_linea_id, "cantidad": line.cantidad, "importe": line.importe}
+                    for line in nota.lineas.all()
+                ],
+            }
+            for nota in factura.notas.all()
+            if nota.estado == EstadoNota.VIGENTE
+        ],
+    }
+
+
+def _facturas_de(punto):
+    queryset = (
+        Factura.objects.filter(punto=punto, canal="pdv")
+        .select_related("cliente", "punto")
+        .prefetch_related(
+            "lineas__despacho_linea__linea__producto",
+            "lineas__carga_linea__producto",
+            "pagos",
+            "notas__lineas",
+        )
+        .order_by("-id")[:25]
+    )
+    return [_factura(factura) for factura in queryset]
+
+
+def _pendientes(punto, cliente):
+    rows = (
+        DespachoLinea.objects.filter(despacho__punto=punto)
+        .select_related("linea__producto", "despacho__carga__vehiculo")
+        .order_by("despacho__carga__fecha", "id")
+    )
+    pendientes = []
+    for row in rows:
+        usado = _facturado(row)
+        queda = row.cantidad - usado
+        if queda <= 0:
+            continue
+        precio = row.linea.producto.precio_para(cliente) if cliente is not None else None
+        pendientes.append(
+            {
+                "id": row.id,
+                "producto_nombre": row.linea.producto.nombre,
+                "unidad": row.linea.producto.unidad,
+                "lote": row.linea.lote,
+                "fecha_vencimiento": row.linea.fecha_vencimiento,
+                "vehiculo_nombre": row.despacho.carga.vehiculo.nombre,
+                "fecha": row.despacho.carga.fecha,
+                "despachado": row.cantidad,
+                "facturado": usado,
+                "pendiente": queda,
+                "precio": precio,
+            }
+        )
+    return pendientes
+
+
+def _dia(punto_id, cliente_id):
+    payload = {
+        "puntos": [{"id": point.id, "code": point.code, "name": point.name} for point in PuntoVenta.objects.all()],
+        "clientes": [],
+        "pendientes": [],
+        "facturas": [],
+        "empresa": "",
+        "rangos": [],
+        "cuenta": None,
+    }
+    company = EmpresaFiscal.objects.order_by("id").first()
+    payload["empresa"] = company.razon_social if company and company.razon_social else "Distribuidora Pollo Rey"
+    if not punto_id:
+        return payload
+    punto = get_object_or_404(PuntoVenta, pk=punto_id)
+    clientes = Cliente.objects.filter(punto=punto, activo=True).order_by("nombre")
+    payload["clientes"] = [
+        {
+            "id": item.id,
+            "nombre": item.nombre,
+            "credito_habilitado": item.credito_habilitado,
+            "limite_credito": item.limite_credito,
+            "credito_usado": saldos_de(item),
+        }
+        for item in clientes
+    ]
+    cliente = clientes.filter(pk=cliente_id).first() if cliente_id else None
+    payload["pendientes"] = _pendientes(punto, cliente)
+    payload["facturas"] = _facturas_de(punto)
+    payload["rangos"] = [_rango(rango) for rango in RangoFiscal.objects.filter(punto=punto)]
+    if cliente is not None:
+        vigentes = Factura.objects.filter(cliente=cliente, estado=EstadoFactura.VIGENTE)
+        payload["cuenta"] = {
+            "facturas": vigentes.count(),
+            "saldo": saldos_de(cliente),
+            "limite": cliente.limite_credito,
+            "credito_habilitado": cliente.credito_habilitado,
+        }
+    return payload
+
+
+def _fecha(value):
+    if not value:
+        return timezone.localdate()
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except ValueError as exc:
+        raise ValidationError({"fecha": "Indica la fecha."}) from exc
+
+
+def _decimal(value, field, message):
+    try:
+        return Decimal(str(value))
+    except Exception as exc:
+        raise ValidationError({field: message}) from exc
+
+
+class FacturaListCreateView(APIView):
+    permission_classes = [IsAuthenticated, require_access("facturacion.pdv")]
+
+    def get(self, request):
+        return Response(_dia(request.query_params.get("punto"), request.query_params.get("cliente")))
+
+    def post(self, request):
+        if not request.user.has_access("facturacion.pdv", "operate"):
+            raise PermissionDenied("No tienes permiso para esta acción.")
+        punto = get_object_or_404(PuntoVenta, pk=request.data.get("punto_id"))
+        cliente = get_object_or_404(Cliente, pk=request.data.get("cliente_id"))
+        crudas = request.data.get("lineas")
+        pagos = request.data.get("pagos") or []
+        if not isinstance(crudas, list) or not isinstance(pagos, list):
+            raise ValidationError({"lineas": "Indica los productos y los pagos."})
+        lineas = []
+        for item in crudas:
+            if not isinstance(item, dict):
+                raise ValidationError({"lineas": "Indica los productos y los pagos."})
+            try:
+                linea_id = int(item.get("despacho_linea_id"))
+            except (TypeError, ValueError) as exc:
+                raise ValidationError({"despacho_linea_id": "Indica el producto despachado."}) from exc
+            lineas.append(
+                {
+                    "despacho_linea_id": linea_id,
+                    "cantidad": _decimal(item.get("cantidad"), "cantidad", "Indica una cantidad."),
+                }
+            )
+        limpios = []
+        for pago in pagos:
+            if not isinstance(pago, dict):
+                raise ValidationError({"monto": "Indica el pago."})
+            limpios.append(
+                {
+                    "forma": pago.get("forma"),
+                    "monto": _decimal(pago.get("monto"), "monto", "Indica el pago."),
+                    "referencia": pago.get("referencia") or "",
+                }
+            )
+        try:
+            factura = facturar(
+                punto,
+                cliente,
+                _fecha(request.data.get("fecha")),
+                lineas,
+                limpios,
+                request.user,
+                request.data.get("nota") or "",
+            )
+        except FacturaError as exc:
+            raise ValidationError({"detail": exc.message}) from exc
+        return Response(_dia(punto.id, cliente.id) | {"factura_id": factura.id}, status=status.HTTP_201_CREATED)
+
+
+class FacturaAbonoView(APIView):
+    permission_classes = [IsAuthenticated, require_access("facturacion.pdv", "operate")]
+
+    def post(self, request, factura_id):
+        factura = get_object_or_404(Factura.objects.select_related("punto", "cliente"), pk=factura_id)
+        try:
+            abonar(
+                factura,
+                request.data.get("forma"),
+                _decimal(request.data.get("monto"), "monto", "Indica el abono."),
+                request.user,
+                request.data.get("referencia") or "",
+            )
+        except FacturaError as exc:
+            raise ValidationError({"detail": exc.message}) from exc
+        return Response(_dia(factura.punto_id, factura.cliente_id), status=status.HTTP_201_CREATED)
+
+
+class FacturaAnularView(APIView):
+    permission_classes = [IsAuthenticated, require_access("facturacion.pdv", "operate")]
+
+    def post(self, request, factura_id):
+        factura = get_object_or_404(Factura.objects.select_related("punto", "cliente"), pk=factura_id)
+        try:
+            anular(factura, request.user, request.data.get("motivo"))
+        except FacturaError as exc:
+            raise ValidationError({"detail": exc.message}) from exc
+        return Response(_dia(factura.punto_id, factura.cliente_id))
+
+
+def vehiculos_ruta(user):
+    queryset = Vehiculo.objects.filter(activo=True).select_related("vendedor")
+    level = user.access_map().get("facturacion.ruta", "none")
+    if level == "own" and not user.has_access("facturacion.ruta", "operate"):
+        return queryset.filter(vendedor=user)
+    if user.has_access("facturacion.ruta"):
+        return queryset
+    return queryset.none()
+
+
+def _puede_ruta(user, factura):
+    if factura.canal != CanalFactura.RUTA:
+        return False
+    level = user.access_map().get("facturacion.ruta", "none")
+    if level in ("operate", "full"):
+        return True
+    return level == "own" and factura.cliente.vendedor_id == user.id
+
+
+def _ruta(user, vehiculo_id, fecha, cliente_id):
+    vehicles = vehiculos_ruta(user)
+    payload = {
+        "vehiculos": VehiculoSerializer(vehicles, many=True).data,
+        "clientes": [],
+        "carga": None,
+        "facturas": [],
+        "regreso": False,
+        "empresa": "",
+    }
+    company = EmpresaFiscal.objects.order_by("id").first()
+    payload["empresa"] = company.razon_social if company and company.razon_social else "Distribuidora Pollo Rey"
+    if not vehiculo_id or not fecha:
+        return payload
+    vehicle = get_object_or_404(vehicles, pk=vehiculo_id)
+    if vehicle.vendedor_id:
+        clientes = Cliente.objects.filter(vendedor=vehicle.vendedor, activo=True).order_by("nombre")
+    else:
+        clientes = Cliente.objects.none()
+    payload["clientes"] = [
+        {
+            "id": item.id,
+            "nombre": item.nombre,
+            "credito_habilitado": item.credito_habilitado,
+            "limite_credito": item.limite_credito,
+            "credito_usado": saldos_de(item),
+        }
+        for item in clientes
+    ]
+    carga = (
+        Carga.objects.filter(vehiculo=vehicle, fecha=fecha)
+        .select_related("retorno")
+        .prefetch_related("lineas__producto", "lineas__repartos")
+        .first()
+    )
+    if carga is None:
+        return payload
+    cliente = clientes.filter(pk=cliente_id).first() if cliente_id else None
+    payload["regreso"] = getattr(carga, "retorno", None) is not None
+    payload["carga"] = {
+        "id": carga.id,
+        "vehiculo_nombre": carga.vehiculo.nombre,
+        "fecha": carga.fecha,
+        "lineas": [
+            {
+                "id": line.id,
+                "producto_nombre": line.producto.nombre,
+                "unidad": line.producto.unidad,
+                "lote": line.lote,
+                "fecha_vencimiento": line.fecha_vencimiento,
+                "cantidad": line.cantidad,
+                "despachado": despachado,
+                "vendido": vendido,
+                "pendiente": pendiente,
+                "precio": line.producto.precio_para(cliente) if cliente is not None else None,
+            }
+            for line in carga.lineas.all()
+            for despachado, vendido, pendiente in [en_camion(line)]
+            if pendiente > 0 or vendido > 0
+        ],
+    }
+    facturas = (
+        Factura.objects.filter(canal=CanalFactura.RUTA, lineas__carga_linea__carga=carga)
+        .select_related("cliente", "punto")
+        .prefetch_related(
+            "lineas__carga_linea__producto",
+            "lineas__despacho_linea__linea__producto",
+            "pagos",
+            "notas__lineas",
+        )
+        .distinct()
+        .order_by("-id")
+    )
+    payload["facturas"] = [_factura(factura) for factura in facturas]
+    return payload
+
+
+class RutaFacturaView(APIView):
+    permission_classes = [IsAuthenticated, require_access("facturacion.ruta")]
+
+    def get(self, request):
+        return Response(
+            _ruta(request.user, request.query_params.get("vehiculo"), request.query_params.get("fecha"), request.query_params.get("cliente"))
+        )
+
+    def post(self, request):
+        if not request.user.has_access("facturacion.ruta", "own"):
+            raise PermissionDenied("No tienes permiso para esta acción.")
+        cliente = get_object_or_404(Cliente, pk=request.data.get("cliente_id"))
+        crudas = request.data.get("lineas")
+        pagos = request.data.get("pagos") or []
+        if not isinstance(crudas, list) or not isinstance(pagos, list):
+            raise ValidationError({"lineas": "Indica los productos y los pagos."})
+        lineas = []
+        for item in crudas:
+            if not isinstance(item, dict):
+                raise ValidationError({"lineas": "Indica los productos y los pagos."})
+            try:
+                linea_id = int(item.get("carga_linea_id"))
+            except (TypeError, ValueError) as exc:
+                raise ValidationError({"carga_linea_id": "Indica el producto del vehículo."}) from exc
+            lineas.append({"carga_linea_id": linea_id, "cantidad": _decimal(item.get("cantidad"), "cantidad", "Indica una cantidad.")})
+        limpios = []
+        for pago in pagos:
+            if not isinstance(pago, dict):
+                raise ValidationError({"monto": "Indica el pago."})
+            limpios.append(
+                {
+                    "forma": pago.get("forma"),
+                    "monto": _decimal(pago.get("monto"), "monto", "Indica el pago."),
+                    "referencia": pago.get("referencia") or "",
+                }
+            )
+        try:
+            factura = facturar_ruta(cliente, _fecha(request.data.get("fecha")), lineas, limpios, request.user)
+        except FacturaError as exc:
+            raise ValidationError({"detail": exc.message}) from exc
+        carga = factura.lineas.select_related("carga_linea__carga").first().carga_linea.carga
+        return Response(
+            _ruta(request.user, carga.vehiculo_id, carga.fecha.isoformat(), cliente.id) | {"factura_id": factura.id},
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class RutaAbonoView(APIView):
+    permission_classes = [IsAuthenticated, require_access("facturacion.ruta")]
+
+    def post(self, request, factura_id):
+        factura = get_object_or_404(Factura.objects.select_related("cliente"), pk=factura_id)
+        if not _puede_ruta(request.user, factura):
+            raise PermissionDenied("No tienes permiso para esta acción.")
+        try:
+            abonar(
+                factura,
+                request.data.get("forma"),
+                _decimal(request.data.get("monto"), "monto", "Indica el abono."),
+                request.user,
+                request.data.get("referencia") or "",
+            )
+        except FacturaError as exc:
+            raise ValidationError({"detail": exc.message}) from exc
+        carga = factura.lineas.select_related("carga_linea__carga").first().carga_linea.carga
+        return Response(_ruta(request.user, carga.vehiculo_id, carga.fecha.isoformat(), factura.cliente_id), status=status.HTTP_201_CREATED)
+
+
+class RutaAnularView(APIView):
+    permission_classes = [IsAuthenticated, require_access("facturacion.ruta")]
+
+    def post(self, request, factura_id):
+        factura = get_object_or_404(Factura.objects.select_related("cliente"), pk=factura_id)
+        if not _puede_ruta(request.user, factura):
+            raise PermissionDenied("No tienes permiso para esta acción.")
+        carga = factura.lineas.select_related("carga_linea__carga").first().carga_linea.carga
+        try:
+            anular(factura, request.user, request.data.get("motivo"))
+        except FacturaError as exc:
+            raise ValidationError({"detail": exc.message}) from exc
+        return Response(_ruta(request.user, carga.vehiculo_id, carga.fecha.isoformat(), factura.cliente_id))
+
+
+class NotaCreditoView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, factura_id):
+        factura = get_object_or_404(Factura.objects.select_related("punto", "cliente"), pk=factura_id)
+        if factura.canal == CanalFactura.PDV:
+            if not request.user.has_access("facturacion.pdv", "operate"):
+                raise PermissionDenied("No tienes permiso para esta acción.")
+        elif not _puede_ruta(request.user, factura):
+            raise PermissionDenied("No tienes permiso para esta acción.")
+        crudas = request.data.get("lineas")
+        if not isinstance(crudas, list):
+            raise ValidationError({"lineas": "Indica los productos de la nota."})
+        lineas = []
+        for item in crudas:
+            if not isinstance(item, dict):
+                raise ValidationError({"lineas": "Indica los productos de la nota."})
+            try:
+                linea_id = int(item.get("factura_linea_id"))
+            except (TypeError, ValueError) as exc:
+                raise ValidationError({"factura_linea_id": "Indica el producto."}) from exc
+            lineas.append(
+                {
+                    "factura_linea_id": linea_id,
+                    "cantidad": _decimal(item.get("cantidad"), "cantidad", "Indica una cantidad."),
+                }
+            )
+        try:
+            nota = emitir_nota(factura, lineas, request.data.get("motivo"), request.user, _fecha(request.data.get("fecha")))
+        except FacturaError as exc:
+            raise ValidationError({"detail": exc.message}) from exc
+        if factura.canal == CanalFactura.PDV:
+            return Response(_dia(factura.punto_id, factura.cliente_id) | {"nota_id": nota.id}, status=status.HTTP_201_CREATED)
+        carga = factura.lineas.select_related("carga_linea__carga").first().carga_linea.carga
+        return Response(
+            _ruta(request.user, carga.vehiculo_id, carga.fecha.isoformat(), factura.cliente_id) | {"nota_id": nota.id},
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class RangoFiscalView(APIView):
+    permission_classes = [IsAuthenticated, require_access("facturacion.pdv")]
+
+    def post(self, request):
+        if not request.user.has_access("facturacion.pdv", "operate"):
+            raise PermissionDenied("No tienes permiso para esta acción.")
+        punto = get_object_or_404(PuntoVenta, pk=request.data.get("punto_id"))
+        try:
+            abrir_rango(
+                punto,
+                request.data.get("tipo"),
+                request.data.get("serie"),
+                request.data.get("cai"),
+                _fecha(request.data.get("fecha_limite")),
+                request.data.get("desde"),
+                request.data.get("hasta"),
+            )
+        except FacturaError as exc:
+            raise ValidationError({"detail": exc.message}) from exc
+        return Response(_dia(punto.id, request.data.get("cliente_id")), status=status.HTTP_201_CREATED)

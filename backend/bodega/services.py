@@ -23,7 +23,7 @@ def aplicar_movimiento(movimiento):
             "cantidad": Decimal("0"),
         },
     )
-    if movimiento.tipo == TipoMovimiento.INGRESO:
+    if movimiento.tipo in (TipoMovimiento.INGRESO, TipoMovimiento.RETORNO):
         existencia.cantidad += movimiento.cantidad
     elif existencia.cantidad < movimiento.cantidad:
         raise StockError("No hay suficiente existencia.")

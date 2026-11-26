@@ -6,7 +6,7 @@ from .models import Permission, Role, RolePermission, User
 DEMO_PASSWORD = "Pollo2026"
 
 DEMO_USERS = [
-    ("gerencia", "Admin", "Demo", "gerencia", True, True),
+    ("gerencia", "Gerencia", "Demo", "gerencia", True, True),
     ("contador", "Contabilidad", "Demo", "contador", False, False),
     ("facturacion", "Facturación", "Demo", "facturacion", False, False),
     ("vendedor", "Vendedor", "Demo", "vendedor", False, False),

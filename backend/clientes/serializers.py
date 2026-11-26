@@ -222,6 +222,13 @@ class EquipoWriteSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         instance = self.instance
+        if instance is None:
+            if not (attrs.get("placa") or "").strip():
+                raise serializers.ValidationError({"placa": "Indica la placa del equipo."})
+            if not attrs.get("foto"):
+                raise serializers.ValidationError({"foto": "Adjunta la foto del equipo."})
+            if attrs.get("latitud") is None or attrs.get("longitud") is None:
+                raise serializers.ValidationError("Indica la latitud y la longitud del equipo.")
         latitud = attrs.get("latitud", instance.latitud if instance else None)
         longitud = attrs.get("longitud", instance.longitud if instance else None)
         pair_or_empty(latitud, longitud, "Ubicación del equipo")

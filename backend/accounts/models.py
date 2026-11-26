@@ -20,7 +20,7 @@ LEVEL_RANK = {
 
 
 class RoleCode(models.TextChoices):
-    GERENCIA = "gerencia", "Admin"
+    GERENCIA = "gerencia", "Gerencia"
     CONTADOR = "contador", "Contabilidad"
     FACTURACION = "facturacion", "Facturación"
     VENDEDOR = "vendedor", "Vendedor"

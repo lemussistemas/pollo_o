@@ -203,11 +203,11 @@ PERMISSIONS = [
 ROLES = [
     {
         "code": RoleCode.GERENCIA,
-        "name": "Admin",
-        "summary": "Administra usuarios, clientes y toda la operación.",
+        "name": "Gerencia",
+        "summary": "Dirige usuarios, clientes y toda la operación.",
         "description": (
             "Ve bodega, rutas, facturación y cierres. Crea los usuarios y, junto con "
-            "facturación, registra clientes, el equipo instalado y su ubicación. "
+            "facturación, registra clientes con la foto, la placa, el modelo y la ubicación del equipo. "
             "Solo este rol autoriza el crédito, cliente por cliente."
         ),
         "sort_order": 1,

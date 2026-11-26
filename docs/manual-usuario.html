@@ -1,0 +1,571 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <title>Manual de usuario — Distribuidora Pollo Rey</title>
+  <style>
+    @page {
+      size: A4;
+      margin: 16mm 16mm 18mm;
+      @bottom-left {
+        content: "Distribuidora Pollo Rey · Depósito Olanchito";
+        font-family: "Segoe UI", sans-serif;
+        font-size: 9pt;
+        color: #5c6b80;
+      }
+      @bottom-right {
+        content: counter(page);
+        font-family: "Segoe UI", sans-serif;
+        font-size: 9pt;
+        color: #5c6b80;
+      }
+    }
+    @page :first {
+      margin: 0;
+      @bottom-left { content: none; }
+      @bottom-right { content: none; }
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      color: #10284a;
+      font-family: "Segoe UI", "Calibri", sans-serif;
+      font-size: 11.5pt;
+      line-height: 1.45;
+    }
+    h1, h2, h3, h4 { line-height: 1.2; font-weight: 700; }
+    p { margin: 0 0 0.65em; }
+    a { color: #1b4f9c; text-decoration: none; }
+
+    .cover {
+      height: 297mm;
+      overflow: hidden;
+      background: #10284a;
+      color: #fff;
+      padding: 28mm 20mm 18mm;
+      display: flex;
+      flex-direction: column;
+    }
+    .cover-kicker {
+      margin: 0;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      font-size: 11pt;
+      color: #ffe14a;
+    }
+    .cover h1 {
+      margin: 10mm 0 4mm;
+      font-size: 36pt;
+      font-weight: 700;
+      max-width: 150mm;
+    }
+    .cover h1 span { color: #ffe14a; }
+    .cover-lead {
+      max-width: 145mm;
+      font-size: 14pt;
+      color: #d7e2f2;
+    }
+    .cover-box {
+      margin-top: auto;
+      border-top: 4px solid #c4121a;
+      padding-top: 8mm;
+    }
+    .cover-box p { margin: 0 0 0.3em; color: #d7e2f2; }
+    .cover-box strong { color: #fff; }
+
+    h2 {
+      break-after: avoid;
+      margin: 1.15em 0 0.35em;
+      padding-bottom: 0.25em;
+      border-bottom: 3px solid #10284a;
+      font-size: 20pt;
+    }
+    h2.abre { margin-top: 0; }
+    h3 { break-after: avoid; }
+    h2 .num {
+      display: block;
+      color: #c4121a;
+      font-size: 10pt;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+    h3 {
+      margin: 1.1em 0 0.35em;
+      font-size: 13.5pt;
+      color: #1b4f9c;
+    }
+    h4 { margin: 0.8em 0 0.25em; font-size: 12pt; }
+
+    .lead { font-size: 12.5pt; }
+    ol.steps, ul.plain { margin: 0.3em 0 0.8em; padding-left: 1.2em; }
+    ol.steps li, ul.plain li { margin: 0 0 0.35em; }
+    ol.steps { break-inside: avoid; }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 0.4em 0 0.9em;
+      font-size: 10.5pt;
+      break-inside: avoid;
+    }
+    th, td {
+      border: 1px solid #d5deea;
+      padding: 6px 8px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th { background: #10284a; color: #fff; font-weight: 600; }
+    tr:nth-child(even) td { background: #f4f7fb; }
+
+    .note, .warn, .card {
+      break-inside: avoid;
+      margin: 0.6em 0 0.9em;
+      padding: 8px 12px;
+      border-left: 4px solid #ffe14a;
+      background: #f7f4e4;
+    }
+    .warn {
+      border-left-color: #c4121a;
+      background: #fdf3f3;
+    }
+    .card {
+      border-left-color: #1b4f9c;
+      background: #f4f7fb;
+    }
+    .note strong, .warn strong, .card strong { display: block; margin-bottom: 0.15em; }
+
+    .toc { list-style: none; padding: 0; margin: 0.6em 0 0; }
+    .toc li {
+      display: flex;
+      gap: 10px;
+      padding: 7px 0;
+      border-bottom: 1px solid #e4ebf3;
+    }
+    .toc .n { color: #c4121a; font-weight: 700; width: 1.6em; }
+
+    .who { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0.4em 0 0.8em; }
+    .who article {
+      break-inside: avoid;
+      border: 1px solid #d5deea;
+      border-top: 4px solid #1b4f9c;
+      padding: 8px 10px;
+      background: #fff;
+    }
+    .who h3 { margin: 0 0 0.25em; font-size: 12pt; }
+    .who p { margin: 0; font-size: 10.5pt; }
+
+    .flow { margin: 0.4em 0 0.8em; padding: 0; list-style: none; }
+    .flow li {
+      break-inside: avoid;
+      display: grid;
+      grid-template-columns: 28px 1fr;
+      gap: 8px;
+      margin: 0 0 6px;
+    }
+    .flow .ball {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: #10284a;
+      color: #ffe14a;
+      font-weight: 700;
+      text-align: center;
+      line-height: 28px;
+      font-size: 11pt;
+    }
+    .flow strong { display: block; }
+    .small { color: #3d4d63; font-size: 10.5pt; }
+  </style>
+</head>
+<body>
+  <section class="cover">
+    <p class="cover-kicker">Depósito Olanchito</p>
+    <h1>Manual de usuario<br /><span>Pollo Rey</span></h1>
+    <p class="cover-lead">Cómo entrar, qué hace cada persona y cómo se registra el día: la bodega, los camiones, las facturas, los clientes y los reportes.</p>
+    <div class="cover-box">
+      <p><strong>Para el personal del depósito.</strong> No hace falta saber de computadoras.</p>
+      <p>Entre en <strong>depositoolanchito.com</strong></p>
+      <p>Noviembre 2026</p>
+    </div>
+  </section>
+
+  <h2 class="abre"><span class="num">Antes de empezar</span>Lea esto primero</h2>
+  <p class="lead">Este sistema guarda el trabajo del depósito: lo que entra a bodega, lo que sale en los camiones, lo que se factura, lo que se cobra y el equipo que está en cada cliente.</p>
+  <p>Usted no va a ver todas las pantallas. Ve las de su trabajo. Si un botón no aparece, es porque ese paso lo hace otra persona.</p>
+
+  <h3>Qué leer según su puesto</h3>
+  <table>
+    <thead>
+      <tr><th>Si usted es</th><th>Lea sobre todo</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Inventario</td><td>Bodega, carga, despacho y regreso.</td></tr>
+      <tr><td>Facturación</td><td>Facturas del punto, clientes y precios.</td></tr>
+      <tr><td>Vendedor</td><td>Factura en ruta. Solo ve sus clientes.</td></tr>
+      <tr><td>Contabilidad</td><td>El día, reportes y libros. Revisa; no cambia la bodega ni factura.</td></tr>
+      <tr><td>Gerencia</td><td>Todo lo anterior, más usuarios y el crédito de los clientes.</td></tr>
+    </tbody>
+  </table>
+
+  <div class="note">
+    <strong>Guarde su usuario</strong>
+    Gerencia le entrega el usuario y la contraseña. No los comparta y no los anote donde cualquiera los vea. Al terminar, pulse <strong>Cerrar sesión</strong>.
+  </div>
+
+  <h3>Contenido</h3>
+  <ol class="toc">
+    <li><span class="n">1</span><span>Cómo entrar, en la computadora y en el teléfono</span></li>
+    <li><span class="n">2</span><span>El menú y qué significa cada nombre</span></li>
+    <li><span class="n">3</span><span>El recorrido de un día</span></li>
+    <li><span class="n">4</span><span>Quién hace qué</span></li>
+    <li><span class="n">5</span><span>Bodega, carga, despacho y regreso</span></li>
+    <li><span class="n">6</span><span>Cómo facturar y cobrar</span></li>
+    <li><span class="n">7</span><span>Clientes, crédito y equipo</span></li>
+    <li><span class="n">8</span><span>Productos y precios</span></li>
+    <li><span class="n">9</span><span>El día, los reportes y el Excel</span></li>
+    <li><span class="n">10</span><span>Contabilidad</span></li>
+    <li><span class="n">11</span><span>Usuarios</span></li>
+    <li><span class="n">12</span><span>Si algo no sale</span></li>
+  </ol>
+
+  <h2><span class="num">1</span>Cómo entrar</h2>
+  <ol class="steps">
+    <li>Abra el navegador (Chrome, Edge o el del teléfono).</li>
+    <li>Escriba <strong>depositoolanchito.com</strong> y entre.</li>
+    <li>En <strong>Usuario</strong> escriba el nombre que le dieron. En <strong>Contraseña</strong>, la clave.</li>
+    <li>Pulse <strong>Entrar</strong>.</li>
+  </ol>
+  <p>Arriba, o a la izquierda, sale su nombre y su puesto: Gerencia, Contabilidad, Facturación, Vendedor o Inventario. La primera pantalla dice «Hola» y su nombre.</p>
+  <div class="warn">
+    <strong>Si dice que no pudo entrar</strong>
+    Revise mayúsculas y que no haya un espacio de más. Si sigue igual, pida a gerencia que confirme el usuario. No cree otro por su cuenta.
+  </div>
+
+  <h3>En el teléfono</h3>
+  <ol class="steps">
+    <li>Entre a la misma dirección. La página se acomoda sola.</li>
+    <li>Pulse <strong>Menú</strong> para ver las pantallas. Al elegir una, el menú se cierra.</li>
+    <li><strong>Cerrar sesión</strong> está dentro de ese menú, debajo de su nombre.</li>
+    <li>Si una tabla es ancha, deslícela de lado con el dedo. La página no se sale de la pantalla.</li>
+  </ol>
+
+  <h3>Al terminar</h3>
+  <p>Pulse <strong>Cerrar sesión</strong>. Así la siguiente persona no entra con su usuario. Si deja la página abierta en una computadora compartida, cualquiera puede facturar o cambiar datos a su nombre.</p>
+
+  <h2><span class="num">2</span>El menú</h2>
+  <p>El menú está a la izquierda. En el teléfono se abre con <strong>Menú</strong>. Solo aparecen las partes de su puesto.</p>
+  <table>
+    <thead>
+      <tr><th>Grupo</th><th>Pantalla</th><th>Para qué sirve</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Operación</td><td>El día</td><td>Ver cómo van las ventas y la empresa.</td></tr>
+      <tr><td>Operación</td><td>En ruta</td><td>Facturar desde el camión o la motocarga.</td></tr>
+      <tr><td>Operación</td><td>Facturas</td><td>Facturar en un punto de venta.</td></tr>
+      <tr><td>Operación</td><td>Regreso</td><td>Contar lo que vuelve a bodega.</td></tr>
+      <tr><td>Operación</td><td>Despacho</td><td>Repartir la carga entre los puntos.</td></tr>
+      <tr><td>Operación</td><td>Carga</td><td>Armar lo que lleva cada vehículo.</td></tr>
+      <tr><td>Operación</td><td>Bodega</td><td>Registrar lo que entra y lo dañado que sale.</td></tr>
+      <tr><td>Comercial</td><td>Productos</td><td>El catálogo y el precio de cada cliente.</td></tr>
+      <tr><td>Comercial</td><td>Equipo</td><td>Congeladores, cámaras y el mapa.</td></tr>
+      <tr><td>Comercial</td><td>Clientes</td><td>La cartera, el crédito y el equipo de cada uno.</td></tr>
+      <tr><td>Contabilidad</td><td>Libros</td><td>Ventas, compras, canales y cierres.</td></tr>
+      <tr><td>Contabilidad</td><td>Reportes</td><td>El mismo análisis, más el reporte de equipo.</td></tr>
+      <tr><td>Acceso</td><td>Roles</td><td>Qué puede hacer cada puesto. Se consulta, no se inventa un puesto nuevo.</td></tr>
+      <tr><td>Acceso</td><td>Usuarios</td><td>Las personas que entran al sistema.</td></tr>
+    </tbody>
+  </table>
+  <div class="card">
+    <strong>Los cinco puntos</strong>
+    Ruta foránea, Pulperías, Bodegas, Sala de ventas y OPL. Cada uno factura por su cuenta. Los vehículos son tres camiones y una motocarga. El vendedor es quien lleva el vehículo y factura en la ruta.
+  </div>
+
+  <h2><span class="num">3</span>El recorrido de un día</h2>
+  <p>El producto sigue este orden. No se salte un paso: si la carga no está hecha, el punto no tiene qué facturar.</p>
+  <ol class="flow">
+    <li><span class="ball">1</span><div><strong>Entra el producto</strong><span class="small">Inventario lo anota en Bodega. Si lleva lote, también el vencimiento.</span></div></li>
+    <li><span class="ball">2</span><div><strong>Se arma la carga</strong><span class="small">En Carga se elige el vehículo, el vendedor y lo que sale de bodega.</span></div></li>
+    <li><span class="ball">3</span><div><strong>Se reparte a los puntos</strong><span class="small">En Despacho se dice cuánto va a cada punto. Solo se envía lo que todavía va en el vehículo.</span></div></li>
+    <li><span class="ball">4</span><div><strong>Se factura</strong><span class="small">Facturación cobra en el punto. El vendedor cobra en la ruta.</span></div></li>
+    <li><span class="ball">5</span><div><strong>El vehículo regresa</strong><span class="small">Se cuenta lo que sigue a bordo. Lo bueno vuelve a bodega. Lo dañado sale del inventario.</span></div></li>
+    <li><span class="ball">6</span><div><strong>Se revisa el día</strong><span class="small">Contabilidad y gerencia miran ventas, cobros y libros. Lo cargado, lo facturado y lo que quedó tienen que cuadrar.</span></div></li>
+  </ol>
+  <div class="note">
+    <strong>El producto dañado</strong>
+    No se abre una devolución aparte. En Bodega se elige <strong>Salida por dañado</strong>. En el regreso, lo dañado se calcula solo: es lo que iba en el vehículo y no regresó en buen estado.
+  </div>
+
+  <h2><span class="num">4</span>Quién hace qué</h2>
+  <div class="who">
+    <article>
+      <h3>Gerencia</h3>
+      <p>Ve toda la operación. Crea usuarios. Registra clientes. Es la única que autoriza crédito y pone el límite.</p>
+    </article>
+    <article>
+      <h3>Contabilidad</h3>
+      <p>Revisa bodega, facturas, cobros, saldos, reportes y libros. No mueve inventario y no emite facturas.</p>
+    </article>
+    <article>
+      <h3>Facturación</h3>
+      <p>Factura en los puntos, registra clientes y pone precios. No autoriza crédito.</p>
+    </article>
+    <article>
+      <h3>Vendedor</h3>
+      <p>Factura en la ruta, en efectivo, transferencia o crédito si el cliente ya lo tiene. Solo ve sus clientes y su vehículo.</p>
+    </article>
+    <article>
+      <h3>Inventario</h3>
+      <p>Recibe producto, arma la carga, despacha a los puntos, cierra el regreso y da salida a lo dañado. También registra productos.</p>
+    </article>
+  </div>
+  <p>En <strong>Roles</strong> puede ver el detalle de cada puesto. Esa pantalla explica el permiso; no cambia su trabajo del día.</p>
+
+  <h2><span class="num">5</span>Bodega, carga, despacho y regreso</h2>
+  <h3>Bodega — lo que entra</h3>
+  <ol class="steps">
+    <li>Abra <strong>Bodega</strong>.</li>
+    <li>A la derecha, deje <strong>Ingreso a bodega</strong>.</li>
+    <li>Elija el producto y escriba la cantidad.</li>
+    <li>Si el producto pide lote, escriba el lote y la fecha de vencimiento. Sin eso no deja guardar.</li>
+    <li>La nota es opcional. Sirve para decir de dónde vino o algún detalle.</li>
+    <li>Pulse <strong>Registrar ingreso</strong>.</li>
+  </ol>
+  <p>A la izquierda queda la existencia y, abajo, los últimos movimientos.</p>
+
+  <h3>Bodega — lo dañado</h3>
+  <ol class="steps">
+    <li>En <strong>Qué se registra</strong> elija <strong>Salida por dañado</strong>.</li>
+    <li>Elija el producto, la cantidad y, si aplica, el mismo lote.</li>
+    <li>Pulse <strong>Registrar salida</strong>. Esa cantidad baja de la existencia.</li>
+  </ol>
+
+  <h3>Carga — armar el vehículo</h3>
+  <ol class="steps">
+    <li>Abra <strong>Carga</strong>. Elija el vehículo y la fecha de hoy.</li>
+    <li>En <strong>Vendedor</strong> elija quién lo lleva. El vendedor va a ver esa carga.</li>
+    <li>Si todavía no hay carga, pulse <strong>Abrir carga</strong>.</li>
+    <li>En <strong>Existencia</strong> elija el producto y el lote. Escriba la cantidad y pulse <strong>Cargar</strong>.</li>
+    <li>No puede cargar más de lo que hay en bodega.</li>
+  </ol>
+  <p>El vendedor puede mirar su carga. No la arma: eso lo hace inventario.</p>
+
+  <h3>Despacho — repartir a los puntos</h3>
+  <ol class="steps">
+    <li>Abra <strong>Despacho</strong>. Elija vehículo y fecha.</li>
+    <li>A la derecha, en <strong>Enviar a un punto</strong>, elija el punto, el producto y la cantidad.</li>
+    <li>Pulse <strong>Despachar</strong>.</li>
+    <li>Repita por cada punto. La columna <strong>Pendiente</strong> es lo que todavía va en el vehículo.</li>
+  </ol>
+
+  <h3>Regreso — contar lo que vuelve</h3>
+  <ol class="steps">
+    <li>Abra <strong>Regreso</strong>. Elija el vehículo y la fecha.</li>
+    <li>La tabla muestra cargado, despachado, vendido y lo que sigue en el vehículo.</li>
+    <li>En <strong>Regresó</strong> escriba lo que contó en buen estado.</li>
+    <li>La columna <strong>Dañado</strong> se llena sola. Si sale un guion y el botón no deja seguir, revise el número: no puede ser negativo.</li>
+    <li>Pulse <strong>Cerrar el regreso</strong>. Cuando ya está cerrado, la pantalla lo dice y no se vuelve a editar.</li>
+  </ol>
+  <div class="warn">
+    <strong>Cierre el regreso solo cuando ya contó</strong>
+    Después de cerrar, esa carga queda cuadrada. Si el número estaba mal, avise a gerencia antes de seguir facturando con ese vehículo.
+  </div>
+
+  <h2><span class="num">6</span>Cómo facturar y cobrar</h2>
+  <p>Hay dos pantallas parecidas. <strong>Facturas</strong> es la del punto de venta. <strong>En ruta</strong> es la del vendedor, en el camión o la motocarga.</p>
+
+  <h3>Factura en el punto</h3>
+  <ol class="steps">
+    <li>Abra <strong>Facturas</strong>.</li>
+    <li>Elija el <strong>Punto</strong>, el <strong>Cliente</strong> y la fecha.</li>
+    <li>Arriba sale el estado de cuenta: cuántas facturas vigentes tiene y si tiene crédito.</li>
+    <li>En la tabla, escriba la cantidad de cada producto. El precio sale al lado. Si el precio está en blanco, ese cliente no tiene precio: hay que ponerlo en Productos antes de facturar.</li>
+    <li>A la derecha, en <strong>Cobrar</strong>, mire el total, el pago y el saldo.</li>
+    <li>Escriba lo que recibe en <strong>Efectivo</strong> y, si aplica, en <strong>Transferencia</strong>.</li>
+    <li>Pulse <strong>Facturar</strong>.</li>
+  </ol>
+
+  <h3>Factura en la ruta</h3>
+  <p>El vendedor abre <strong>En ruta</strong>, elige su cliente y hace lo mismo: cantidades, efectivo y transferencia, y <strong>Facturar</strong>. Cuando hay internet, la factura queda en el sistema. Imprima la hoja con el botón <strong>Imprimir</strong> de esa factura.</p>
+
+  <h3>Contado, crédito y abono</h3>
+  <ul class="plain">
+    <li><strong>Contado.</strong> El cliente no tiene crédito. El efectivo más la transferencia tienen que cubrir el total. Si falta dinero, el sistema no deja facturar.</li>
+    <li><strong>Crédito.</strong> Solo si gerencia ya autorizó a ese cliente y le puso un límite mayor que cero. El saldo que queda es lo que el cliente debe.</li>
+    <li><strong>Abono.</strong> Es un pago después, en efectivo o transferencia, de una factura que quedó con saldo. Se anota en la misma factura, en <strong>Abono</strong>, con el monto y, si es transferencia, la referencia.</li>
+    <li>Puede mezclar efectivo y transferencia en la misma factura.</li>
+  </ul>
+
+  <h3>Nota de crédito y anular</h3>
+  <p>La <strong>nota de crédito</strong> devuelve una cantidad y baja el saldo. Escriba el motivo. No puede dejar la factura por debajo de lo que ya se cobró.</p>
+  <p><strong>Anular</strong> cancela la factura. Siempre pida un motivo. Una factura anulada deja de contar como venta. No anule para corregir un detalle pequeño: para eso está la nota.</p>
+
+  <h3>La factura fiscal y el CAI</h3>
+  <p>El CAI es la autorización de cada punto para emitir facturas fiscales. Cada punto tiene el suyo. No se mezclan.</p>
+  <div class="card">
+    <strong>Si el punto todavía no tiene CAI</strong>
+    La hoja sale como documento operativo. Sirve para el control del depósito, pero todavía no es la factura fiscal. Gerencia o facturación cargan el rango en <strong>Facturas</strong>, en <strong>Rango fiscal del punto</strong>: tipo, serie, números y CAI.
+  </div>
+  <p>Cuando el rango está cargado, la factura muestra la serie, el número, el CAI y la fecha límite para emitir.</p>
+
+  <h2><span class="num">7</span>Clientes, crédito y equipo</h2>
+  <h3>Buscar un cliente</h3>
+  <ol class="steps">
+    <li>Abra <strong>Clientes</strong>.</li>
+    <li>Escriba el nombre, el RTN o el teléfono y pulse <strong>Buscar</strong>.</li>
+    <li>Puede filtrar por punto, por clientes nuevos o por los que tienen crédito.</li>
+  </ol>
+  <p>El vendedor solo ve los clientes que le asignaron. Contabilidad puede consultarlos, no editarlos.</p>
+
+  <h3>Registrar un cliente nuevo</h3>
+  <p>Lo hacen gerencia y facturación. Pulse <strong>Nuevo cliente</strong> y llene:</p>
+  <ul class="plain">
+    <li><strong>Nombre</strong> y el <strong>punto de venta</strong>. Esos son obligatorios.</li>
+    <li>RTN, teléfono, dirección, día de ruta y vendedor, si los tiene.</li>
+    <li>El equipo: modelo, placa, latitud, longitud y una foto. El sistema no guarda el cliente si falta el equipo.</li>
+    <li>En <strong>Dónde está</strong> escriba el lugar con palabras, por ejemplo el barrio o la colonia.</li>
+  </ul>
+  <p>La latitud y la longitud son los dos números del mapa. En el teléfono se copian de la ubicación. Olanchito queda cerca de 15.48 y −86.57. Si no los tiene, pida el dato antes de guardar.</p>
+  <p>Pulse <strong>Guardar cliente</strong>. Para agregar otro congelador a un cliente que ya existe, ábralo con <strong>Editar</strong> y use <strong>Agregar equipo</strong>.</p>
+
+  <h3>El crédito lo decide gerencia</h3>
+  <div class="warn">
+    <strong>Facturación no autoriza crédito</strong>
+    Solo gerencia marca <strong>Autorizar crédito</strong> y escribe el límite. Sin esa marca, el cliente compra de contado. El límite tiene que ser mayor que cero.
+  </div>
+
+  <h3>El mapa de equipo</h3>
+  <ol class="steps">
+    <li>Abra <strong>Equipo</strong>. Arriba está el mapa y el resumen: cuántos congeladores, cámaras, equipos duales, vitrinas y freidoras.</li>
+    <li>Para ubicar uno, baje al inventario y pulse <strong>Ver en el mapa</strong>. La página sube sola hasta el mapa y abre ese punto.</li>
+    <li>Puede buscar por cliente, serie o SKU, y filtrar por toma física, tipo o si tiene coordenadas.</li>
+  </ol>
+  <p>Algunas piezas dicen <strong>Sin coordenadas</strong>. Siguen en el inventario y en el Excel. No están en el mapa porque en el archivo no había una ubicación utilizable. No las borre: si se quitan, el inventario deja de estar completo.</p>
+  <div class="note">
+    <strong>La venta que aparece en el equipo</strong>
+    Es la venta del cliente y se repite en cada pieza de ese cliente. No se suma. Sumarla contaría varias veces la misma venta.
+  </div>
+  <p>La toma física dice si el equipo ya se contó en el local: <strong>En toma física</strong>, <strong>Pendiente</strong> o <strong>Sin toma</strong>.</p>
+
+  <h2><span class="num">8</span>Productos y precios</h2>
+  <p>Abra <strong>Productos</strong>. Ahí está el catálogo: nombre, código y si se vende por unidad o por libra.</p>
+  <h3>Inventario registra el producto</h3>
+  <ol class="steps">
+    <li>Pulse el botón para un producto nuevo, o <strong>Editar</strong> en uno que ya existe.</li>
+    <li>Escriba el nombre y el código.</li>
+    <li>Elija la unidad: unidad o libra.</li>
+    <li>Si hay que controlar lote y vencimiento, márquelo. En bodega, ese producto no entra sin lote y sin fecha.</li>
+    <li>Guarde.</li>
+  </ol>
+  <h3>Facturación pone el precio del cliente</h3>
+  <p>El precio no es el mismo para todos. Abra el producto, elija el cliente, escriba el precio y guarde. Sin ese precio, la factura de ese cliente muestra el precio en blanco y no se puede cobrar esa línea.</p>
+
+  <h2><span class="num">9</span>El día, los reportes y el Excel</h2>
+  <p><strong>El día</strong> es la primera pantalla. Gerencia, contabilidad y quien tenga reportes ve las ventas, el contado y el crédito, las cajas, los clientes, los canales y las compras. Hay un selector de año.</p>
+  <p>Si hay clientes nuevos en la semana, sale un aviso. El enlace <strong>Verlos</strong> abre la lista.</p>
+  <p>El vendedor ve su propio resumen, no el libro de toda la empresa.</p>
+
+  <h3>Reportes</h3>
+  <p>Abra <strong>Reportes</strong>. Tiene dos pestañas cuando usted puede ver el equipo:</p>
+  <ul class="plain">
+    <li><strong>Empresa.</strong> Lo mismo que El día, para analizar el año.</li>
+    <li><strong>Equipo.</strong> El inventario de congeladores y cámaras, incluido lo que no tiene coordenadas.</li>
+  </ul>
+
+  <h3>Bajar un Excel o un PDF</h3>
+  <p>Arriba de esos reportes están los botones <strong>Excel</strong> y <strong>PDF</strong>.</p>
+  <ul class="plain">
+    <li><strong>Excel</strong> abre una hoja con el nombre del depósito, el título y una tabla con filtros. Los montos quedan como números, para sumar o filtrar en Excel.</li>
+    <li><strong>PDF</strong> abre la ventana de imprimir. Elija <strong>Guardar como PDF</strong> si lo va a enviar, o la impresora si lo va a dejar en papel.</li>
+  </ul>
+  <p>El archivo de la empresa trae el resumen y el detalle: meses, contado y crédito, cajas, clientes, canales, compras y facturación. El de equipo trae la composición, todo el inventario y una hoja de las piezas sin coordenadas.</p>
+  <div class="note">
+    <strong>Si el botón dice Exportando…</strong>
+    Espere. El libro de ventas es grande y tarda un poco más. No pulse varias veces.
+  </div>
+
+  <h2><span class="num">10</span>Contabilidad</h2>
+  <p>Abra <strong>Libros</strong>. Hay cuatro pestañas. En el teléfono, <strong>Cierres</strong> puede quedar en una segunda línea: desplácese un poco, está ahí.</p>
+  <table>
+    <thead>
+      <tr><th>Pestaña</th><th>Qué muestra</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Libro de ventas</td><td>Cada documento: fecha, número, cliente, RTN, contado o crédito, total y si está vigente o anulado. Puede buscar y filtrar por caja, condición y estado.</td></tr>
+      <tr><td>Compras</td><td>Lo comprado a cada proveedor, mes por mes.</td></tr>
+      <tr><td>Canales</td><td>Las ventas de cada canal, mes por mes.</td></tr>
+      <tr><td>Cierres</td><td>Los cierres diarios y el total.</td></tr>
+    </tbody>
+  </table>
+  <p>Los botones <strong>Excel</strong> y <strong>PDF</strong> exportan la pestaña en la que está.</p>
+  <div class="card">
+    <strong>El libro de ventas es el archivo grande</strong>
+    El Excel trae dos hojas: un resumen del filtro que tenga puesto, y el detalle de cada documento, con CAI, forma de pago y el desglose de exenta, gravada e ISV. El PDF de ese libro es el resumen, porque la lista completa no cabe en una hoja para imprimir. Para trabajar el detalle, use el Excel.
+  </div>
+  <p>Un documento <strong>anulado</strong> se ve marcado y no cuenta como venta vigente. El ISV que aparece es el que ya trae cada documento. La mayor parte de las ventas históricas está exenta.</p>
+  <p>Estos libros son el historial fiscal del depósito. Las facturas nuevas del día, en Facturas y En ruta, son la operación de hoy. No las mezcle al explicar un cierre: primero mire de cuál lista está hablando.</p>
+
+  <h2><span class="num">11</span>Usuarios</h2>
+  <p>Solo gerencia crea y edita personas. Contabilidad puede ver la lista.</p>
+  <ol class="steps">
+    <li>Abra <strong>Usuarios</strong> y pulse <strong>Nuevo usuario</strong>.</li>
+    <li>Escriba el usuario, el nombre, el apellido y elija <strong>un solo rol</strong>.</li>
+    <li>Teléfono y correo ayudan a encontrarlo, pero no son obligatorios.</li>
+    <li>Escriba la contraseña dos veces y deje marcada <strong>Usuario activo</strong>.</li>
+    <li>Pulse <strong>Guardar</strong> y entréguelo en persona. No lo mande por un chat abierto.</li>
+  </ol>
+  <p>Para cambiar la contraseña, pulse <strong>Editar</strong>, escriba la nueva dos veces y guarde. Si la deja en blanco, la contraseña no cambia.</p>
+  <p>Si alguien ya no trabaja, edítelo y quite <strong>Usuario activo</strong>. No borre el historial: al dejarlo inactivo ya no puede entrar, y las facturas viejas siguen a su nombre.</p>
+  <div class="warn">
+    <strong>Siempre tiene que quedar alguien de gerencia activo</strong>
+    Si desactiva al último, nadie podrá crear usuarios ni autorizar crédito.
+  </div>
+  <p>El usuario del vendedor es el mismo que va a usar en la tablet con impresora.</p>
+
+  <h2><span class="num">12</span>Si algo no sale</h2>
+  <table>
+    <thead>
+      <tr><th>Lo que ve</th><th>Qué hacer</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>No aparece una pantalla del menú</td><td>Ese paso no es de su puesto. Pida a quien corresponda, o a gerencia si cree que le falta el acceso.</td></tr>
+      <tr><td>No deja facturar y dice que el pago no cubre el total</td><td>Ese cliente no tiene crédito. Cobre el total en efectivo, transferencia o las dos.</td></tr>
+      <tr><td>El precio sale en blanco</td><td>Falta el precio de ese producto para ese cliente. Facturación lo pone en Productos.</td></tr>
+      <tr><td>No deja cargar más cantidad</td><td>En bodega no hay suficiente de ese lote. Revise la existencia antes de prometer el pedido.</td></tr>
+      <tr><td>No deja guardar el cliente</td><td>Falta el nombre, el punto, o el equipo: modelo, placa, foto, latitud y longitud.</td></tr>
+      <tr><td>El equipo no sale en el mapa</td><td>Está en <strong>Sin coordenadas</strong>. Sigue en la lista. Para verlo en el mapa hace falta una ubicación válida.</td></tr>
+      <tr><td>La factura dice documento operativo</td><td>Ese punto no tiene CAI. La hoja sirve de control, pero no es la factura fiscal hasta que se cargue el rango.</td></tr>
+      <tr><td>El Excel tarda</td><td>Espere a que termine <strong>Exportando…</strong>. El libro de ventas tiene miles de documentos.</td></tr>
+      <tr><td>En el teléfono no veo el menú</td><td>Pulse <strong>Menú</strong>, arriba a la derecha del nombre Pollo Rey.</td></tr>
+      <tr><td>La página se ve vieja y falta un botón</td><td>Cierre la pestaña, vuelva a abrir depositoolanchito.com y entre de nuevo.</td></tr>
+      <tr><td>Un aviso en rojo</td><td>Léalo completo. Dice qué faltó. Corrija ese dato y guarde otra vez. No empiece de cero si el formulario sigue lleno.</td></tr>
+    </tbody>
+  </table>
+
+  <h3>Palabras que va a ver</h3>
+  <table>
+    <thead>
+      <tr><th>Palabra</th><th>En corto</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Punto</td><td>Uno de los cinco lugares que venden: Ruta foránea, Pulperías, Bodegas, Sala de ventas u OPL.</td></tr>
+      <tr><td>CAI</td><td>La autorización fiscal de ese punto. Cada punto tiene la suya.</td></tr>
+      <tr><td>RTN</td><td>El número tributario del cliente. Si no hay, la factura dice consumidor final.</td></tr>
+      <tr><td>ISV</td><td>El impuesto que ya trae el documento. Muchas ventas están exentas y el ISV queda en cero.</td></tr>
+      <tr><td>Vigente</td><td>El documento cuenta. <strong>Anulado</strong> es el que se canceló y no cuenta como venta.</td></tr>
+      <tr><td>Saldo</td><td>Lo que el cliente todavía debe de esa factura.</td></tr>
+      <tr><td>Abono</td><td>Un pago posterior, en efectivo o transferencia, aplicado a ese saldo.</td></tr>
+      <tr><td>Lote</td><td>El grupo del producto, con su vencimiento. Hace falta cuando el producto lo exige.</td></tr>
+      <tr><td>Toma física</td><td>El equipo ya se contó en el local del cliente.</td></tr>
+      <tr><td>Sin coordenadas</td><td>El equipo está en el inventario, pero no se puede marcar en el mapa.</td></tr>
+      <tr><td>Documento operativo</td><td>La hoja del sistema cuando el punto aún no tiene CAI. No reemplaza la factura fiscal.</td></tr>
+    </tbody>
+  </table>
+
+  <div class="card">
+    <strong>Cuando dude, no borre</strong>
+    Pregunte a gerencia antes de anular una factura, cerrar un regreso o desactivar un usuario. El sistema guarda quién hizo cada cosa.
+  </div>
+  <p class="small">Manual de Distribuidora Pollo Rey, Depósito Olanchito. Noviembre 2026. Para el personal del depósito.</p>
+</body>
+</html>
