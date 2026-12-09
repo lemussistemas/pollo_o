@@ -376,13 +376,23 @@ class FacturaAbonoView(APIView):
         return Response(_dia(factura.punto_id, factura.cliente_id), status=status.HTTP_201_CREATED)
 
 
+def _es_gerencia_o_contabilidad(user):
+    role_code = getattr(getattr(user, "role", None), "code", "")
+    return bool(user.is_superuser or role_code in ("gerencia", "contador"))
+
+
 class FacturaAnularView(APIView):
-    permission_classes = [IsAuthenticated, require_access("facturacion.pdv", "operate")]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request, factura_id):
+        if not _es_gerencia_o_contabilidad(request.user):
+            raise PermissionDenied("Solo Gerencia o Contabilidad pueden anular facturas emitidas.")
+        motivo = (request.data.get("motivo") or "").strip()
+        if not motivo:
+            raise ValidationError({"motivo": "Debes indicar un motivo obligatorio para anular la factura."})
         factura = get_object_or_404(Factura.objects.select_related("punto", "cliente"), pk=factura_id)
         try:
-            anular(factura, request.user, request.data.get("motivo"))
+            anular(factura, request.user, motivo)
         except FacturaError as exc:
             raise ValidationError({"detail": exc.message}) from exc
         return Response(_dia(factura.punto_id, factura.cliente_id))
@@ -603,15 +613,18 @@ class RutaAbonoView(APIView):
 
 
 class RutaAnularView(APIView):
-    permission_classes = [IsAuthenticated, require_access("facturacion.ruta")]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request, factura_id):
+        if not _es_gerencia_o_contabilidad(request.user):
+            raise PermissionDenied("Solo Gerencia o Contabilidad pueden anular facturas emitidas.")
+        motivo = (request.data.get("motivo") or "").strip()
+        if not motivo:
+            raise ValidationError({"motivo": "Debes indicar un motivo obligatorio para anular la factura."})
         factura = get_object_or_404(Factura.objects.select_related("cliente"), pk=factura_id)
-        if not _puede_ruta(request.user, factura):
-            raise PermissionDenied("No tienes permiso para esta acción.")
         carga = factura.lineas.select_related("carga_linea__carga").first().carga_linea.carga
         try:
-            anular(factura, request.user, request.data.get("motivo"))
+            anular(factura, request.user, motivo)
         except FacturaError as exc:
             raise ValidationError({"detail": exc.message}) from exc
         return Response(_ruta(request.user, carga.vehiculo_id, carga.fecha.isoformat(), factura.cliente_id))
@@ -658,11 +671,11 @@ class NotaCreditoView(APIView):
 
 
 class RangoFiscalView(APIView):
-    permission_classes = [IsAuthenticated, require_access("facturacion.pdv")]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        if not request.user.has_access("facturacion.pdv", "operate"):
-            raise PermissionDenied("No tienes permiso para esta acción.")
+        if not _es_gerencia_o_contabilidad(request.user):
+            raise PermissionDenied("Solo Gerencia o Contabilidad pueden configurar rangos fiscales CAI.")
         punto = get_object_or_404(PuntoVenta, pk=request.data.get("punto_id"))
         try:
             abrir_rango(

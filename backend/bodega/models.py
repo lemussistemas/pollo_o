@@ -292,3 +292,73 @@ class SolicitudAjusteInventario(models.Model):
         ordering = ["-creado_en", "-id"]
         verbose_name = "solicitud de ajuste de inventario"
         verbose_name_plural = "solicitudes de ajuste de inventario"
+
+
+class EstadoSolicitudReabastecimiento(models.TextChoices):
+    PENDIENTE = "pendiente", "Pendiente de Gerencia"
+    APROBADA = "aprobada", "Aprobada y recibida"
+    RECHAZADA = "rechazada", "Rechazada"
+
+
+class SolicitudReabastecimiento(models.Model):
+    codigo = models.CharField("código", max_length=24, unique=True, blank=True)
+    punto = models.ForeignKey(
+        "clientes.PuntoVenta",
+        verbose_name="punto de venta",
+        on_delete=models.PROTECT,
+        related_name="solicitudes_reabastecimiento",
+    )
+    estado = models.CharField(
+        "estado",
+        max_length=24,
+        choices=EstadoSolicitudReabastecimiento.choices,
+        default=EstadoSolicitudReabastecimiento.PENDIENTE,
+    )
+    nota = models.CharField("nota", max_length=255, blank=True, default="")
+    comentario_gerencia = models.CharField("comentario de gerencia", max_length=255, blank=True, default="")
+    solicitado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="reabastecimientos_solicitados",
+    )
+    decidido_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="reabastecimientos_decididos",
+    )
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+    decidido_en = models.DateTimeField("decidido en", null=True, blank=True)
+
+    class Meta:
+        ordering = ["-creado_en", "-id"]
+        verbose_name = "solicitud de reabastecimiento"
+        verbose_name_plural = "solicitudes de reabastecimiento"
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        if not self.codigo:
+            self.codigo = f"REB-{self.pk:05d}"
+            super().save(update_fields=["codigo"])
+
+    def __str__(self):
+        return f"{self.codigo} · {self.punto.name} ({self.get_estado_display()})"
+
+
+class SolicitudReabastecimientoLinea(models.Model):
+    solicitud = models.ForeignKey(
+        SolicitudReabastecimiento,
+        related_name="lineas",
+        on_delete=models.CASCADE,
+    )
+    producto = models.ForeignKey("productos.Producto", on_delete=models.PROTECT)
+    cantidad_solicitada = models.DecimalField("cantidad solicitada", max_digits=14, decimal_places=3)
+    cantidad_aprobada = models.DecimalField("cantidad aprobada", max_digits=14, decimal_places=3, null=True, blank=True)
+
+    class Meta:
+        ordering = ["id"]
+        verbose_name = "línea de reabastecimiento"
+        verbose_name_plural = "líneas de reabastecimiento"

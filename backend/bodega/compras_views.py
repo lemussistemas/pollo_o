@@ -21,10 +21,13 @@ from .models import (
     CompraLinea,
     CondicionCompra,
     EstadoCompra,
+    EstadoSolicitudReabastecimiento,
     Existencia,
     Movimiento,
     PagoProveedor,
     SolicitudAjusteInventario,
+    SolicitudReabastecimiento,
+    SolicitudReabastecimientoLinea,
     TipoMovimiento,
     TipoUbicacion,
     Ubicacion,
@@ -710,3 +713,276 @@ class SolicitudAjusteDecidirView(APIView):
             sol.estado = "aprobado"
             sol.save(update_fields=["cantidad_propuesta", "estado", "resuelto_por", "resuelto_en", "comentario_gerencia"])
         return Response({"id": sol.id, "estado": sol.estado})
+
+
+def _serializar_reabastecimiento(sol):
+    return {
+        "id": sol.id,
+        "codigo": sol.codigo,
+        "punto_id": sol.punto_id,
+        "punto_nombre": sol.punto.name,
+        "estado": sol.estado,
+        "estado_label": sol.get_estado_display(),
+        "nota": sol.nota,
+        "comentario_gerencia": sol.comentario_gerencia,
+        "solicitado_por_nombre": (
+            (sol.solicitado_por.get_full_name().strip() or sol.solicitado_por.username)
+            if sol.solicitado_por_id
+            else ""
+        ),
+        "decidido_por_nombre": (
+            (sol.decidido_por.get_full_name().strip() or sol.decidido_por.username)
+            if sol.decidido_por_id
+            else ""
+        ),
+        "creado_en": sol.creado_en.isoformat(),
+        "decidido_en": sol.decidido_en.isoformat() if sol.decidido_en else None,
+        "lineas": [
+            {
+                "id": l.id,
+                "producto_id": l.producto_id,
+                "producto_codigo": l.producto.codigo or "",
+                "producto_nombre": l.producto.nombre,
+                "unidad": l.producto.unidad,
+                "cantidad_solicitada": f"{l.cantidad_solicitada:.3f}",
+                "cantidad_aprobada": f"{l.cantidad_aprobada:.3f}" if l.cantidad_aprobada is not None else None,
+            }
+            for l in sol.lineas.all()
+        ],
+    }
+
+
+class SolicitudReabastecimientoListCreateView(APIView):
+    """
+    Flujo de solicitud de mercancía desde un Punto de Venta hacia Gerencia.
+    GET devuelve el catálogo general de Bodega (con stock en Bodega Principal) y solicitudes recientes.
+    POST registra una nueva solicitud pendiente de aprobación por Gerencia.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        bp = ubicacion_default()
+        stock_bp = {
+            row["producto_id"]: row["total"] or Decimal("0.000")
+            for row in Existencia.objects.filter(ubicacion=bp, cantidad__gt=0)
+            .values("producto_id")
+            .annotate(total=Sum("cantidad"))
+        }
+        productos = Producto.objects.filter(activo=True).order_by("nombre")
+        catalogo = [
+            {
+                "id": p.id,
+                "codigo": p.codigo or "",
+                "nombre": p.nombre,
+                "unidad": p.unidad,
+                "unidad_codigo": p.unidad_codigo,
+                "stock_bodega": f"{stock_bp.get(p.id, Decimal('0.000')):.3f}",
+            }
+            for p in productos
+        ]
+
+        qs = (
+            SolicitudReabastecimiento.objects.select_related("punto", "solicitado_por", "decidido_por")
+            .prefetch_related("lineas__producto")
+            .order_by("-creado_en", "-id")
+        )
+        punto_id = request.query_params.get("punto")
+        if punto_id:
+            qs = qs.filter(punto_id=punto_id)
+
+        return Response(
+            {
+                "catalogo": catalogo,
+                "solicitudes": [_serializar_reabastecimiento(s) for s in qs[:20]],
+            }
+        )
+
+    def post(self, request):
+        from clientes.models import PuntoVenta
+
+        if not (
+            request.user.has_access("facturacion.pdv")
+            or request.user.has_access("distribucion.despacho")
+            or request.user.has_access("inventario.ingreso")
+        ):
+            raise PermissionDenied("No tienes permiso para solicitar reabastecimiento.")
+
+        punto = get_object_or_404(PuntoVenta, pk=request.data.get("punto_id"))
+        raw_lineas = request.data.get("lineas") or []
+        if not isinstance(raw_lineas, list) or len(raw_lineas) == 0:
+            raise ValidationError({"lineas": "Agrega al menos un producto a la solicitud."})
+
+        nota = (request.data.get("nota") or "").strip()[:255]
+        preparadas = []
+        vistos = set()
+        for item in raw_lineas:
+            if not isinstance(item, dict):
+                raise ValidationError({"lineas": "Formato de línea inválido."})
+            prod = get_object_or_404(Producto, pk=item.get("producto_id"), activo=True)
+            if prod.id in vistos:
+                raise ValidationError({"lineas": f"El producto {prod.nombre} está repetido en la solicitud."})
+            vistos.add(prod.id)
+            qty = _d3(item.get("cantidad"))
+            if qty <= 0:
+                raise ValidationError({"lineas": f"La cantidad para {prod.nombre} debe ser mayor que cero."})
+            preparadas.append((prod, qty))
+
+        with transaction.atomic():
+            sol = SolicitudReabastecimiento.objects.create(
+                punto=punto,
+                estado=EstadoSolicitudReabastecimiento.PENDIENTE,
+                nota=nota,
+                solicitado_por=request.user,
+            )
+            SolicitudReabastecimientoLinea.objects.bulk_create(
+                [
+                    SolicitudReabastecimientoLinea(
+                        solicitud=sol,
+                        producto=prod,
+                        cantidad_solicitada=qty,
+                    )
+                    for prod, qty in preparadas
+                ]
+            )
+            registrar_trazabilidad(
+                usuario=request.user,
+                modulo="bodega",
+                accion="reabastecimiento_solicitado",
+                referencia=sol.codigo,
+                detalle=f"Solicitud {sol.codigo} de {punto.name} ({len(preparadas)} producto(s)). {nota}".strip(),
+                datos_nuevos={"solicitud_id": sol.id, "punto_id": punto.id, "lineas": len(preparadas)},
+            )
+
+        sol = (
+            SolicitudReabastecimiento.objects.select_related("punto", "solicitado_por", "decidido_por")
+            .prefetch_related("lineas__producto")
+            .get(pk=sol.pk)
+        )
+        return Response({"solicitud": _serializar_reabastecimiento(sol)}, status=status.HTTP_201_CREATED)
+
+
+class SolicitudReabastecimientoDecidirView(APIView):
+    """
+    Solo Gerencia aprueba (y traslada automáticamente desde Bodega Principal al Punto de Venta en Kárdex)
+    o rechaza una solicitud de reabastecimiento de Punto de Venta.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        role_code = getattr(getattr(request.user, "role", None), "code", "")
+        if not (request.user.is_superuser or role_code == "gerencia"):
+            raise PermissionDenied("Solo Gerencia puede aprobar o rechazar solicitudes de reabastecimiento.")
+
+        decision = (request.data.get("decision") or "").strip().lower()
+        if decision not in ("aprobar", "rechazar"):
+            raise ValidationError({"decision": "La decisión debe ser 'aprobar' o 'rechazar'."})
+        comentario = (request.data.get("comentario") or "").strip()[:255]
+
+        overrides = {}
+        for item in request.data.get("lineas") or []:
+            if isinstance(item, dict) and item.get("producto_id") is not None:
+                try:
+                    overrides[int(item["producto_id"])] = _d3(item.get("cantidad_aprobada"))
+                except (TypeError, ValueError):
+                    pass
+
+        with transaction.atomic():
+            sol = get_object_or_404(
+                SolicitudReabastecimiento.objects.select_for_update()
+                .select_related("punto")
+                .prefetch_related("lineas__producto"),
+                pk=pk,
+            )
+            if sol.estado != EstadoSolicitudReabastecimiento.PENDIENTE:
+                raise ValidationError({"detail": "Esta solicitud de reabastecimiento ya fue resuelta."})
+
+            sol.decidido_por = request.user
+            sol.decidido_en = timezone.now()
+            sol.comentario_gerencia = comentario
+
+            if decision == "rechazar":
+                sol.estado = EstadoSolicitudReabastecimiento.RECHAZADA
+                sol.save(update_fields=["estado", "decidido_por", "decidido_en", "comentario_gerencia"])
+                registrar_trazabilidad(
+                    usuario=request.user,
+                    modulo="bodega",
+                    accion="reabastecimiento_rechazado",
+                    referencia=sol.codigo,
+                    detalle=f"Solicitud {sol.codigo} de {sol.punto.name} rechazada por Gerencia. {comentario}".strip(),
+                )
+                return Response({"id": sol.id, "codigo": sol.codigo, "estado": sol.estado})
+
+            bp = ubicacion_default()
+            destino, _ = Ubicacion.objects.get_or_create(
+                codigo=f"pos-{sol.punto.code}",
+                defaults={
+                    "nombre": f"POS · {sol.punto.name}",
+                    "tipo": TipoUbicacion.PUNTO_VENTA,
+                    "punto_venta": sol.punto,
+                    "activa": True,
+                },
+            )
+            if destino.punto_venta_id != sol.punto_id:
+                destino.punto_venta = sol.punto
+                destino.save(update_fields=["punto_venta"])
+
+            trasladados = 0
+            for linea in sol.lineas.all():
+                qty_objetivo = overrides.get(linea.producto_id, linea.cantidad_solicitada)
+                if qty_objetivo < 0:
+                    raise ValidationError({"detail": f"La cantidad aprobada para {linea.producto.nombre} no puede ser negativa."})
+                linea.cantidad_aprobada = qty_objetivo
+                linea.save(update_fields=["cantidad_aprobada"])
+                if qty_objetivo == 0:
+                    continue
+
+                lotes = list(
+                    Existencia.objects.select_for_update()
+                    .filter(ubicacion=bp, producto=linea.producto, cantidad__gt=0)
+                    .order_by("fecha_vencimiento", "id")
+                )
+                disponible = sum((ex.cantidad for ex in lotes), Decimal("0.000"))
+                if disponible < qty_objetivo:
+                    raise ValidationError(
+                        {
+                            "detail": (
+                                f"Stock insuficiente en {bp.nombre} para {linea.producto.nombre}: "
+                                f"disponible {disponible}, requerido {qty_objetivo}."
+                            )
+                        }
+                    )
+
+                restante = qty_objetivo
+                for ex in lotes:
+                    if restante <= 0:
+                        break
+                    tomar = min(ex.cantidad, restante)
+                    try:
+                        trasladar_ubicacion(
+                            existencia_id=ex.id,
+                            cantidad=tomar,
+                            ubicacion_destino=destino,
+                            usuario=request.user,
+                            nota=f"Reabastecimiento {sol.codigo} a {sol.punto.name} aprobado por Gerencia. {comentario}".strip(),
+                        )
+                    except StockError as exc:
+                        raise ValidationError({"detail": exc.message}) from exc
+                    restante -= tomar
+                trasladados += 1
+
+            if trasladados == 0:
+                raise ValidationError({"detail": "Debes aprobar una cantidad mayor que cero en al menos un producto."})
+
+            sol.estado = EstadoSolicitudReabastecimiento.APROBADA
+            sol.save(update_fields=["estado", "decidido_por", "decidido_en", "comentario_gerencia"])
+            registrar_trazabilidad(
+                usuario=request.user,
+                modulo="bodega",
+                accion="reabastecimiento_aprobado",
+                referencia=sol.codigo,
+                detalle=f"Solicitud {sol.codigo} aprobada y trasladada desde {bp.nombre} a {sol.punto.name}. {comentario}".strip(),
+            )
+
+        return Response({"id": sol.id, "codigo": sol.codigo, "estado": sol.estado})

@@ -71,6 +71,7 @@ const EMPTY_FORM = {
   nombre: "",
   categoria_id: "",
   unidad: "unidad",
+  tipo_impuesto: "exento",
   precio_base: "0.00",
   minima: "0.00",
   departamento: "",
@@ -211,6 +212,7 @@ export function ProductsPage() {
       nombre: prod.nombre,
       categoria_id: prod.categoria_id ? String(prod.categoria_id) : "",
       unidad: prod.unidad,
+      tipo_impuesto: prod.tipo_impuesto || "exento",
       precio_base: prod.precio_base,
       minima: prod.minima || "0.00",
       departamento: prod.departamento || "",
@@ -531,6 +533,18 @@ export function ProductsPage() {
                     <select value={form.unidad} onChange={(e) => setForm({ ...form, unidad: e.target.value })}>
                       <option value="unidad">UN — Unidad</option>
                       <option value="libra">LB — Libra</option>
+                    </select>
+                  </label>
+                  <label>
+                    Impuesto (ISV) *
+                    <select
+                      value={form.tipo_impuesto}
+                      onChange={(e) => setForm({ ...form, tipo_impuesto: e.target.value })}
+                      required
+                    >
+                      <option value="exento">Exento (0%)</option>
+                      <option value="isv_15">Gravado 15%</option>
+                      <option value="isv_18">Gravado 18%</option>
                     </select>
                   </label>
                   <label>

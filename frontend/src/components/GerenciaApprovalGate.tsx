@@ -4,9 +4,10 @@ import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 
 type PendingItem = {
-  tipo: "solicitud_carga" | "liquidacion_ruta" | "ajuste_inventario" | "solicitud_credito"
+  tipo: "solicitud_carga" | "liquidacion_ruta" | "ajuste_inventario" | "solicitud_credito" | "reabastecimiento_pdv"
   id: number
   titulo: string
+  punto_nombre?: string
   solicitante: string
   fecha: string
   creado_en: string
@@ -41,6 +42,7 @@ const TIPO_LABEL: Record<PendingItem["tipo"], string> = {
   liquidacion_ruta: "Cierre y liquidación de ruta",
   ajuste_inventario: "Ajuste de inventario",
   solicitud_credito: "Solicitud de crédito a cliente",
+  reabastecimiento_pdv: "Reabastecimiento a Punto de Venta",
 }
 
 export function GerenciaApprovalGate() {
@@ -84,8 +86,10 @@ export function GerenciaApprovalGate() {
     setModifyMode(false)
     setComentario("")
     setError("")
-    if (current.tipo === "solicitud_carga") {
-      setRutaEdit(current.ruta_solicitada || "olanchito")
+    if (current.tipo === "solicitud_carga" || current.tipo === "reabastecimiento_pdv") {
+      if (current.tipo === "solicitud_carga") {
+        setRutaEdit(current.ruta_solicitada || "olanchito")
+      }
       const m: Record<number, string> = {}
       for (const l of current.lineas ?? []) {
         m[l.producto_id] = String(Number(l.cantidad_solicitada))
@@ -140,6 +144,19 @@ export function GerenciaApprovalGate() {
             decision: decision === "aprobar" ? "aprobar" : "rechazar",
             monto_aprobado: decision === "aprobar" && montoEdit ? montoEdit : current.monto_solicitado,
             comentario_gerencia: comentario,
+          }),
+        })
+      } else if (current.tipo === "reabastecimiento_pdv") {
+        const lineasPayload = (current.lineas ?? []).map((l) => ({
+          producto_id: l.producto_id,
+          cantidad_aprobada: qtys[l.producto_id] ?? l.cantidad_solicitada,
+        }))
+        await api(`/api/bodega/reabastecimientos/${current.id}/decidir/`, {
+          method: "POST",
+          body: JSON.stringify({
+            decision,
+            comentario,
+            lineas: decision === "aprobar" ? lineasPayload : undefined,
           }),
         })
       }
@@ -248,7 +265,9 @@ export function GerenciaApprovalGate() {
             </div>
           ) : null}
 
-          {current.tipo === "solicitud_carga" && current.lineas && current.lineas.length > 0 ? (
+          {(current.tipo === "solicitud_carga" || current.tipo === "reabastecimiento_pdv") &&
+          current.lineas &&
+          current.lineas.length > 0 ? (
             <div className="table-scroll">
               <table>
                 <thead>
@@ -271,7 +290,7 @@ export function GerenciaApprovalGate() {
                         <td className="num">
                           <input
                             type="number"
-                            step="0.001"
+                            step={l.unidad === "libra" ? "0.5" : "1"}
                             min="0"
                             style={{ width: 100, textAlign: "right" }}
                             value={qtys[l.producto_id] ?? ""}
@@ -342,7 +361,15 @@ export function GerenciaApprovalGate() {
                 cursor: "pointer",
               }}
             >
-              {saving ? "Procesando…" : modifyMode ? "Aprobar con modificaciones" : "Aprobar"}
+              {saving
+                ? "Procesando…"
+                : current.tipo === "reabastecimiento_pdv"
+                  ? modifyMode
+                    ? "Aprobar y Trasladar (modificado)"
+                    : "Aprobar y Trasladar desde Bodega"
+                  : modifyMode
+                    ? "Aprobar con modificaciones"
+                    : "Aprobar"}
             </button>
             {modifyMode ? (
               <button

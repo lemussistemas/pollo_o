@@ -243,6 +243,9 @@ export type Producto = {
   unidad: string
   unidad_codigo: string
   unidad_label: string
+  tipo_impuesto?: "exento" | "isv_15" | "isv_18"
+  tipo_impuesto_label?: string
+  tasa_impuesto?: string
   precio_base: string
   minima: string
   controla_lote: boolean

@@ -361,4 +361,41 @@ class GerenciaPendientesView(APIView):
                 }
             )
 
+        # 5. Solicitudes de reabastecimiento de Puntos de Venta pendientes
+        from bodega.models import EstadoSolicitudReabastecimiento, SolicitudReabastecimiento
+
+        for reb in (
+            SolicitudReabastecimiento.objects.filter(estado=EstadoSolicitudReabastecimiento.PENDIENTE)
+            .select_related("punto", "solicitado_por")
+            .prefetch_related("lineas__producto")
+            .order_by("creado_en")
+        ):
+            lineas_reb = list(reb.lineas.all())
+            items.append(
+                {
+                    "tipo": "reabastecimiento_pdv",
+                    "id": reb.id,
+                    "titulo": f"Reabastecimiento {reb.codigo} · {reb.punto.name}",
+                    "punto_nombre": reb.punto.name,
+                    "solicitante": (
+                        (reb.solicitado_por.get_full_name().strip() or reb.solicitado_por.username)
+                        if reb.solicitado_por_id
+                        else "Punto de venta"
+                    ),
+                    "fecha": reb.creado_en.date().isoformat(),
+                    "creado_en": reb.creado_en.isoformat(),
+                    "resumen": f"{reb.punto.name} solicita {len(lineas_reb)} producto(s) desde Bodega Principal",
+                    "observaciones": reb.nota,
+                    "lineas": [
+                        {
+                            "producto_id": l.producto_id,
+                            "producto_nombre": l.producto.nombre,
+                            "unidad": l.producto.unidad,
+                            "cantidad_solicitada": f"{l.cantidad_solicitada:.3f}",
+                        }
+                        for l in lineas_reb
+                    ],
+                }
+            )
+
         return Response({"is_gerencia": True, "count": len(items), "items": items})

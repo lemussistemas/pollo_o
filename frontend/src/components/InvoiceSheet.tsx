@@ -1,6 +1,8 @@
 import { useRef, useState } from "react"
 import type { FormEvent } from "react"
 
+import { useAuth } from "../auth/useAuth.ts"
+
 export type Documento = {
   id: number
   codigo: string
@@ -109,6 +111,7 @@ export function InvoiceSheet({
   onAbono: (id: number, forma: string, monto: string, referencia: string) => Promise<void>
   onNota: (id: number, motivo: string, lineas: { factura_linea_id: number; cantidad: string }[]) => Promise<void>
 }) {
+  const { user } = useAuth()
   const [motivo, setMotivo] = useState("")
   const [forma, setForma] = useState("efectivo")
   const [monto, setMonto] = useState("")
@@ -117,6 +120,8 @@ export function InvoiceSheet({
   const [notaQtys, setNotaQtys] = useState<Record<string, string>>({})
   const sheet = useRef<HTMLElement>(null)
   const abierta = canAct && factura.estado === "vigente"
+  const roleCode = user?.role?.code || ""
+  const canAnular = factura.estado === "vigente" && (roleCode === "gerencia" || roleCode === "contador")
   const saldo = Number(factura.saldo)
 
   function imprimir() {
@@ -352,14 +357,20 @@ export function InvoiceSheet({
           </button>
         </form>
       ) : null}
-      {abierta ? (
+      {canAnular ? (
         <form className="invoice-actions" onSubmit={anular}>
-          <h3>Anular</h3>
+          <h3>Anular factura (solo Gerencia / Contabilidad)</h3>
           <label>
-            Motivo
-            <input value={motivo} onChange={(event) => setMotivo(event.target.value)} />
+            Motivo obligatorio *
+            <input
+              value={motivo}
+              onChange={(event) => setMotivo(event.target.value)}
+              placeholder="Indica el motivo de la anulación (mínimo 5 caracteres)…"
+              minLength={5}
+              required
+            />
           </label>
-          <button type="submit" className="button button-quiet">
+          <button type="submit" className="button button-quiet" disabled={motivo.trim().length < 5}>
             Anular factura
           </button>
         </form>

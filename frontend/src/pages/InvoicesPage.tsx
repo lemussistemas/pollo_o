@@ -66,6 +66,44 @@ type HistoricoPayload = {
   facturas: Documento[]
 }
 
+type CatalogoBodegaItem = {
+  id: number
+  codigo: string
+  nombre: string
+  unidad: string
+  unidad_codigo: string
+  stock_bodega: string
+}
+
+type SolicitudReabastecimientoItem = {
+  id: number
+  codigo: string
+  punto_id: number
+  punto_nombre: string
+  estado: "pendiente" | "aprobada" | "rechazada"
+  estado_label: string
+  nota: string
+  comentario_gerencia: string
+  solicitado_por_nombre: string
+  decidido_por_nombre: string
+  creado_en: string
+  decidido_en: string | null
+  lineas: {
+    id: number
+    producto_id: number
+    producto_codigo: string
+    producto_nombre: string
+    unidad: string
+    cantidad_solicitada: string
+    cantidad_aprobada: string | null
+  }[]
+}
+
+type ReabastecimientoPayload = {
+  catalogo: CatalogoBodegaItem[]
+  solicitudes: SolicitudReabastecimientoItem[]
+}
+
 function money(val: string | number | null | undefined) {
   if (val === null || val === undefined || val === "") return "—"
   const n = Number(val)
@@ -79,10 +117,17 @@ function fmtDate(val: string | null | undefined) {
   return `${d}/${m}/${y}`
 }
 
+function fmtDateTime(val: string | null | undefined) {
+  if (!val) return "—"
+  return new Date(val).toLocaleString("es-HN", { dateStyle: "short", timeStyle: "short" })
+}
+
 export function InvoicesPage() {
-  const { can } = useAuth()
+  const { user, can } = useAuth()
   const allowed = can("facturacion.pdv") || can("facturacion.ruta") || can("contabilidad.libros")
   const canOperate = can("facturacion.pdv", "operate")
+  const roleCode = user?.role?.code || ""
+  const isGerenciaOrContabilidad = roleCode === "gerencia" || roleCode === "contador"
 
   const [tab, setTab] = useState<"historico" | "nueva">("historico")
 
@@ -102,12 +147,21 @@ export function InvoicesPage() {
   const [clienteId, setClienteId] = useState("")
   const [fecha, setFecha] = useState(() => new Date().toISOString().slice(0, 10))
   const [dia, setDia] = useState<DiaPayload | null>(null)
+  const [prodSearch, setProdSearch] = useState("")
   const [qtys, setQtys] = useState<Record<string, string>>({})
   const [condicionVenta, setCondicionVenta] = useState<"contado" | "credito">("contado")
   const [efectivo, setEfectivo] = useState("0.00")
   const [transferencia, setTransferencia] = useState("0.00")
   const [refTransferencia, setRefTransferencia] = useState("")
   const [llevaCai, setLlevaCai] = useState(false)
+
+  // Reabastecimiento a Gerencia modal & estado reciente
+  const [reabData, setReabData] = useState<ReabastecimientoPayload | null>(null)
+  const [showReabModal, setShowReabModal] = useState(false)
+  const [reabSearch, setReabSearch] = useState("")
+  const [reabQtys, setReabQtys] = useState<Record<number, string>>({})
+  const [reabNota, setReabNota] = useState("")
+  const [reabSaving, setReabSaving] = useState(false)
 
   // Fiscal range form
   const [rangoTipo, setRangoTipo] = useState("FACTURA")
@@ -146,6 +200,12 @@ export function InvoicesPage() {
     setDia(data)
   }, [can, puntoId, clienteId])
 
+  const loadReabastecimientos = useCallback(async () => {
+    if (!puntoId) return
+    const data = await api<ReabastecimientoPayload>(`/api/bodega/reabastecimientos/?punto=${puntoId}`)
+    setReabData(data)
+  }, [puntoId])
+
   useEffect(() => {
     if (!allowed) return
     void loadHistorico().catch((e: unknown) =>
@@ -158,7 +218,8 @@ export function InvoicesPage() {
     void loadDia().catch((e: unknown) =>
       setError(e instanceof ApiError ? e.message : "No se pudo cargar el punto de venta."),
     )
-  }, [allowed, tab, loadDia])
+    void loadReabastecimientos().catch(() => {})
+  }, [allowed, tab, loadDia, loadReabastecimientos])
 
   if (!allowed) return <Navigate to="/" replace />
 
@@ -190,6 +251,66 @@ export function InvoicesPage() {
       setRefTransferencia("")
     }
   }
+
+  function onPagoExacto() {
+    const faltante = Math.max(0, totalCalculado - (Number(transferencia) || 0))
+    setEfectivo(faltante.toFixed(2))
+  }
+
+  async function onSubmitReabastecimiento(event: FormEvent) {
+    event.preventDefault()
+    if (!puntoId) return
+    const lineas = Object.entries(reabQtys)
+      .filter(([, q]) => Number(q) > 0)
+      .map(([prodId, q]) => ({ producto_id: Number(prodId), cantidad: q }))
+    if (lineas.length === 0) {
+      setError("Indica la cantidad solicitada en al menos un producto.")
+      return
+    }
+    setReabSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      const res = await api<{ solicitud: SolicitudReabastecimientoItem }>("/api/bodega/reabastecimientos/", {
+        method: "POST",
+        body: JSON.stringify({
+          punto_id: Number(puntoId),
+          nota: reabNota,
+          lineas,
+        }),
+      })
+      setShowReabModal(false)
+      setReabQtys({})
+      setReabNota("")
+      setReabSearch("")
+      setSuccess(
+        `Solicitud ${res.solicitud.codigo} enviada a Gerencia. Cuando sea aprobada, el inventario se trasladará automáticamente desde Bodega Principal a ${selectedPuntoName}.`,
+      )
+      await loadReabastecimientos()
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo enviar la solicitud a Gerencia.")
+    } finally {
+      setReabSaving(false)
+    }
+  }
+
+  const filteredPendientes = (dia?.pendientes ?? []).filter((item) => {
+    const term = prodSearch.trim().toLowerCase()
+    if (!term) return true
+    return (
+      item.producto_nombre.toLowerCase().includes(term) ||
+      (item.codigo_articulo || "").toLowerCase().includes(term) ||
+      (item.lote || "").toLowerCase().includes(term)
+    )
+  })
+
+  const filteredCatalogo = (reabData?.catalogo ?? []).filter((prod) => {
+    const term = reabSearch.trim().toLowerCase()
+    if (!term) return true
+    return prod.nombre.toLowerCase().includes(term) || prod.codigo.toLowerCase().includes(term)
+  })
+
+  const reabSelectedCount = Object.values(reabQtys).filter((q) => Number(q) > 0).length
 
   async function onEmitInvoice(event: FormEvent) {
     event.preventDefault()
@@ -516,8 +637,18 @@ export function InvoicesPage() {
 
       {tab === "nueva" ? (
         <div className="stack">
-          <section className="panel">
-            <h2>Paso 1: Selecciona punto de venta y cliente</h2>
+          <section className="pos-step-card">
+            <div className="pos-step-head">
+              <div className="pos-step-title">
+                <span className="pos-step-num">1</span>
+                <h2>Punto de venta y cliente</h2>
+              </div>
+              {selectedCliente ? (
+                <span className={creditoDisponible ? "badge-pill badge-info" : "badge-pill badge-muted"}>
+                  {creditoDisponible ? `Crédito disponible: ${money(creditoRestante)}` : "Cliente solo contado"}
+                </span>
+              ) : null}
+            </div>
             <div className="filter-grid">
               <label>
                 Punto de venta donde se factura *
@@ -528,6 +659,7 @@ export function InvoicesPage() {
                     setClienteId("")
                     setCondicionVenta("contado")
                     setQtys({})
+                    setProdSearch("")
                   }}
                 >
                   {dia?.puntos.map((p) => (
@@ -562,16 +694,62 @@ export function InvoicesPage() {
           </section>
 
           <form onSubmit={onEmitInvoice} className="stack">
-            <section className="panel">
-              <h2>Paso 2: Mercadería despachada a {selectedPuntoName} lista para facturar</h2>
-              <p className="perm-help" style={{ marginBottom: "0.75rem" }}>
-                Aquí solo aparece el producto que fue despachado a <strong>{selectedPuntoName}</strong> y todavía está disponible para facturar.
-              </p>
+            <section className="pos-step-card">
+              <div className="pos-step-head">
+                <div className="pos-step-title">
+                  <span className="pos-step-num">2</span>
+                  <h2>Mercadería disponible en {selectedPuntoName}</h2>
+                </div>
+                <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+                  {(dia?.pendientes.length ?? 0) > 0 ? (
+                    <input
+                      type="search"
+                      value={prodSearch}
+                      onChange={(e) => setProdSearch(e.target.value)}
+                      placeholder="Buscar producto, código o lote…"
+                      style={{ minWidth: "220px" }}
+                    />
+                  ) : null}
+                  <button
+                    type="button"
+                    className="button button-quiet"
+                    onClick={() => {
+                      void loadDia()
+                      void loadReabastecimientos()
+                    }}
+                  >
+                    Actualizar stock
+                  </button>
+                </div>
+              </div>
+
+              <div className="pos-restock-banner">
+                <div>
+                  <strong style={{ color: "#0c4a6e" }}>¿Necesitas más mercadería en este punto de venta?</strong>
+                  <div className="perm-help" style={{ marginTop: "0.15rem" }}>
+                    Solicita reabastecimiento directo a Gerencia para que lo apruebe y traslade desde Bodega Principal.
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="button"
+                    onClick={() => {
+                      setError("")
+                      setShowReabModal(true)
+                      void loadReabastecimientos()
+                    }}
+                  >
+                    + Solicitar producto a Gerencia
+                  </button>
+                </div>
+              </div>
+
               <div className="table-scroll">
                 <table>
                   <thead>
                     <tr>
-                      <th>Punto / Origen</th>
+                      <th>Origen</th>
                       <th>Producto y Lote</th>
                       <th className="num">Disponible</th>
                       <th className="num">Precio</th>
@@ -590,32 +768,38 @@ export function InvoicesPage() {
                               justifyContent: "space-between",
                               gap: "0.75rem",
                               flexWrap: "wrap",
-                              padding: "0.5rem 0",
+                              padding: "0.65rem 0",
                             }}
                           >
-                            <span>No hay mercadería despachada pendiente de facturar en {selectedPuntoName}.</span>
-                            <Link
-                              to={puntoId ? `/despacho?tab=puntos&punto=${puntoId}` : "/despacho?tab=puntos"}
-                              className="button"
-                            >
-                              Trasladar producto desde Bodega
-                            </Link>
+                            <span>No hay mercadería disponible para facturar en {selectedPuntoName}.</span>
+                            <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+                              <Link
+                                to={puntoId ? `/despacho?tab=puntos&punto=${puntoId}` : "/despacho?tab=puntos"}
+                                className="button button-quiet"
+                              >
+                                Trasladar producto desde Bodega
+                              </Link>
+                            </div>
                           </div>
                         </td>
                       </tr>
+                    ) : filteredPendientes.length === 0 ? (
+                      <tr>
+                        <td colSpan={6}>No se encontraron productos que coincidan con "{prodSearch}".</td>
+                      </tr>
                     ) : (
-                      dia.pendientes.map((item) => {
+                      filteredPendientes.map((item) => {
                         const itemKey = getItemKey(item)
                         const qtyVal = Number(qtys[itemKey] || "0")
                         const priceVal = Number(item.precio || "0")
+                        const avail = Number(item.pendiente)
+                        const isLowStock = avail <= 5
                         const sub = qtyVal > 0 && priceVal > 0 ? qtyVal * priceVal : 0
                         return (
                           <tr key={itemKey}>
                             <td>
-                              <strong>{item.punto_name || selectedPuntoName}</strong>
-                              <div className="perm-help">
-                                {item.vehiculo_nombre} · {fmtDate(item.fecha)}
-                              </div>
+                              <strong>{item.vehiculo_nombre}</strong>
+                              <div className="perm-help">{fmtDate(item.fecha)}</div>
                             </td>
                             <td>
                               {item.codigo_articulo ? <span className="code-mono">{item.codigo_articulo} </span> : null}
@@ -628,16 +812,18 @@ export function InvoicesPage() {
                               ) : null}
                             </td>
                             <td className="num">
-                              {Number(item.pendiente).toLocaleString("es-HN", { maximumFractionDigits: 3 })}{" "}
-                              {item.unidad === "libra" ? "LB" : "UN"}
+                              <span className={isLowStock ? "badge-pill badge-warn" : "badge-pill badge-ok"}>
+                                {avail.toLocaleString("es-HN", { maximumFractionDigits: 3 })}{" "}
+                                {item.unidad === "libra" ? "LB" : "UN"}
+                              </span>
                             </td>
                             <td className="num">{item.precio ? money(item.precio) : "Elige cliente"}</td>
                             <td className="num">
                               <input
                                 type="number"
-                                step="0.001"
+                                step={item.unidad === "libra" ? "0.5" : "1"}
                                 min="0"
-                                max={Number(item.pendiente)}
+                                max={avail}
                                 style={{ width: "110px", textAlign: "right" }}
                                 value={qtys[itemKey] ?? ""}
                                 placeholder="0"
@@ -654,52 +840,98 @@ export function InvoicesPage() {
                   </tbody>
                 </table>
               </div>
+
+              {reabData && reabData.solicitudes.length > 0 ? (
+                <div style={{ marginTop: "1rem", paddingTop: "0.85rem", borderTop: "1px solid #f1f5f9" }}>
+                  <p style={{ fontWeight: 700, marginBottom: "0.5rem", fontSize: "0.92rem" }}>
+                    Solicitudes recientes de reabastecimiento ({selectedPuntoName})
+                  </p>
+                  <div style={{ display: "grid", gap: "0.45rem" }}>
+                    {reabData.solicitudes.slice(0, 5).map((sol) => (
+                      <div
+                        key={sol.id}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: "0.75rem",
+                          flexWrap: "wrap",
+                          padding: "0.55rem 0.8rem",
+                          borderRadius: "8px",
+                          background: "#f8fafc",
+                          border: "1px solid #e2e8f0",
+                        }}
+                      >
+                        <div>
+                          <strong>{sol.codigo}</strong> ·{" "}
+                          <span className="perm-help">{fmtDateTime(sol.creado_en)}</span>
+                          <div className="perm-help">
+                            {sol.lineas
+                              .map(
+                                (l) =>
+                                  `${l.producto_nombre} (${Number(l.cantidad_aprobada ?? l.cantidad_solicitada)} ${l.unidad === "libra" ? "LB" : "UN"})`,
+                              )
+                              .join(" · ")}
+                            {sol.nota ? ` — "${sol.nota}"` : ""}
+                            {sol.comentario_gerencia ? ` · Gerencia: ${sol.comentario_gerencia}` : ""}
+                          </div>
+                        </div>
+                        <span
+                          className={
+                            sol.estado === "aprobada"
+                              ? "badge-pill badge-ok"
+                              : sol.estado === "rechazada"
+                                ? "badge-pill badge-danger"
+                                : "badge-pill badge-warn"
+                          }
+                        >
+                          {sol.estado_label}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
             </section>
 
-            <section className="panel">
-              <h2>Paso 3: Tipo de documento (CAI), cobro y emisión</h2>
-              <div
-                style={{
-                  padding: "0.75rem 1rem",
-                  borderRadius: "8px",
-                  border: "1px solid var(--border)",
-                  background: llevaCai ? "#fef2f2" : "#f0fdf4",
-                  marginBottom: "0.85rem",
-                }}
-              >
-                <p style={{ fontWeight: 700, marginBottom: "0.4rem" }}>¿La factura llevará CAI?</p>
-                <div style={{ display: "flex", gap: "1.25rem", flexWrap: "wrap" }}>
-                  <label style={{ display: "flex", alignItems: "center", gap: "0.4rem", cursor: "pointer" }}>
-                    <input
-                      type="radio"
-                      name="lleva_cai_pdv"
-                      checked={!llevaCai}
-                      onChange={() => setLlevaCai(false)}
-                    />
-                    <span>
-                      <strong>NO – Comprobante interno</strong> (por defecto, no consume correlativo CAI)
-                    </span>
-                  </label>
-                  <label style={{ display: "flex", alignItems: "center", gap: "0.4rem", cursor: "pointer" }}>
-                    <input
-                      type="radio"
-                      name="lleva_cai_pdv"
-                      checked={llevaCai}
-                      onChange={() => setLlevaCai(true)}
-                    />
-                    <span>
-                      <strong>SÍ – Factura fiscal con CAI</strong> (requiere rango CAI activo y vigente de Depósito Olanchito)
-                    </span>
-                  </label>
+            <section className="pos-step-card">
+              <div className="pos-step-head">
+                <div className="pos-step-title">
+                  <span className="pos-step-num">3</span>
+                  <h2>Tipo de documento, cobro y emisión</h2>
+                </div>
+                <div style={{ fontSize: "1.1rem", fontWeight: 800, color: "#0a2540" }}>
+                  Total: {money(totalCalculado)}
                 </div>
               </div>
+
+              <p style={{ fontWeight: 700, marginBottom: "0.45rem" }}>Tipo de documento</p>
+              <div className="cai-card-grid">
+                <button
+                  type="button"
+                  className={!llevaCai ? "cai-choice-card active" : "cai-choice-card"}
+                  onClick={() => setLlevaCai(false)}
+                >
+                  <span className="cai-choice-title">Comprobante Interno (Sin CAI)</span>
+                  <span className="cai-choice-sub">Por defecto · No consume correlativo fiscal SAR.</span>
+                </button>
+                <button
+                  type="button"
+                  className={llevaCai ? "cai-choice-card active-fiscal" : "cai-choice-card"}
+                  onClick={() => setLlevaCai(true)}
+                >
+                  <span className="cai-choice-title">Factura Fiscal (Con CAI)</span>
+                  <span className="cai-choice-sub">Usa correlativo SAR vigente (XXX-XXX-XX-00000000).</span>
+                </button>
+              </div>
+
               <div
                 style={{
-                  padding: "0.75rem 1rem",
-                  borderRadius: "8px",
-                  border: "1px solid var(--border)",
+                  padding: "0.85rem 1rem",
+                  borderRadius: "10px",
+                  border: "1px solid #e2e8f0",
                   background: condicionVenta === "credito" ? "#fffbeb" : "#f8fafc",
-                  marginBottom: "0.85rem",
+                  marginBottom: "0.95rem",
                 }}
               >
                 <div
@@ -776,19 +1008,31 @@ export function InvoicesPage() {
               <div className="filter-grid">
                 <label>
                   {condicionVenta === "credito" ? "Abono inicial en efectivo (L)" : "Pago en efectivo (L)"}
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={efectivo}
-                    onChange={(e) => setEfectivo(e.target.value)}
-                  />
+                  <div style={{ display: "flex", gap: "0.45rem", alignItems: "center" }}>
+                    <input
+                      type="number"
+                      step="1"
+                      min="0"
+                      style={{ flex: 1 }}
+                      value={efectivo}
+                      onChange={(e) => setEfectivo(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="button button-quiet"
+                      style={{ whiteSpace: "nowrap" }}
+                      disabled={totalCalculado <= 0}
+                      onClick={onPagoExacto}
+                    >
+                      Pago exacto
+                    </button>
+                  </div>
                 </label>
                 <label>
                   {condicionVenta === "credito" ? "Abono inicial por transferencia (L)" : "Pago por transferencia (L)"}
                   <input
                     type="number"
-                    step="0.01"
+                    step="1"
                     min="0"
                     value={transferencia}
                     onChange={(e) => setTransferencia(e.target.value)}
@@ -802,18 +1046,24 @@ export function InvoicesPage() {
                     placeholder="# Comprobante"
                   />
                 </label>
-                <button type="submit" className="button" disabled={saving || !canOperate}>
-                  {saving ? "Emitiendo…" : "Emitir factura"}
-                </button>
+                <div style={{ display: "flex", alignItems: "flex-end" }}>
+                  <button type="submit" className="button" style={{ width: "100%" }} disabled={saving || !canOperate}>
+                    {saving ? "Emitiendo…" : "Emitir factura"}
+                  </button>
+                </div>
               </div>
             </section>
           </form>
 
-          {canOperate ? (
+          {isGerenciaOrContabilidad ? (
             <details className="panel">
               <summary style={{ cursor: "pointer", fontWeight: 700 }}>
                 Configuración de rango fiscal (CAI) para {selectedPuntoName}
               </summary>
+              <p className="perm-help" style={{ marginTop: "0.45rem" }}>
+                Formato SAR obligatorio: serie <strong>XXX-XXX-XX</strong> (ej. <code>000-001-01</code>) para generar correlativos{" "}
+                <code>XXX-XXX-XX-00000000</code>.
+              </p>
               <form className="filter-grid" style={{ marginTop: "0.85rem" }} onSubmit={onSaveRange}>
                 <label>
                   Tipo
@@ -823,8 +1073,16 @@ export function InvoicesPage() {
                   </select>
                 </label>
                 <label>
-                  Serie *
-                  <input value={rangoSerie} onChange={(e) => setRangoSerie(e.target.value)} placeholder="000-001-01" required />
+                  Serie SAR (XXX-XXX-XX) *
+                  <input
+                    value={rangoSerie}
+                    onChange={(e) => setRangoSerie(e.target.value)}
+                    placeholder="000-001-01"
+                    pattern="\d{3}-\d{3}-\d{2}"
+                    maxLength={10}
+                    title="Formato SAR exacto: XXX-XXX-XX (ej. 000-001-01)"
+                    required
+                  />
                 </label>
                 <label>
                   CAI *
@@ -847,6 +1105,112 @@ export function InvoicesPage() {
                 </button>
               </form>
             </details>
+          ) : null}
+
+          {showReabModal ? (
+            <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="reab-modal-title">
+              <div className="modal-window" style={{ maxWidth: 760 }}>
+                <div className="modal-titlebar">
+                  <div className="modal-titlebar-left">
+                    <span className="modal-editing-badge">Solicitud a Gerencia</span>
+                    <h2 id="reab-modal-title">Solicitar mercadería para {selectedPuntoName}</h2>
+                  </div>
+                  <button type="button" className="modal-close-btn" onClick={() => setShowReabModal(false)}>
+                    ✕ Cerrar
+                  </button>
+                </div>
+                <div className="modal-body">
+                  <form className="stack" onSubmit={onSubmitReabastecimiento}>
+                    <p className="perm-help" style={{ margin: 0 }}>
+                      Selecciona del catálogo general de Bodega los productos y cantidades que necesitas. Gerencia recibirá la alerta inmediata para aprobar y trasladar el inventario desde Bodega Principal.
+                    </p>
+                    <div className="filter-grid">
+                      <label>
+                        Buscar en catálogo de Bodega
+                        <input
+                          type="search"
+                          value={reabSearch}
+                          onChange={(e) => setReabSearch(e.target.value)}
+                          placeholder="Nombre o código de producto…"
+                        />
+                      </label>
+                      <label>
+                        Nota para Gerencia (opcional)
+                        <input
+                          value={reabNota}
+                          onChange={(e) => setReabNota(e.target.value)}
+                          placeholder="Ej. Stock bajo para turno tarde"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="table-scroll" style={{ maxHeight: 340, overflowY: "auto" }}>
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Producto</th>
+                            <th className="num">Stock en Bodega Principal</th>
+                            <th className="num">Cantidad a solicitar</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {filteredCatalogo.length === 0 ? (
+                            <tr>
+                              <td colSpan={3}>No hay productos coincidentes en el catálogo de Bodega.</td>
+                            </tr>
+                          ) : (
+                            filteredCatalogo.map((prod) => {
+                              const stockNum = Number(prod.stock_bodega)
+                              return (
+                                <tr key={prod.id}>
+                                  <td>
+                                    {prod.codigo ? <span className="code-mono">{prod.codigo} </span> : null}
+                                    <strong>{prod.nombre}</strong>
+                                  </td>
+                                  <td className="num">
+                                    <span className={stockNum > 0 ? "badge-pill badge-ok" : "badge-pill badge-muted"}>
+                                      {stockNum.toLocaleString("es-HN", { maximumFractionDigits: 3 })}{" "}
+                                      {prod.unidad_codigo}
+                                    </span>
+                                  </td>
+                                  <td className="num">
+                                    <input
+                                      type="number"
+                                      step={prod.unidad === "libra" ? "0.5" : "1"}
+                                      min="0"
+                                      style={{ width: "110px", textAlign: "right" }}
+                                      placeholder="0"
+                                      value={reabQtys[prod.id] ?? ""}
+                                      onChange={(e) =>
+                                        setReabQtys((prev) => ({ ...prev, [prod.id]: e.target.value }))
+                                      }
+                                    />
+                                  </td>
+                                </tr>
+                              )
+                            })
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
+                      <span className="perm-help">
+                        Productos seleccionados: <strong>{reabSelectedCount}</strong>
+                      </span>
+                      <div style={{ display: "flex", gap: "0.5rem" }}>
+                        <button type="button" className="button button-quiet" onClick={() => setShowReabModal(false)}>
+                          Cancelar
+                        </button>
+                        <button type="submit" className="button" disabled={reabSaving || reabSelectedCount === 0}>
+                          {reabSaving ? "Enviando…" : "Enviar solicitud a Gerencia"}
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            </div>
           ) : null}
         </div>
       ) : null}

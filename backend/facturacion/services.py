@@ -1,5 +1,6 @@
 from datetime import timedelta
 from decimal import Decimal, ROUND_HALF_UP
+import re
 
 from django.db import transaction
 from django.db.models import Sum
@@ -130,6 +131,23 @@ def _snapshot_linea(producto, cantidad, item):
     }
 
 
+SAR_SERIE_RE = re.compile(r"^\d{3}-\d{3}-\d{2}$")
+SAR_SERIE_LOOSE_RE = re.compile(r"^(\d{3})-(\d{3})-(\d{2})\d+$")
+
+
+def normalizar_serie_sar(serie, *, strict=True):
+    limpia = (serie or "").strip()
+    if SAR_SERIE_RE.match(limpia):
+        return limpia
+    if not strict:
+        match = SAR_SERIE_LOOSE_RE.match(limpia)
+        if match:
+            return f"{match.group(1)}-{match.group(2)}-{match.group(3)}"
+    raise FacturaError(
+        "La serie fiscal SAR debe respetar el formato XXX-XXX-XX (ej. 000-001-01) para generar XXX-XXX-XX-00000000."
+    )
+
+
 def asignar_rango(factura, exigir_rango=True):
     rango = RangoFiscal.objects.select_for_update().filter(punto=factura.punto, activo=True).first()
     if rango is None:
@@ -141,6 +159,10 @@ def asignar_rango(factura, exigir_rango=True):
         return
     if not (rango.cai or "").strip() or not (rango.serie or "").strip():
         raise FacturaError("El rango fiscal activo no tiene CAI o serie válidos configurados.")
+    serie_sar = normalizar_serie_sar(rango.serie, strict=False)
+    if serie_sar != rango.serie:
+        rango.serie = serie_sar
+        rango.save(update_fields=["serie"])
     if factura.fecha > rango.fecha_limite:
         raise FacturaError("El CAI de este punto ya venció.")
     if rango.siguiente > rango.hasta:
@@ -148,7 +170,7 @@ def asignar_rango(factura, exigir_rango=True):
     factura.lleva_cai = True
     factura.es_documento_fiscal = True
     factura.tipo_fiscal = rango.tipo
-    factura.serie = rango.serie
+    factura.serie = serie_sar
     factura.numero = f"{rango.siguiente:08d}"
     factura.cai = rango.cai
     factura.fecha_limite = rango.fecha_limite
@@ -268,6 +290,7 @@ def abrir_rango(punto, tipo, serie, cai, fecha_limite, desde, hasta):
         raise FacturaError("El tipo es factura o talonario.")
     if not serie or not cai:
         raise FacturaError("La serie y el CAI son obligatorios.")
+    serie = normalizar_serie_sar(serie, strict=True)
     try:
         desde = int(desde)
         hasta = int(hasta)
