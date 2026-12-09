@@ -71,7 +71,7 @@ const EMPTY_FORM = {
   nombre: "",
   categoria_id: "",
   unidad: "unidad",
-  tipo_impuesto: "exento",
+  tipo_impuesto: "isv_15",
   precio_base: "0.00",
   minima: "0.00",
   departamento: "",
@@ -212,7 +212,7 @@ export function ProductsPage() {
       nombre: prod.nombre,
       categoria_id: prod.categoria_id ? String(prod.categoria_id) : "",
       unidad: prod.unidad,
-      tipo_impuesto: prod.tipo_impuesto || "exento",
+      tipo_impuesto: prod.tipo_impuesto || "isv_15",
       precio_base: prod.precio_base,
       minima: prod.minima || "0.00",
       departamento: prod.departamento || "",
@@ -542,8 +542,8 @@ export function ProductsPage() {
                       onChange={(e) => setForm({ ...form, tipo_impuesto: e.target.value })}
                       required
                     >
-                      <option value="exento">Exento (0%)</option>
-                      <option value="isv_15">Gravado 15%</option>
+                      <option value="isv_15">Gravado 15% (Predeterminado HN)</option>
+                      <option value="exento">Exento (0% - Canasta básica / fresco)</option>
                       <option value="isv_18">Gravado 18%</option>
                     </select>
                   </label>

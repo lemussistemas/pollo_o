@@ -2,6 +2,32 @@ import { useCallback, useEffect, useState } from "react"
 import type { FormEvent } from "react"
 
 import { ApiError, api } from "../api.ts"
+import { useAuth } from "../auth/useAuth.ts"
+import { formatMoneyBlur, sanitizeMoneyInput } from "../money.ts"
+import {
+  BillDenominationInputs,
+  DENOMINACIONES,
+  emptyDesglose,
+  hasAnyDesglose,
+  sumDesglose,
+  type DesgloseBilletes,
+} from "../components/BillDenominationInputs.tsx"
+
+type AlertaSencillo = {
+  denominacion: string
+  etiqueta: string
+  cantidad_actual: number
+  cantidad_minima: number
+  faltante: number
+}
+
+type AlertaGlobal = {
+  turno_id: number
+  punto_id: number
+  punto_nombre: string
+  total_alertas: number
+  alertas: AlertaSencillo[]
+}
 
 type TurnoCaja = {
   id: number
@@ -12,6 +38,13 @@ type TurnoCaja = {
   usuario_apertura: string
   fecha_apertura: string
   monto_inicial: string
+  desglose_inicial: DesgloseBilletes
+  desglose_actual: DesgloseBilletes
+  desglose_actual_total: string
+  desglose_cierre: DesgloseBilletes | null
+  umbrales: Record<string, number>
+  alertas_sencillo: AlertaSencillo[]
+  tiene_alerta_sencillo: boolean
   ingresos_efectivo: string
   egresos_efectivo: string
   efectivo_esperado: string
@@ -24,6 +57,9 @@ type TurnoCaja = {
 }
 
 type CajaPayload = {
+  denominaciones: string[]
+  umbrales_globales: Record<string, number>
+  alertas_globales: AlertaGlobal[]
   puntos: { id: number; code: string; name: string }[]
   turnos: TurnoCaja[]
 }
@@ -66,6 +102,10 @@ function fmtDateTime(val: string | null | undefined) {
 }
 
 export function CashPage() {
+  const { user } = useAuth()
+  const roleCode = user?.role?.code || ""
+  const isGerenciaOrContabilidad = roleCode === "gerencia" || roleCode === "contador"
+
   const [tab, setTab] = useState<"caja" | "cxc">("caja")
   const [caja, setCaja] = useState<CajaPayload | null>(null)
   const [cxc, setCxc] = useState<CxCPayload | null>(null)
@@ -73,15 +113,34 @@ export function CashPage() {
   const [success, setSuccess] = useState("")
   const [saving, setSaving] = useState(false)
 
-  // Modal abrir caja
+  // Modal abrir caja (con desglose de billetes)
   const [showOpenModal, setShowOpenModal] = useState(false)
   const [puntoId, setPuntoId] = useState("")
-  const [montoInicial, setMontoInicial] = useState("0.00")
+  const [montoInicial, setMontoInicial] = useState("")
+  const [desgloseInicial, setDesgloseInicial] = useState<DesgloseBilletes>(() => emptyDesglose())
 
-  // Modal cerrar caja / arqueo
+  // Modal cerrar caja / arqueo (con desglose de billetes)
   const [closeTarget, setCloseTarget] = useState<TurnoCaja | null>(null)
   const [efectivoContado, setEfectivoContado] = useState("")
+  const [desgloseCierre, setDesgloseCierre] = useState<DesgloseBilletes>(() => emptyDesglose())
   const [notasCierre, setNotasCierre] = useState("")
+
+  // Modal egreso de caja
+  const [egresoTarget, setEgresoTarget] = useState<TurnoCaja | null>(null)
+  const [egresoMonto, setEgresoMonto] = useState("")
+  const [egresoNota, setEgresoNota] = useState("")
+  const [egresoDesglose, setEgresoDesglose] = useState<DesgloseBilletes>(() => emptyDesglose())
+
+  // Modal cambio / reposición de sencillo
+  const [cambioTarget, setCambioTarget] = useState<TurnoCaja | null>(null)
+  const [cambioEnt, setCambioEnt] = useState<DesgloseBilletes>(() => emptyDesglose())
+  const [cambioSal, setCambioSal] = useState<DesgloseBilletes>(() => emptyDesglose())
+  const [cambioNota, setCambioNota] = useState("Reposición / cambio de sencillo")
+
+  // Modal umbrales de sencillo bajo (Gerencia / Contabilidad)
+  const [showUmbralesModal, setShowUmbralesModal] = useState(false)
+  const [umbralPuntoId, setUmbralPuntoId] = useState("")
+  const [umbralDraft, setUmbralDraft] = useState<Record<string, number>>({})
 
   // Modal abono CxC
   const [abonoTarget, setAbonoTarget] = useState<CuentaCxC | null>(null)
@@ -113,13 +172,19 @@ export function CashPage() {
     setError("")
     setSuccess("")
     try {
+      const payload: Record<string, unknown> = {
+        punto_id: Number(puntoId),
+        monto_inicial: hasAnyDesglose(desgloseInicial) ? sumDesglose(desgloseInicial).toFixed(2) : montoInicial,
+        desglose_inicial: desgloseInicial,
+      }
       await api("/api/caja/turnos/", {
         method: "POST",
-        body: JSON.stringify({ punto_id: Number(puntoId), monto_inicial: montoInicial }),
+        body: JSON.stringify(payload),
       })
-      setSuccess("Turno de caja abierto correctamente.")
+      setSuccess("Turno de caja abierto con inventario de billetes registrado.")
       setShowOpenModal(false)
-      setMontoInicial("0.00")
+      setMontoInicial("")
+      setDesgloseInicial(emptyDesglose())
       await loadAll()
     } catch (cause: unknown) {
       setError(cause instanceof ApiError ? cause.message : "No se pudo abrir la caja.")
@@ -135,17 +200,115 @@ export function CashPage() {
     setError("")
     setSuccess("")
     try {
+      const usaDesglose = hasAnyDesglose(desgloseCierre)
+      const contadoFinal = usaDesglose ? sumDesglose(desgloseCierre).toFixed(2) : efectivoContado
       await api(`/api/caja/turnos/${closeTarget.id}/cerrar/`, {
         method: "POST",
-        body: JSON.stringify({ efectivo_contado: efectivoContado, notas_cierre: notasCierre }),
+        body: JSON.stringify({
+          efectivo_contado: contadoFinal,
+          desglose_cierre: usaDesglose ? desgloseCierre : undefined,
+          notas_cierre: notasCierre,
+        }),
       })
       setSuccess(`Arqueo y cierre de caja completado para ${closeTarget.punto_nombre}.`)
       setCloseTarget(null)
       setEfectivoContado("")
+      setDesgloseCierre(emptyDesglose())
       setNotasCierre("")
       await loadAll()
     } catch (cause: unknown) {
       setError(cause instanceof ApiError ? cause.message : "No se pudo cerrar la caja.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function onEgresoCaja(e: FormEvent) {
+    e.preventDefault()
+    if (!egresoTarget) return
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      const usaDesglose = hasAnyDesglose(egresoDesglose)
+      await api(`/api/caja/turnos/${egresoTarget.id}/egresos/`, {
+        method: "POST",
+        body: JSON.stringify({
+          monto: usaDesglose ? sumDesglose(egresoDesglose).toFixed(2) : egresoMonto,
+          desglose_salida: usaDesglose ? egresoDesglose : undefined,
+          nota: egresoNota,
+        }),
+      })
+      setSuccess(`Egreso registrado en ${egresoTarget.punto_nombre}.`)
+      setEgresoTarget(null)
+      setEgresoMonto("")
+      setEgresoNota("")
+      setEgresoDesglose(emptyDesglose())
+      await loadAll()
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo registrar el egreso.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function onCambioSencillo(e: FormEvent) {
+    e.preventDefault()
+    if (!cambioTarget) return
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      await api(`/api/caja/turnos/${cambioTarget.id}/cambio/`, {
+        method: "POST",
+        body: JSON.stringify({
+          desglose_entrada: cambioEnt,
+          desglose_salida: cambioSal,
+          nota: cambioNota,
+        }),
+      })
+      setSuccess(`Cambio de sencillo actualizado en ${cambioTarget.punto_nombre}.`)
+      setCambioTarget(null)
+      setCambioEnt(emptyDesglose())
+      setCambioSal(emptyDesglose())
+      await loadAll()
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo registrar el cambio de sencillo.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function openUmbralesModal(selectedPunto = "") {
+    setUmbralPuntoId(selectedPunto)
+    setShowUmbralesModal(true)
+    try {
+      const qs = selectedPunto ? `?punto_id=${selectedPunto}` : ""
+      const res = await api<{ umbrales: Record<string, number> }>(`/api/caja/umbrales/${qs}`)
+      setUmbralDraft(res.umbrales)
+    } catch {
+      setUmbralDraft(caja?.umbrales_globales ?? {})
+    }
+  }
+
+  async function onSaveUmbrales(e: FormEvent) {
+    e.preventDefault()
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      await api("/api/caja/umbrales/", {
+        method: "POST",
+        body: JSON.stringify({
+          punto_id: umbralPuntoId ? Number(umbralPuntoId) : null,
+          umbrales: umbralDraft,
+        }),
+      })
+      setSuccess("Umbrales mínimos de sencillo guardados correctamente.")
+      setShowUmbralesModal(false)
+      await loadAll()
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudieron guardar los umbrales.")
     } finally {
       setSaving(false)
     }
@@ -179,29 +342,67 @@ export function CashPage() {
   }
 
   const cajasAbiertas = (caja?.turnos ?? []).filter((t) => t.estado === "abierta")
+  const alertasGlobales = caja?.alertas_globales ?? []
 
   return (
     <div className="page">
       <header className="page-head">
         <div>
-          <p className="eyebrow">Tesorería y cartera · Fase 1</p>
+          <p className="eyebrow">Tesorería y control de efectivo por denominación</p>
           <h1>Caja Operativa y Cuentas por Cobrar</h1>
           <p className="lede">
-            Controla la apertura y cierre de caja por punto de venta separando efectivo físico y transferencias bancarias, y gestiona el cobro a clientes.
+            Controla la apertura, inventario físico de billetes en tiempo real, alertas de sencillo bajo y arqueo de cierre por punto de venta.
           </p>
         </div>
-        <button type="button" className="button" onClick={() => setShowOpenModal(true)}>
-          + Abrir turno de caja
-        </button>
+        <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+          {isGerenciaOrContabilidad ? (
+            <button type="button" className="button button-quiet" onClick={() => void openUmbralesModal("")}>
+              Umbrales de sencillo bajo
+            </button>
+          ) : null}
+          <button type="button" className="button" onClick={() => setShowOpenModal(true)}>
+            + Abrir turno de caja
+          </button>
+        </div>
       </header>
 
-      {error ? <p className="notice" role="alert">{error}</p> : null}
+      {error ? (
+        <p className="notice" role="alert">
+          {error}
+        </p>
+      ) : null}
       {success ? <p className="success-banner">{success}</p> : null}
+
+      {alertasGlobales.length > 0 ? (
+        <div className="low-change-banner" role="status" style={{ marginBottom: "1rem" }}>
+          <strong>Alerta de Sencillo / Cambio Bajo ({alertasGlobales.length} {alertasGlobales.length === 1 ? "caja" : "cajas"})</strong>
+          <div style={{ display: "grid", gap: "0.4rem" }}>
+            {alertasGlobales.map((item) => (
+              <div key={item.turno_id} style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+                <strong>{item.punto_nombre}:</strong>
+                <div className="low-change-chips">
+                  {item.alertas.map((al) => (
+                    <span key={al.denominacion} className="low-change-chip">
+                      {al.etiqueta}: {al.cantidad_actual} (mín. {al.cantidad_minima})
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
 
       <section className="kpi-strip" style={{ marginBottom: "1rem" }}>
         <div className="kpi-box">
           <p className="kpi-label">Cajas abiertas ahora</p>
           <p className="kpi-value">{cajasAbiertas.length}</p>
+        </div>
+        <div className="kpi-box">
+          <p className="kpi-label">Alertas de sencillo bajo</p>
+          <p className="kpi-value" style={{ color: alertasGlobales.length > 0 ? "#b45309" : "#15803d" }}>
+            {alertasGlobales.reduce((acc, a) => acc + a.total_alertas, 0)}
+          </p>
         </div>
         <div className="kpi-box kpi-gold">
           <p className="kpi-label">Total por cobrar (CxC)</p>
@@ -215,7 +416,7 @@ export function CashPage() {
 
       <div className="tabs-bar" style={{ marginBottom: "1rem" }}>
         <button type="button" className={tab === "caja" ? "tab-btn tab-active" : "tab-btn"} onClick={() => setTab("caja")}>
-          Caja y Arqueos ({caja?.turnos.length ?? 0})
+          Caja y Billetes ({caja?.turnos.length ?? 0})
         </button>
         <button type="button" className={tab === "cxc" ? "tab-btn tab-active" : "tab-btn"} onClick={() => setTab("cxc")}>
           Cuentas por Cobrar ({cxc?.cuentas.length ?? 0})
@@ -223,77 +424,204 @@ export function CashPage() {
       </div>
 
       {tab === "caja" ? (
-        <section className="panel">
-          <h2>Turnos de caja</h2>
-          <div className="table-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>#</th>
-                  <th>Punto de venta</th>
-                  <th>Apertura</th>
-                  <th className="num">Fondo inicial</th>
-                  <th className="num">Efectivo esperado</th>
-                  <th className="num">Transferencias</th>
-                  <th className="num">Diferencia</th>
-                  <th>Estado</th>
-                  <th>Acción</th>
-                </tr>
-              </thead>
-              <tbody>
-                {!caja || caja.turnos.length === 0 ? (
-                  <tr>
-                    <td colSpan={9}>No hay turnos de caja registrados. Pulsa "+ Abrir turno de caja" para iniciar.</td>
-                  </tr>
-                ) : (
-                  caja.turnos.map((t, idx) => (
-                    <tr key={t.id}>
-                      <td className="muted">{idx + 1}</td>
-                      <td><strong>{t.punto_nombre}</strong></td>
-                      <td>
-                        <div>{fmtDateTime(t.fecha_apertura)}</div>
-                        <div className="perm-help">{t.usuario_apertura}</div>
-                      </td>
-                      <td className="num">{money(t.monto_inicial)}</td>
-                      <td className="num"><strong>{money(t.efectivo_esperado)}</strong></td>
-                      <td className="num"><span className="badge-pill badge-info">{money(t.transferencias_verificadas)}</span></td>
-                      <td className="num">
-                        {t.estado === "cerrada" ? (
-                          <strong style={{ color: Number(t.diferencia_efectivo) < 0 ? "#b91c1c" : "#15803d" }}>
-                            {money(t.diferencia_efectivo)}
-                          </strong>
+        <div className="stack">
+          {cajasAbiertas.length > 0 ? (
+            <section className="panel">
+              <div className="page-head" style={{ marginBottom: "0.75rem" }}>
+                <div>
+                  <h2>Inventario físico de billetes en tiempo real</h2>
+                  <p className="perm-help">
+                    Unidades disponibles actualmente en cada caja abierta por punto de venta.
+                  </p>
+                </div>
+              </div>
+              <div className="stack">
+                {cajasAbiertas.map((t) => (
+                  <div
+                    key={t.id}
+                    style={{
+                      padding: "0.9rem 1rem",
+                      borderRadius: "10px",
+                      border: t.tiene_alerta_sencillo ? "1px solid #f59e0b" : "1px solid #d5e0ef",
+                      background: "#ffffff",
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: "0.75rem",
+                        flexWrap: "wrap",
+                        marginBottom: "0.65rem",
+                      }}
+                    >
+                      <div>
+                        <strong style={{ fontSize: "1.05rem" }}>{t.punto_nombre}</strong>{" "}
+                        <span className="badge-pill badge-ok">Abierta</span>{" "}
+                        {t.tiene_alerta_sencillo ? (
+                          <span className="badge-pill badge-warn">Sencillo bajo ({t.alertas_sencillo.length})</span>
                         ) : (
-                          "—"
+                          <span className="badge-pill badge-info">Cambio saludable</span>
                         )}
-                      </td>
-                      <td>
-                        <span className={t.estado === "abierta" ? "badge-pill badge-ok" : "badge-pill badge-muted"}>
-                          {t.estado_label}
-                        </span>
-                      </td>
-                      <td>
-                        {t.estado === "abierta" ? (
-                          <button
-                            type="button"
-                            className="button"
-                            onClick={() => {
-                              setCloseTarget(t)
-                              setEfectivoContado(t.efectivo_esperado)
-                            }}
+                        <div className="perm-help">
+                          Abierta por {t.usuario_apertura} · Efectivo esperado: <strong>{money(t.efectivo_esperado)}</strong> ·
+                          Contado en billetes: <strong>{money(t.desglose_actual_total)}</strong>
+                        </div>
+                      </div>
+                      <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap" }}>
+                        <button
+                          type="button"
+                          className="button button-quiet"
+                          onClick={() => {
+                            setCambioTarget(t)
+                            setCambioEnt(emptyDesglose())
+                            setCambioSal(emptyDesglose())
+                          }}
+                        >
+                          Cambiar sencillo
+                        </button>
+                        <button
+                          type="button"
+                          className="button button-quiet"
+                          onClick={() => {
+                            setEgresoTarget(t)
+                            setEgresoMonto("")
+                            setEgresoNota("")
+                            setEgresoDesglose(emptyDesglose())
+                          }}
+                        >
+                          Registrar egreso
+                        </button>
+                        <button
+                          type="button"
+                          className="button"
+                          onClick={() => {
+                            setCloseTarget(t)
+                            setEfectivoContado(t.efectivo_esperado)
+                            setDesgloseCierre({ ...t.desglose_actual })
+                          }}
+                        >
+                          Cerrar y arquear
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="bill-grid">
+                      {DENOMINACIONES.map((denom) => {
+                        const qty = Number(t.desglose_actual?.[denom] || 0)
+                        const min = Number(t.umbrales?.[denom] || 0)
+                        const isLow = min > 0 && qty < min
+                        const isZero = min > 0 && qty === 0
+                        return (
+                          <div
+                            key={denom}
+                            className={
+                              isZero ? "bill-card bill-critical" : isLow ? "bill-card bill-low" : "bill-card"
+                            }
                           >
-                            Cerrar y arquear
-                          </button>
-                        ) : (
-                          <span className="perm-help">{fmtDateTime(t.fecha_cierre)}</span>
-                        )}
-                      </td>
+                            <div className="bill-denom">
+                              <span>L {denom}</span>
+                              {min > 0 ? <span className="bill-sub">mín {min}</span> : null}
+                            </div>
+                            <div className="bill-qty">{qty} u.</div>
+                            <div className="bill-sub">{money(qty * Number(denom))}</div>
+                          </div>
+                        )
+                      })}
+                      <div className="bill-card">
+                        <div className="bill-denom">
+                          <span>Monedas</span>
+                        </div>
+                        <div className="bill-qty">{money(t.desglose_actual?.monedas || 0)}</div>
+                        <div className="bill-sub">Fraccionario</div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ) : null}
+
+          <section className="panel">
+            <h2>Historial de turnos de caja</h2>
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Punto de venta</th>
+                    <th>Apertura</th>
+                    <th className="num">Fondo inicial</th>
+                    <th className="num">Efectivo esperado</th>
+                    <th className="num">Transferencias</th>
+                    <th className="num">Diferencia</th>
+                    <th>Estado</th>
+                    <th>Acción</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {!caja || caja.turnos.length === 0 ? (
+                    <tr>
+                      <td colSpan={9}>No hay turnos de caja registrados. Pulsa "+ Abrir turno de caja" para iniciar.</td>
                     </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </section>
+                  ) : (
+                    caja.turnos.map((t, idx) => (
+                      <tr key={t.id}>
+                        <td className="muted">{idx + 1}</td>
+                        <td>
+                          <strong>{t.punto_nombre}</strong>
+                        </td>
+                        <td>
+                          <div>{fmtDateTime(t.fecha_apertura)}</div>
+                          <div className="perm-help">{t.usuario_apertura}</div>
+                        </td>
+                        <td className="num">{money(t.monto_inicial)}</td>
+                        <td className="num">
+                          <strong>{money(t.efectivo_esperado)}</strong>
+                        </td>
+                        <td className="num">
+                          <span className="badge-pill badge-info">{money(t.transferencias_verificadas)}</span>
+                        </td>
+                        <td className="num">
+                          {t.estado === "cerrada" ? (
+                            <strong style={{ color: Number(t.diferencia_efectivo) < 0 ? "#b91c1c" : "#15803d" }}>
+                              {money(t.diferencia_efectivo)}
+                            </strong>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                        <td>
+                          <span className={t.estado === "abierta" ? "badge-pill badge-ok" : "badge-pill badge-muted"}>
+                            {t.estado_label}
+                          </span>
+                        </td>
+                        <td>
+                          {t.estado === "abierta" ? (
+                            <button
+                              type="button"
+                              className="button"
+                              onClick={() => {
+                                setCloseTarget(t)
+                                setEfectivoContado(t.efectivo_esperado)
+                                setDesgloseCierre({ ...t.desglose_actual })
+                              }}
+                            >
+                              Cerrar y arquear
+                            </button>
+                          ) : (
+                            <span className="perm-help">{fmtDateTime(t.fecha_cierre)}</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
       ) : null}
 
       {tab === "cxc" ? (
@@ -324,7 +652,9 @@ export function CashPage() {
                       <td className="muted">{idx + 1}</td>
                       <td>
                         <strong>{c.cliente_nombre}</strong>
-                        <div className="perm-help">{c.cliente_telefono || "Sin teléfono"} · {c.punto_nombre}</div>
+                        <div className="perm-help">
+                          {c.cliente_telefono || "Sin teléfono"} · {c.punto_nombre}
+                        </div>
                       </td>
                       <td className="code-mono">{c.numero_fiscal}</td>
                       <td>
@@ -336,7 +666,9 @@ export function CashPage() {
                       </td>
                       <td className="num">{money(c.total)}</td>
                       <td className="num">{money(c.pagado)}</td>
-                      <td className="num"><strong>{money(c.saldo)}</strong></td>
+                      <td className="num">
+                        <strong>{money(c.saldo)}</strong>
+                      </td>
                       <td>
                         <button
                           type="button"
@@ -358,33 +690,56 @@ export function CashPage() {
         </section>
       ) : null}
 
-      {/* Modal bloqueante: Abrir turno de caja */}
+      {/* Modal bloqueante: Abrir turno de caja con desglose de billetes */}
       {showOpenModal && caja ? (
         <div className="modal-backdrop-blocking" role="dialog" aria-modal="true">
-          <div className="modal-window-blocking" style={{ maxWidth: 480 }}>
+          <div className="modal-window-blocking" style={{ maxWidth: 680 }}>
             <div className="modal-header-blocking">
               <div>
-                <p className="eyebrow">Caja operativa</p>
+                <p className="eyebrow">Caja operativa · Conteo inicial</p>
                 <h2>Abrir turno de caja</h2>
               </div>
-              <button type="button" className="button button-quiet" onClick={() => setShowOpenModal(false)}>Cancelar</button>
+              <button type="button" className="button button-quiet" onClick={() => setShowOpenModal(false)}>
+                Cancelar
+              </button>
             </div>
             <div className="modal-body-blocking">
               <form className="stack" onSubmit={onOpenCaja}>
-                <label>
-                  Punto de venta *
-                  <select value={puntoId} onChange={(e) => setPuntoId(e.target.value)} required>
-                    {caja.puntos.map((p) => (
-                      <option key={p.id} value={p.id}>{p.name}</option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  Fondo inicial en efectivo (L) *
-                  <input type="number" step="0.01" min="0" value={montoInicial} onChange={(e) => setMontoInicial(e.target.value)} required />
-                </label>
+                <div className="filter-grid">
+                  <label>
+                    Punto de venta *
+                    <select value={puntoId} onChange={(e) => setPuntoId(e.target.value)} required>
+                      {caja.puntos.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Fondo inicial total (L)
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="0.00"
+                      value={hasAnyDesglose(desgloseInicial) ? sumDesglose(desgloseInicial).toFixed(2) : montoInicial}
+                      readOnly={hasAnyDesglose(desgloseInicial)}
+                      onChange={(e) => setMontoInicial(sanitizeMoneyInput(e.target.value))}
+                      onBlur={() => setMontoInicial((v) => formatMoneyBlur(v))}
+                    />
+                  </label>
+                </div>
+
+                <BillDenominationInputs
+                  label="Conteo físico de billetes y monedas al abrir"
+                  value={desgloseInicial}
+                  onChange={setDesgloseInicial}
+                />
+
                 <div className="actions" style={{ justifyContent: "flex-end" }}>
-                  <button type="button" className="button button-quiet" onClick={() => setShowOpenModal(false)}>Cancelar</button>
+                  <button type="button" className="button button-quiet" onClick={() => setShowOpenModal(false)}>
+                    Cancelar
+                  </button>
                   <button type="submit" className="button" disabled={saving}>
                     {saving ? "Abriendo…" : "Abrir caja"}
                   </button>
@@ -395,16 +750,18 @@ export function CashPage() {
         </div>
       ) : null}
 
-      {/* Modal bloqueante: Cierre y arqueo de caja */}
+      {/* Modal bloqueante: Cierre y arqueo de caja por denominación */}
       {closeTarget ? (
         <div className="modal-backdrop-blocking" role="dialog" aria-modal="true">
-          <div className="modal-window-blocking" style={{ maxWidth: 540 }}>
+          <div className="modal-window-blocking" style={{ maxWidth: 680 }}>
             <div className="modal-header-blocking">
               <div>
                 <p className="eyebrow">Arqueo y cierre de turno</p>
                 <h2>Cerrar caja · {closeTarget.punto_nombre}</h2>
               </div>
-              <button type="button" className="button button-quiet" onClick={() => setCloseTarget(null)}>Cancelar</button>
+              <button type="button" className="button button-quiet" onClick={() => setCloseTarget(null)}>
+                Cancelar
+              </button>
             </div>
             <div className="modal-body-blocking">
               <div className="kpi-strip" style={{ marginBottom: "0.75rem" }}>
@@ -418,29 +775,220 @@ export function CashPage() {
                 </div>
               </div>
               <form className="stack" onSubmit={onCloseCaja}>
+                <BillDenominationInputs
+                  label="Conteo físico de billetes al cierre"
+                  value={desgloseCierre}
+                  onChange={(next) => {
+                    setDesgloseCierre(next)
+                    if (hasAnyDesglose(next)) {
+                      setEfectivoContado(sumDesglose(next).toFixed(2))
+                    }
+                  }}
+                />
                 <label>
-                  Efectivo físico contado en caja (L) *
+                  Efectivo físico contado total (L) *
                   <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={efectivoContado}
-                    onChange={(e) => setEfectivoContado(e.target.value)}
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="0.00"
+                    value={hasAnyDesglose(desgloseCierre) ? sumDesglose(desgloseCierre).toFixed(2) : efectivoContado}
+                    readOnly={hasAnyDesglose(desgloseCierre)}
+                    onChange={(e) => setEfectivoContado(sanitizeMoneyInput(e.target.value))}
+                    onBlur={() => setEfectivoContado((v) => formatMoneyBlur(v))}
                     required
                   />
                 </label>
                 <p className="perm-help">
                   Diferencia estimada:{" "}
-                  <strong>{money((Number(efectivoContado) || 0) - Number(closeTarget.efectivo_esperado))}</strong>
+                  <strong>
+                    {money(
+                      (hasAnyDesglose(desgloseCierre) ? sumDesglose(desgloseCierre) : Number(efectivoContado) || 0) -
+                        Number(closeTarget.efectivo_esperado),
+                    )}
+                  </strong>
                 </p>
                 <label>
                   Observaciones de cierre
-                  <input value={notasCierre} onChange={(e) => setNotasCierre(e.target.value)} placeholder="Detalle de billetes o diferencias" />
+                  <input
+                    value={notasCierre}
+                    onChange={(e) => setNotasCierre(e.target.value)}
+                    placeholder="Detalle de billetes o diferencias"
+                  />
                 </label>
                 <div className="actions" style={{ justifyContent: "flex-end" }}>
-                  <button type="button" className="button button-quiet" onClick={() => setCloseTarget(null)}>Cancelar</button>
+                  <button type="button" className="button button-quiet" onClick={() => setCloseTarget(null)}>
+                    Cancelar
+                  </button>
                   <button type="submit" className="button" disabled={saving}>
                     {saving ? "Cerrando…" : "Confirmar cierre de caja"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Modal: Egreso de caja */}
+      {egresoTarget ? (
+        <div className="modal-backdrop-blocking" role="dialog" aria-modal="true">
+          <div className="modal-window-blocking" style={{ maxWidth: 640 }}>
+            <div className="modal-header-blocking">
+              <div>
+                <p className="eyebrow">Salida de efectivo</p>
+                <h2>Registrar egreso · {egresoTarget.punto_nombre}</h2>
+              </div>
+              <button type="button" className="button button-quiet" onClick={() => setEgresoTarget(null)}>
+                Cancelar
+              </button>
+            </div>
+            <div className="modal-body-blocking">
+              <form className="stack" onSubmit={onEgresoCaja}>
+                <label>
+                  Motivo del egreso *
+                  <input
+                    value={egresoNota}
+                    onChange={(e) => setEgresoNota(e.target.value)}
+                    placeholder="Ej. Compra de bolsas, combustible, pago menor…"
+                    required
+                  />
+                </label>
+                <label>
+                  Monto en efectivo (L) *
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="0.00"
+                    value={hasAnyDesglose(egresoDesglose) ? sumDesglose(egresoDesglose).toFixed(2) : egresoMonto}
+                    readOnly={hasAnyDesglose(egresoDesglose)}
+                    onChange={(e) => setEgresoMonto(sanitizeMoneyInput(e.target.value))}
+                    onBlur={() => setEgresoMonto((v) => formatMoneyBlur(v))}
+                    required
+                  />
+                </label>
+                <BillDenominationInputs
+                  label="Billetes entregados en el egreso (opcional)"
+                  value={egresoDesglose}
+                  onChange={setEgresoDesglose}
+                  available={egresoTarget.desglose_actual}
+                  compact
+                />
+                <div className="actions" style={{ justifyContent: "flex-end" }}>
+                  <button type="button" className="button button-quiet" onClick={() => setEgresoTarget(null)}>
+                    Cancelar
+                  </button>
+                  <button type="submit" className="button" disabled={saving}>
+                    {saving ? "Guardando…" : "Registrar egreso"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Modal: Cambio / reposición de sencillo */}
+      {cambioTarget ? (
+        <div className="modal-backdrop-blocking" role="dialog" aria-modal="true">
+          <div className="modal-window-blocking" style={{ maxWidth: 680 }}>
+            <div className="modal-header-blocking">
+              <div>
+                <p className="eyebrow">Control de sencillo</p>
+                <h2>Cambiar billetes · {cambioTarget.punto_nombre}</h2>
+              </div>
+              <button type="button" className="button button-quiet" onClick={() => setCambioTarget(null)}>
+                Cancelar
+              </button>
+            </div>
+            <div className="modal-body-blocking">
+              <form className="stack" onSubmit={onCambioSencillo}>
+                <p className="perm-help" style={{ margin: 0 }}>
+                  Registra un intercambio de billetes (ej. sacar 1 billete de L 500 e ingresar 25 billetes de L 20). Los totales deben ser iguales.
+                </p>
+                <BillDenominationInputs label="Billetes que ENTRAN a caja (sencillo)" value={cambioEnt} onChange={setCambioEnt} compact />
+                <BillDenominationInputs
+                  label="Billetes que SALEN de caja"
+                  value={cambioSal}
+                  onChange={setCambioSal}
+                  available={cambioTarget.desglose_actual}
+                  compact
+                />
+                <label>
+                  Nota
+                  <input value={cambioNota} onChange={(e) => setCambioNota(e.target.value)} />
+                </label>
+                <div className="actions" style={{ justifyContent: "flex-end" }}>
+                  <button type="button" className="button button-quiet" onClick={() => setCambioTarget(null)}>
+                    Cancelar
+                  </button>
+                  <button type="submit" className="button" disabled={saving}>
+                    {saving ? "Aplicando…" : "Aplicar cambio de billetes"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Modal: Configurar umbrales de sencillo bajo */}
+      {showUmbralesModal && caja ? (
+        <div className="modal-backdrop-blocking" role="dialog" aria-modal="true">
+          <div className="modal-window-blocking" style={{ maxWidth: 620 }}>
+            <div className="modal-header-blocking">
+              <div>
+                <p className="eyebrow">Gerencia y Contabilidad</p>
+                <h2>Umbrales mínimos de sencillo bajo</h2>
+              </div>
+              <button type="button" className="button button-quiet" onClick={() => setShowUmbralesModal(false)}>
+                Cancelar
+              </button>
+            </div>
+            <div className="modal-body-blocking">
+              <form className="stack" onSubmit={onSaveUmbrales}>
+                <label>
+                  Alcance de la regla
+                  <select
+                    value={umbralPuntoId}
+                    onChange={(e) => {
+                      void openUmbralesModal(e.target.value)
+                    }}
+                  >
+                    <option value="">Global (todos los puntos de venta)</option>
+                    {caja.puntos.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <div className="bill-grid">
+                  {DENOMINACIONES.map((denom) => (
+                    <label key={denom} className="bill-card" style={{ margin: 0 }}>
+                      <span className="bill-denom">L {denom}</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        style={{ width: "100%", textAlign: "right" }}
+                        value={umbralDraft[denom] ?? 0}
+                        onChange={(e) =>
+                          setUmbralDraft((prev) => ({
+                            ...prev,
+                            [denom]: Math.max(0, Math.floor(Number(e.target.value) || 0)),
+                          }))
+                        }
+                      />
+                      <span className="bill-sub">mín. billetes</span>
+                    </label>
+                  ))}
+                </div>
+                <div className="actions" style={{ justifyContent: "flex-end" }}>
+                  <button type="button" className="button button-quiet" onClick={() => setShowUmbralesModal(false)}>
+                    Cancelar
+                  </button>
+                  <button type="submit" className="button" disabled={saving}>
+                    {saving ? "Guardando…" : "Guardar umbrales"}
                   </button>
                 </div>
               </form>
@@ -458,7 +1006,9 @@ export function CashPage() {
                 <p className="eyebrow">Cuentas por cobrar</p>
                 <h2>Cobrar abono · {abonoTarget.cliente_nombre}</h2>
               </div>
-              <button type="button" className="button button-quiet" onClick={() => setAbonoTarget(null)}>Cancelar</button>
+              <button type="button" className="button button-quiet" onClick={() => setAbonoTarget(null)}>
+                Cancelar
+              </button>
             </div>
             <div className="modal-body-blocking">
               <p className="perm-help" style={{ marginBottom: "0.75rem" }}>
@@ -468,12 +1018,12 @@ export function CashPage() {
                 <label>
                   Monto recibido (L) *
                   <input
-                    type="number"
-                    step="0.01"
-                    min="0.01"
-                    max={Number(abonoTarget.saldo)}
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="0.00"
                     value={abonoMonto}
-                    onChange={(e) => setAbonoMonto(e.target.value)}
+                    onChange={(e) => setAbonoMonto(sanitizeMoneyInput(e.target.value))}
+                    onBlur={() => setAbonoMonto((v) => formatMoneyBlur(v))}
                     required
                   />
                 </label>
@@ -489,7 +1039,9 @@ export function CashPage() {
                   <input value={abonoRef} onChange={(e) => setAbonoRef(e.target.value)} placeholder="# Comprobante" />
                 </label>
                 <div className="actions" style={{ justifyContent: "flex-end" }}>
-                  <button type="button" className="button button-quiet" onClick={() => setAbonoTarget(null)}>Cancelar</button>
+                  <button type="button" className="button button-quiet" onClick={() => setAbonoTarget(null)}>
+                    Cancelar
+                  </button>
                   <button type="submit" className="button" disabled={saving}>
                     {saving ? "Registrando…" : "Registrar abono"}
                   </button>

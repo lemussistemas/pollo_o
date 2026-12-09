@@ -1,0 +1,659 @@
+from datetime import date, datetime, time
+from decimal import Decimal
+
+from django.db.models import Sum
+from django.utils import timezone
+from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from bodega.models import Compra, EstadoCompra, Existencia, Movimiento, TipoMovimiento, Ubicacion
+from clientes.models import PuntoVenta
+from distribucion.models import Carga, LiquidacionRuta, Vehiculo
+from facturacion.billetes import alertas_sencillo_turno, normalizar_desglose
+from facturacion.models import (
+    DENOMINACIONES_BILLETES,
+    EstadoFactura,
+    EstadoTurnoCaja,
+    Factura,
+    FacturaLinea,
+    FormaPago,
+    MovimientoCaja,
+    Pago,
+    TurnoCaja,
+)
+
+from .models import BitacoraContable, InstantaneaAperturaDiaria
+
+
+def _es_gerencia_o_contabilidad(user):
+    role_code = getattr(getattr(user, "role", None), "code", "")
+    return bool(user.is_superuser or role_code in ("gerencia", "contador"))
+
+
+def _parse_fecha(raw):
+    if not raw:
+        return timezone.localdate()
+    try:
+        return date.fromisoformat(str(raw)[:10])
+    except ValueError as exc:
+        raise ValidationError({"fecha": "Fecha inválida. Usa formato YYYY-MM-DD."}) from exc
+
+
+def _rango_dia(dia):
+    tz = timezone.get_current_timezone()
+    inicio = timezone.make_aware(datetime.combine(dia, time.min), tz)
+    fin = timezone.make_aware(datetime.combine(dia, time.max), tz)
+    return inicio, fin
+
+
+def _user_label(user):
+    if not user:
+        return "Sistema"
+    return user.get_full_name().strip() or user.username
+
+
+def _capturar_estado_actual():
+    ubicaciones = list(Ubicacion.objects.filter(activa=True).select_related("punto_venta", "vehiculo"))
+    por_ubicacion = {}
+    total_qty = Decimal("0.000")
+    total_valor = Decimal("0.00")
+
+    for ub in ubicaciones:
+        por_ubicacion[ub.id] = {
+            "ubicacion_id": ub.id,
+            "codigo": ub.codigo,
+            "nombre": ub.nombre,
+            "tipo": ub.tipo,
+            "tipo_label": ub.get_tipo_display(),
+            "cantidad": Decimal("0.000"),
+            "valor": Decimal("0.00"),
+        }
+
+    sin_ub_qty = Decimal("0.000")
+    sin_ub_val = Decimal("0.00")
+    for ex in Existencia.objects.select_related("ubicacion", "producto").all():
+        qty = ex.cantidad or Decimal("0.000")
+        costo = ex.costo_unitario or ex.producto.costo_ultimo or Decimal("0.00")
+        val = (qty * costo).quantize(Decimal("0.01"))
+        total_qty += qty
+        total_valor += val
+        if ex.ubicacion_id and ex.ubicacion_id in por_ubicacion:
+            por_ubicacion[ex.ubicacion_id]["cantidad"] += qty
+            por_ubicacion[ex.ubicacion_id]["valor"] += val
+        else:
+            sin_ub_qty += qty
+            sin_ub_val += val
+
+    ubicaciones_list = [
+        {
+            "ubicacion_id": row["ubicacion_id"],
+            "codigo": row["codigo"],
+            "nombre": row["nombre"],
+            "tipo": row["tipo"],
+            "tipo_label": row["tipo_label"],
+            "cantidad": f"{row['cantidad']:.3f}",
+            "valor": f"{row['valor']:.2f}",
+        }
+        for row in por_ubicacion.values()
+    ]
+    if sin_ub_qty != 0:
+        ubicaciones_list.append(
+            {
+                "ubicacion_id": None,
+                "codigo": "SIN-UB",
+                "nombre": "Sin ubicación asignada",
+                "tipo": "general",
+                "tipo_label": "General",
+                "cantidad": f"{sin_ub_qty:.3f}",
+                "valor": f"{sin_ub_val:.2f}",
+            }
+        )
+
+    cajas = []
+    for punto in PuntoVenta.objects.all():
+        turno = TurnoCaja.objects.filter(punto=punto, estado=EstadoTurnoCaja.ABIERTA).first()
+        cajas.append(
+            {
+                "punto_id": punto.id,
+                "punto_nombre": punto.name,
+                "monto_inicial": f"{turno.monto_inicial:.2f}" if turno else "0.00",
+                "desglose_inicial": normalizar_desglose(turno.desglose_inicial) if turno else {},
+            }
+        )
+
+    flota = {
+        "camiones_activos": Vehiculo.objects.filter(activo=True).count(),
+        "vehiculos": list(Vehiculo.objects.filter(activo=True).values("id", "codigo", "nombre", "tipo")),
+    }
+
+    return (
+        {
+            "cantidad_total": f"{total_qty:.3f}",
+            "valor_total": f"{total_valor:.2f}",
+            "por_ubicacion": ubicaciones_list,
+        },
+        cajas,
+        flota,
+    )
+
+
+def asegurar_fotografia_apertura(dia, usuario=None, forzar=False):
+    existente = InstantaneaAperturaDiaria.objects.filter(fecha=dia).first()
+    if existente and not forzar:
+        return existente
+    inv, cajas, flota = _capturar_estado_actual()
+    if existente:
+        existente.inventario_global = inv
+        existente.cajas_iniciales = cajas
+        existente.flota_inicial = flota
+        existente.capturada_por = usuario
+        existente.capturada_en = timezone.now()
+        existente.save()
+        return existente
+    return InstantaneaAperturaDiaria.objects.create(
+        fecha=dia,
+        capturada_por=usuario,
+        inventario_global=inv,
+        cajas_iniciales=cajas,
+        flota_inicial=flota,
+    )
+
+
+def _construir_bloque_inventario(dia, snapshot):
+    inicio_dt, fin_dt = _rango_dia(dia)
+    ubicaciones = list(Ubicacion.objects.filter(activa=True).select_related("punto_venta"))
+    ub_by_punto = {u.punto_venta_id: u.id for u in ubicaciones if u.punto_venta_id}
+    bodega_principal = next((u for u in ubicaciones if u.tipo == "bodega_principal"), ubicaciones[0] if ubicaciones else None)
+
+    snap_map = {}
+    if snapshot and isinstance(snapshot.inventario_global, dict):
+        for row in snapshot.inventario_global.get("por_ubicacion", []):
+            snap_map[row.get("ubicacion_id")] = Decimal(str(row.get("cantidad", "0")))
+
+    actual_map = {}
+    for row in Existencia.objects.values("ubicacion_id").annotate(total=Sum("cantidad")):
+        actual_map[row["ubicacion_id"]] = row["total"] or Decimal("0.000")
+
+    entradas_map = {}
+    mermas_map = {}
+    otros_map = {}
+
+    for mov in Movimiento.objects.filter(creado_en__range=(inicio_dt, fin_dt)).select_related("ubicacion"):
+        uid = mov.ubicacion_id or (bodega_principal.id if bodega_principal else None)
+        qty = mov.cantidad or Decimal("0.000")
+        if mov.tipo == TipoMovimiento.INGRESO:
+            entradas_map[uid] = entradas_map.get(uid, Decimal("0.000")) + abs(qty)
+        elif mov.tipo == TipoMovimiento.SALIDA_DANADO:
+            mermas_map[uid] = mermas_map.get(uid, Decimal("0.000")) + abs(qty)
+        else:
+            otros_map[uid] = otros_map.get(uid, Decimal("0.000")) + qty
+
+    ventas_map = {}
+    fact_lineas = FacturaLinea.objects.filter(
+        factura__fecha=dia,
+        factura__estado=EstadoFactura.VIGENTE,
+    ).select_related("factura", "existencia_pos")
+    for fl in fact_lineas:
+        if fl.existencia_pos_id and fl.existencia_pos.ubicacion_id:
+            uid = fl.existencia_pos.ubicacion_id
+        else:
+            uid = ub_by_punto.get(fl.factura.punto_id) or (bodega_principal.id if bodega_principal else None)
+        ventas_map[uid] = ventas_map.get(uid, Decimal("0.000")) + (fl.cantidad or Decimal("0.000"))
+
+    filas = []
+    tot_inicio = Decimal("0.000")
+    tot_entradas = Decimal("0.000")
+    tot_ventas = Decimal("0.000")
+    tot_mermas = Decimal("0.000")
+    tot_otros = Decimal("0.000")
+    tot_cierre = Decimal("0.000")
+
+    es_hoy = dia == timezone.localdate()
+
+    for ub in ubicaciones:
+        ent = entradas_map.get(ub.id, Decimal("0.000"))
+        vta = ventas_map.get(ub.id, Decimal("0.000"))
+        mer = mermas_map.get(ub.id, Decimal("0.000"))
+        otr = otros_map.get(ub.id, Decimal("0.000"))
+        cierre = actual_map.get(ub.id, Decimal("0.000"))
+        if ub.id in snap_map:
+            inicio = snap_map[ub.id]
+            if not es_hoy:
+                cierre = inicio + ent - vta - mer + otr
+        else:
+            inicio = max(Decimal("0.000"), cierre - ent + vta + mer - otr)
+
+        tot_inicio += inicio
+        tot_entradas += ent
+        tot_ventas += vta
+        tot_mermas += mer
+        tot_otros += otr
+        tot_cierre += cierre
+
+        filas.append(
+            {
+                "ubicacion_id": ub.id,
+                "codigo": ub.codigo,
+                "nombre": ub.nombre,
+                "tipo_label": ub.get_tipo_display(),
+                "inicio_dia": f"{inicio:.3f}",
+                "entradas_compras": f"{ent:.3f}",
+                "ventas": f"{vta:.3f}",
+                "mermas": f"{mer:.3f}",
+                "traslados_ajustes": f"{otr:.3f}",
+                "cierre_dia": f"{cierre:.3f}",
+            }
+        )
+
+    compras_dia = Compra.objects.filter(fecha=dia, estado=EstadoCompra.CONFIRMADA)
+    monto_compras = compras_dia.aggregate(t=Sum("total"))["t"] or Decimal("0.00")
+
+    return {
+        "tiene_fotografia_apertura": snapshot is not None,
+        "capturada_en": snapshot.capturada_en.isoformat() if snapshot else None,
+        "global": {
+            "inicio_dia": f"{tot_inicio:.3f}",
+            "entradas_compras": f"{tot_entradas:.3f}",
+            "ventas": f"{tot_ventas:.3f}",
+            "mermas": f"{tot_mermas:.3f}",
+            "traslados_ajustes": f"{tot_otros:.3f}",
+            "cierre_dia": f"{tot_cierre:.3f}",
+            "compras_count": compras_dia.count(),
+            "compras_monto": f"{monto_compras:.2f}",
+        },
+        "por_ubicacion": filas,
+    }
+
+
+def _construir_bloque_finanzas(dia):
+    inicio_dt, fin_dt = _rango_dia(dia)
+    puntos = list(PuntoVenta.objects.all())
+
+    facturas_dia = list(
+        Factura.objects.filter(fecha=dia, estado=EstadoFactura.VIGENTE)
+        .select_related("punto", "cliente")
+        .prefetch_related("pagos")
+    )
+    pagos_dia = list(
+        Pago.objects.filter(creado_en__range=(inicio_dt, fin_dt), factura__estado=EstadoFactura.VIGENTE)
+        .select_related("factura__punto")
+    )
+    turnos_dia = list(
+        TurnoCaja.objects.filter(fecha_apertura__range=(inicio_dt, fin_dt))
+        .select_related("punto", "usuario_apertura", "usuario_cierre")
+        .prefetch_related("movimientos")
+        .order_by("fecha_apertura")
+    )
+    # También incluir turnos que quedaron abiertos desde antes si es hoy
+    if dia == timezone.localdate():
+        ids_ya = {t.id for t in turnos_dia}
+        abiertos_prev = (
+            TurnoCaja.objects.filter(estado=EstadoTurnoCaja.ABIERTA)
+            .exclude(id__in=ids_ya)
+            .select_related("punto", "usuario_apertura", "usuario_cierre")
+            .prefetch_related("movimientos")
+        )
+        turnos_dia.extend(abiertos_prev)
+
+    cajas_por_punto = []
+    tot_inicial = Decimal("0.00")
+    tot_ventas_contado = Decimal("0.00")
+    tot_ventas_credito = Decimal("0.00")
+    tot_transferencias = Decimal("0.00")
+    tot_cobros_cxc = Decimal("0.00")
+    tot_egresos = Decimal("0.00")
+    tot_esperado = Decimal("0.00")
+    tot_contado = Decimal("0.00")
+    tot_diferencia = Decimal("0.00")
+
+    for punto in puntos:
+        t_punto = [t for t in turnos_dia if t.punto_id == punto.id]
+        f_punto = [f for f in facturas_dia if f.punto_id == punto.id]
+        p_punto = [p for p in pagos_dia if p.factura.punto_id == punto.id]
+
+        ef_inicial = sum((t.monto_inicial for t in t_punto), Decimal("0.00"))
+        ventas_contado = sum(
+            (f.total_documento for f in f_punto if f.condicion == "contado"),
+            Decimal("0.00"),
+        )
+        ventas_credito = sum(
+            (f.total_documento for f in f_punto if f.condicion == "credito"),
+            Decimal("0.00"),
+        )
+        transferencias = sum(
+            (p.monto for p in p_punto if p.forma == FormaPago.TRANSFERENCIA),
+            Decimal("0.00"),
+        )
+        cobros_cxc = sum(
+            (p.monto for p in p_punto if p.factura.fecha < dia),
+            Decimal("0.00"),
+        )
+        egresos = Decimal("0.00")
+        ing_ef_turnos = Decimal("0.00")
+        for t in t_punto:
+            for m in t.movimientos.all():
+                if m.tipo == "egreso" and m.forma == FormaPago.EFECTIVO:
+                    egresos += m.monto
+                elif m.tipo in ("ingreso_venta", "abono_cxc") and m.forma == FormaPago.EFECTIVO:
+                    ing_ef_turnos += m.monto
+
+        # Si hubo cobros en efectivo en facturas pero sin turno abierto (ej. ruta), sumar para transparencia
+        ultimo_turno = t_punto[-1] if t_punto else None
+        ef_esperado = ef_inicial + ing_ef_turnos - egresos
+        ef_contado = ultimo_turno.efectivo_contado if (ultimo_turno and ultimo_turno.efectivo_contado is not None) else None
+        diferencia = (ef_contado - ef_esperado) if ef_contado is not None else Decimal("0.00")
+
+        desglose_final = {}
+        alertas = []
+        estado_caja = "Sin apertura"
+        if ultimo_turno:
+            estado_caja = ultimo_turno.get_estado_display()
+            desglose_final = normalizar_desglose(ultimo_turno.desglose_cierre or ultimo_turno.desglose_actual)
+            alertas = alertas_sencillo_turno(ultimo_turno)
+
+        tot_inicial += ef_inicial
+        tot_ventas_contado += ventas_contado
+        tot_ventas_credito += ventas_credito
+        tot_transferencias += transferencias
+        tot_cobros_cxc += cobros_cxc
+        tot_egresos += egresos
+        tot_esperado += ef_esperado
+        if ef_contado is not None:
+            tot_contado += ef_contado
+            tot_diferencia += diferencia
+
+        cajas_por_punto.append(
+            {
+                "punto_id": punto.id,
+                "punto_nombre": punto.name,
+                "turnos_count": len(t_punto),
+                "estado": estado_caja,
+                "efectivo_inicial": f"{ef_inicial:.2f}",
+                "ventas_contado": f"{ventas_contado:.2f}",
+                "ventas_credito": f"{ventas_credito:.2f}",
+                "transferencias_recibidas": f"{transferencias:.2f}",
+                "cobros_cxc": f"{cobros_cxc:.2f}",
+                "egresos": f"{egresos:.2f}",
+                "efectivo_esperado": f"{ef_esperado:.2f}",
+                "efectivo_contado": f"{ef_contado:.2f}" if ef_contado is not None else None,
+                "diferencia": f"{diferencia:.2f}",
+                "desglose_final": desglose_final,
+                "alertas_sencillo": alertas,
+            }
+        )
+
+    return {
+        "denominaciones": list(DENOMINACIONES_BILLETES),
+        "totales": {
+            "efectivo_inicial": f"{tot_inicial:.2f}",
+            "ventas_contado": f"{tot_ventas_contado:.2f}",
+            "ventas_credito": f"{tot_ventas_credito:.2f}",
+            "ventas_totales": f"{(tot_ventas_contado + tot_ventas_credito):.2f}",
+            "transferencias_recibidas": f"{tot_transferencias:.2f}",
+            "cobros_cxc": f"{tot_cobros_cxc:.2f}",
+            "egresos": f"{tot_egresos:.2f}",
+            "efectivo_esperado": f"{tot_esperado:.2f}",
+            "efectivo_contado": f"{tot_contado:.2f}",
+            "diferencia": f"{tot_diferencia:.2f}",
+        },
+        "por_punto": cajas_por_punto,
+    }
+
+
+def _construir_bloque_flota(dia):
+    camiones_activos = Vehiculo.objects.filter(activo=True).count()
+    cargas = list(
+        Carga.objects.filter(fecha=dia)
+        .select_related("vehiculo", "vehiculo__vendedor", "retorno", "liquidacion")
+        .prefetch_related("lineas", "retorno__lineas", "despachos__lineas")
+    )
+
+    rutas_detalle = []
+    tot_cargado = Decimal("0.000")
+    tot_retornado = Decimal("0.000")
+    tot_danado = Decimal("0.000")
+    dif_pendientes = 0
+    dif_aprobadas = 0
+
+    for c in cargas:
+        cant_cargada = sum((l.cantidad for l in c.lineas.all()), Decimal("0.000"))
+        tot_cargado += cant_cargada
+
+        ret_bueno = Decimal("0.000")
+        ret_danado = Decimal("0.000")
+        tiene_retorno = False
+        try:
+            retorno = c.retorno
+            if retorno is not None:
+                tiene_retorno = True
+                for rl in retorno.lineas.all():
+                    ret_bueno += rl.regresado or Decimal("0.000")
+                    ret_danado += rl.danado or Decimal("0.000")
+        except Carga.retorno.RelatedObjectDoesNotExist:
+            pass
+
+        tot_retornado += ret_bueno
+        tot_danado += ret_danado
+
+        liq_estado = "Sin liquidar"
+        dif_monetaria = Decimal("0.00")
+        tiene_dif_fisica = False
+        try:
+            liq = c.liquidacion
+            if liq is not None:
+                liq_estado = liq.get_estado_display()
+                dif_monetaria = liq.diferencia_monetaria
+                tiene_dif_fisica = liq.tiene_diferencia_fisica
+                if liq.estado == "pendiente_aprobacion":
+                    dif_pendientes += 1
+                elif liq.estado == "aprobada":
+                    dif_aprobadas += 1
+        except Carga.liquidacion.RelatedObjectDoesNotExist:
+            pass
+
+        vendedor_nombre = _user_label(c.vehiculo.vendedor) if c.vehiculo.vendedor_id else "Sin asignar"
+        rutas_detalle.append(
+            {
+                "carga_id": c.id,
+                "vehiculo": c.vehiculo.nombre,
+                "vendedor": vendedor_nombre,
+                "ruta": c.get_ruta_autorizada_display() if c.ruta_autorizada else c.vehiculo.get_ruta_predeterminada_display(),
+                "estado": c.get_estado_display(),
+                "cantidad_cargada": f"{cant_cargada:.3f}",
+                "tiene_retorno": tiene_retorno,
+                "retornado_bueno": f"{ret_bueno:.3f}",
+                "danado": f"{ret_danado:.3f}",
+                "liquidacion_estado": liq_estado,
+                "diferencia_monetaria": f"{dif_monetaria:.2f}",
+                "tiene_diferencia_fisica": tiene_dif_fisica,
+            }
+        )
+
+    return {
+        "camiones_activos": camiones_activos,
+        "rutas_realizadas": len(cargas),
+        "cargas_despachadas_total": f"{tot_cargado:.3f}",
+        "retornos_buen_estado": f"{tot_retornado:.3f}",
+        "retornos_danado": f"{tot_danado:.3f}",
+        "diferencias_pendientes": dif_pendientes,
+        "diferencias_aprobadas": dif_aprobadas,
+        "rutas": rutas_detalle,
+    }
+
+
+def _construir_bitacora_dia(dia):
+    inicio_dt, fin_dt = _rango_dia(dia)
+    eventos = []
+
+    def _add(ts, modulo, accion, usuario, ubicacion, referencia, detalle, monto=None):
+        local_ts = timezone.localtime(ts) if timezone.is_aware(ts) else ts
+        eventos.append(
+            {
+                "timestamp": local_ts.isoformat(),
+                "hora": local_ts.strftime("%H:%M"),
+                "modulo": modulo,
+                "accion": accion,
+                "usuario": usuario,
+                "ubicacion": ubicacion,
+                "referencia": referencia,
+                "detalle": detalle,
+                "monto": f"{monto:.2f}" if monto is not None else None,
+            }
+        )
+
+    for cmp in Compra.objects.filter(creado_en__range=(inicio_dt, fin_dt)).select_related("proveedor", "ubicacion_destino", "creado_por"):
+        _add(
+            cmp.creado_en,
+            "Compras",
+            f"Compra ({cmp.get_estado_display()})",
+            _user_label(cmp.creado_por),
+            cmp.ubicacion_destino.nombre,
+            cmp.codigo,
+            f"Proveedor: {cmp.proveedor.nombre} · Factura {cmp.numero_factura}",
+            cmp.total,
+        )
+
+    for mov in Movimiento.objects.filter(creado_en__range=(inicio_dt, fin_dt)).select_related("ubicacion", "producto", "creado_por"):
+        _add(
+            mov.creado_en,
+            "Inventario",
+            mov.get_tipo_display(),
+            _user_label(mov.creado_por),
+            mov.ubicacion.nombre if mov.ubicacion_id else "Bodega Principal",
+            mov.producto.codigo or f"PROD-{mov.producto_id}",
+            f"{mov.producto.nombre} ({mov.cantidad}) {('· ' + mov.nota) if mov.nota else ''}".strip(),
+            None,
+        )
+
+    for fac in Factura.objects.filter(creado_en__range=(inicio_dt, fin_dt)).select_related("punto", "cliente", "creado_por"):
+        num = f"{fac.serie}-{fac.numero}" if fac.numero else fac.codigo
+        _add(
+            fac.creado_en,
+            "Facturación",
+            f"Factura {fac.get_condicion_display()} ({fac.get_estado_display()})",
+            _user_label(fac.creado_por),
+            fac.punto.name,
+            num,
+            f"Cliente: {fac.cliente.nombre} · Pago: {fac.forma_pago}",
+            fac.total_documento,
+        )
+
+    for pago in Pago.objects.filter(creado_en__range=(inicio_dt, fin_dt)).select_related("factura__punto", "factura__cliente", "creado_por"):
+        if pago.factura.fecha < dia:
+            _add(
+                pago.creado_en,
+                "CxC / Cobros",
+                f"Abono ({pago.get_forma_display()})",
+                _user_label(pago.creado_por),
+                pago.factura.punto.name,
+                pago.factura.codigo,
+                f"Abono de {pago.factura.cliente.nombre}",
+                pago.monto,
+            )
+
+    for turno in TurnoCaja.objects.filter(fecha_apertura__range=(inicio_dt, fin_dt)).select_related("punto", "usuario_apertura", "usuario_cierre"):
+        _add(
+            turno.fecha_apertura,
+            "Caja",
+            "Apertura de caja",
+            _user_label(turno.usuario_apertura),
+            turno.punto.name,
+            f"CAJA-{turno.id}",
+            f"Fondo inicial en efectivo",
+            turno.monto_inicial,
+        )
+        if turno.fecha_cierre and inicio_dt <= turno.fecha_cierre <= fin_dt:
+            _add(
+                turno.fecha_cierre,
+                "Caja",
+                "Cierre de caja",
+                _user_label(turno.usuario_cierre),
+                turno.punto.name,
+                f"CAJA-{turno.id}",
+                f"Arqueo contado vs esperado (Dif: L {turno.diferencia_efectivo:.2f})",
+                turno.efectivo_contado,
+            )
+
+    for mc in MovimientoCaja.objects.filter(creado_en__range=(inicio_dt, fin_dt), tipo="egreso").select_related("turno__punto", "creado_por"):
+        _add(
+            mc.creado_en,
+            "Caja",
+            "Egreso de efectivo",
+            _user_label(mc.creado_por),
+            mc.turno.punto.name,
+            f"CAJA-{mc.turno_id}",
+            mc.nota or "Egreso registrado",
+            mc.monto,
+        )
+
+    for liq in LiquidacionRuta.objects.filter(creado_en__range=(inicio_dt, fin_dt)).select_related("carga__vehiculo", "creado_por"):
+        _add(
+            liq.creado_en,
+            "Flota y Rutas",
+            f"Liquidación ({liq.get_estado_display()})",
+            _user_label(liq.creado_por),
+            liq.carga.vehiculo.nombre,
+            f"CARGA-{liq.carga_id}",
+            f"Efectivo entregado: L {liq.efectivo_entregado:.2f} · Dif: L {liq.diferencia_monetaria:.2f}",
+            liq.efectivo_entregado,
+        )
+
+    # Eventos contables adicionales (ajustes / anulaciones / cierres de período)
+    for bit in BitacoraContable.objects.filter(
+        fecha_hora__range=(inicio_dt, fin_dt),
+        accion__in=("factura_anulada", "periodo_cerrado", "periodo_reabierto", "ajuste_aprobado"),
+    ).select_related("usuario"):
+        _add(
+            bit.fecha_hora,
+            "Contabilidad",
+            bit.accion.replace("_", " ").capitalize(),
+            _user_label(bit.usuario),
+            bit.modulo.capitalize(),
+            bit.referencia,
+            bit.detalle,
+            None,
+        )
+
+    eventos.sort(key=lambda e: e["timestamp"])
+    return eventos
+
+
+class CierreResumenDiaView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if not _es_gerencia_o_contabilidad(request.user):
+            raise PermissionDenied("Solo Gerencia y Contabilidad tienen acceso al Panel de Cierre Diario.")
+        dia = _parse_fecha(request.query_params.get("fecha"))
+        snapshot = InstantaneaAperturaDiaria.objects.filter(fecha=dia).first()
+        if snapshot is None and dia == timezone.localdate():
+            snapshot = asegurar_fotografia_apertura(dia, request.user)
+
+        return Response(
+            {
+                "fecha": dia.isoformat(),
+                "inventario": _construir_bloque_inventario(dia, snapshot),
+                "finanzas_cajas": _construir_bloque_finanzas(dia),
+                "flota_rutas": _construir_bloque_flota(dia),
+                "bitacora": _construir_bitacora_dia(dia),
+            }
+        )
+
+
+class CapturarAperturaDiaView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        if not _es_gerencia_o_contabilidad(request.user):
+            raise PermissionDenied("Solo Gerencia y Contabilidad pueden capturar la fotografía de apertura.")
+        dia = _parse_fecha(request.data.get("fecha"))
+        snapshot = asegurar_fotografia_apertura(dia, request.user, forzar=True)
+        return Response(
+            {
+                "fecha": snapshot.fecha.isoformat(),
+                "capturada_en": snapshot.capturada_en.isoformat(),
+                "detail": f"Fotografía de apertura del día {snapshot.fecha.isoformat()} registrada correctamente.",
+            }
+        )

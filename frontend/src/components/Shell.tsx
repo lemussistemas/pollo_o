@@ -24,6 +24,8 @@ export function Shell() {
   const seesReturn = can("distribucion.retorno")
   const seesInvoices = can("facturacion.pdv")
   const seesRoute = can("facturacion.ruta")
+  const roleCode = user?.role?.code || ""
+  const seesDailySummary = roleCode === "gerencia" || roleCode === "contador"
 
   return (
     <div className="shell">
@@ -121,9 +123,14 @@ export function Shell() {
               ) : null}
             </div>
           ) : null}
-          {seesBooks || seesReports ? (
+          {seesBooks || seesReports || seesDailySummary ? (
             <div className="nav-group">
               <p className="nav-label">Contabilidad</p>
+              {seesDailySummary ? (
+                <NavLink to="/cierre-dia" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
+                  Cierre y Resumen del Día
+                </NavLink>
+              ) : null}
               {seesBooks ? (
                 <NavLink to="/libros" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
                   Libros

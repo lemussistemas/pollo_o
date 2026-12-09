@@ -16,7 +16,17 @@ from distribucion.serializers import VehiculoSerializer
 
 from libros.models import EmpresaFiscal
 
-from .models import CanalFactura, EstadoFactura, EstadoNota, Factura, RangoFiscal
+from .billetes import alertas_sencillo_turno, normalizar_desglose
+from .models import (
+    DENOMINACIONES_BILLETES,
+    CanalFactura,
+    EstadoFactura,
+    EstadoNota,
+    EstadoTurnoCaja,
+    Factura,
+    RangoFiscal,
+    TurnoCaja,
+)
 from .services import FacturaError, _facturado, abonar, anular, emitir_nota, en_camion, facturar, facturar_ruta, abrir_rango, saldos_de
 
 
@@ -193,6 +203,8 @@ def _pendientes(punto, cliente):
                 "facturado": usado,
                 "pendiente": queda,
                 "precio": precio,
+                "tipo_impuesto": row.linea.producto.tipo_impuesto,
+                "tasa_impuesto": f"{row.linea.producto.tasa_impuesto:.2f}",
             }
         )
 
@@ -227,9 +239,37 @@ def _pendientes(punto, cliente):
                 "facturado": Decimal("0"),
                 "pendiente": ex.cantidad,
                 "precio": precio,
+                "tipo_impuesto": ex.producto.tipo_impuesto,
+                "tasa_impuesto": f"{ex.producto.tasa_impuesto:.2f}",
             }
         )
     return pendientes
+
+
+def _es_consumidor_final(cliente):
+    return (cliente.rtn or "").strip() == "00000000000000" or (cliente.nombre or "").strip().upper() == "CONSUMIDOR FINAL"
+
+
+def _caja_abierta_resumen(punto):
+    turno = (
+        TurnoCaja.objects.filter(punto=punto, estado=EstadoTurnoCaja.ABIERTA)
+        .select_related("punto", "usuario_apertura")
+        .prefetch_related("movimientos")
+        .first()
+    )
+    if turno is None:
+        return None
+    alertas = alertas_sencillo_turno(turno)
+    return {
+        "id": turno.id,
+        "punto_id": turno.punto_id,
+        "punto_nombre": turno.punto.name,
+        "usuario_apertura": turno.usuario_apertura.get_full_name().strip() or turno.usuario_apertura.username,
+        "fecha_apertura": turno.fecha_apertura.isoformat(),
+        "desglose_actual": normalizar_desglose(turno.desglose_actual),
+        "alertas_sencillo": alertas,
+        "tiene_alerta_sencillo": len(alertas) > 0,
+    }
 
 
 def _dia(punto_id, cliente_id):
@@ -241,6 +281,8 @@ def _dia(punto_id, cliente_id):
         "empresa": "",
         "rangos": [],
         "cuenta": None,
+        "caja_abierta": None,
+        "denominaciones": list(DENOMINACIONES_BILLETES),
     }
     company = EmpresaFiscal.objects.order_by("id").first()
     payload["empresa"] = company.razon_social if company and company.razon_social else "Distribuidora Pollo Rey"
@@ -252,8 +294,10 @@ def _dia(punto_id, cliente_id):
         {
             "id": item.id,
             "nombre": item.nombre,
-            "credito_habilitado": item.credito_habilitado,
-            "limite_credito": item.limite_credito,
+            "rtn": item.rtn,
+            "es_consumidor_final": _es_consumidor_final(item),
+            "credito_habilitado": False if _es_consumidor_final(item) else item.credito_habilitado,
+            "limite_credito": None if _es_consumidor_final(item) else item.limite_credito,
             "credito_usado": saldos_de(item),
         }
         for item in clientes
@@ -262,13 +306,15 @@ def _dia(punto_id, cliente_id):
     payload["pendientes"] = _pendientes(punto, cliente)
     payload["facturas"] = _facturas_de(punto)
     payload["rangos"] = [_rango(rango) for rango in RangoFiscal.objects.filter(punto=punto)]
+    payload["caja_abierta"] = _caja_abierta_resumen(punto)
     if cliente is not None:
         vigentes = Factura.objects.filter(cliente=cliente, estado=EstadoFactura.VIGENTE)
+        es_cf = _es_consumidor_final(cliente)
         payload["cuenta"] = {
             "facturas": vigentes.count(),
             "saldo": saldos_de(cliente),
-            "limite": cliente.limite_credito,
-            "credito_habilitado": cliente.credito_habilitado,
+            "limite": None if es_cf else cliente.limite_credito,
+            "credito_habilitado": False if es_cf else cliente.credito_habilitado,
         }
     return payload
 
@@ -352,10 +398,44 @@ class FacturaListCreateView(APIView):
                 request.user,
                 request.data.get("nota") or "",
                 lleva_cai=bool(request.data.get("lleva_cai", False)),
+                desglose_entrada=request.data.get("desglose_entrada"),
+                desglose_salida=request.data.get("desglose_salida"),
             )
         except FacturaError as exc:
             raise ValidationError({"detail": exc.message}) from exc
         return Response(_dia(punto.id, cliente.id) | {"factura_id": factura.id}, status=status.HTTP_201_CREATED)
+
+
+class ConsumidorFinalView(APIView):
+    permission_classes = [IsAuthenticated, require_access("facturacion.pdv", "operate")]
+
+    def post(self, request):
+        punto = get_object_or_404(PuntoVenta, pk=request.data.get("punto_id"))
+        cliente = (
+            Cliente.objects.filter(punto=punto, rtn="00000000000000").order_by("id").first()
+            or Cliente.objects.filter(punto=punto, nombre__iexact="CONSUMIDOR FINAL").order_by("id").first()
+        )
+        if cliente is None:
+            cliente = Cliente.objects.create(
+                punto=punto,
+                nombre="CONSUMIDOR FINAL",
+                rtn="00000000000000",
+                credito_habilitado=False,
+                limite_credito=None,
+                activo=True,
+                notas="Ficha genérica del sistema para ventas de contado sin registro de comprador.",
+                creado_por=request.user,
+            )
+        elif not cliente.activo or cliente.credito_habilitado or cliente.rtn != "00000000000000":
+            cliente.activo = True
+            cliente.rtn = "00000000000000"
+            cliente.credito_habilitado = False
+            cliente.limite_credito = None
+            cliente.save(update_fields=["activo", "rtn", "credito_habilitado", "limite_credito"])
+        return Response(
+            _dia(punto.id, cliente.id) | {"consumidor_final_id": cliente.id},
+            status=status.HTTP_200_OK,
+        )
 
 
 class FacturaAbonoView(APIView):
@@ -370,6 +450,8 @@ class FacturaAbonoView(APIView):
                 _decimal(request.data.get("monto"), "monto", "Indica el abono."),
                 request.user,
                 request.data.get("referencia") or "",
+                desglose_entrada=request.data.get("desglose_entrada"),
+                desglose_salida=request.data.get("desglose_salida"),
             )
         except FacturaError as exc:
             raise ValidationError({"detail": exc.message}) from exc
@@ -605,6 +687,8 @@ class RutaAbonoView(APIView):
                 _decimal(request.data.get("monto"), "monto", "Indica el abono."),
                 request.user,
                 request.data.get("referencia") or "",
+                desglose_entrada=request.data.get("desglose_entrada"),
+                desglose_salida=request.data.get("desglose_salida"),
             )
         except FacturaError as exc:
             raise ValidationError({"detail": exc.message}) from exc

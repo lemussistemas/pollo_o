@@ -4,6 +4,14 @@ import { Link, Navigate } from "react-router-dom"
 
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import { formatMoneyBlur, sanitizeMoneyInput } from "../money.ts"
+import {
+  DENOMINACIONES,
+  emptyDesglose,
+  hasAnyDesglose,
+  sumDesglose,
+  type DesgloseBilletes,
+} from "../components/BillDenominationInputs.tsx"
 import { InvoiceSheet, type Documento } from "../components/InvoiceSheet.tsx"
 
 type Punto = { id: number; code: string; name: string }
@@ -11,6 +19,8 @@ type Punto = { id: number; code: string; name: string }
 type ClienteOpt = {
   id: number
   nombre: string
+  rtn?: string
+  es_consumidor_final?: boolean
   credito_habilitado: boolean
   limite_credito: string | null
   credito_usado: string
@@ -35,6 +45,27 @@ type PendienteItem = {
   facturado: string
   pendiente: string
   precio: string | null
+  tipo_impuesto?: string
+  tasa_impuesto?: string
+}
+
+type AlertaSencillo = {
+  denominacion: string
+  etiqueta: string
+  cantidad_actual: number
+  cantidad_minima: number
+  faltante: number
+}
+
+type CajaAbiertaResumen = {
+  id: number
+  punto_id: number
+  punto_nombre: string
+  usuario_apertura: string
+  fecha_apertura: string
+  desglose_actual: DesgloseBilletes
+  alertas_sencillo: AlertaSencillo[]
+  tiene_alerta_sencillo: boolean
 }
 
 type RangoItem = {
@@ -57,6 +88,7 @@ type DiaPayload = {
   empresa: string
   rangos: RangoItem[]
   cuenta: { facturas: number; saldo: string; limite: string | null; credito_habilitado: boolean } | null
+  caja_abierta?: CajaAbiertaResumen | null
 }
 
 type HistoricoPayload = {
@@ -150,10 +182,14 @@ export function InvoicesPage() {
   const [prodSearch, setProdSearch] = useState("")
   const [qtys, setQtys] = useState<Record<string, string>>({})
   const [condicionVenta, setCondicionVenta] = useState<"contado" | "credito">("contado")
-  const [efectivo, setEfectivo] = useState("0.00")
-  const [transferencia, setTransferencia] = useState("0.00")
+  const [efectivo, setEfectivo] = useState("")
+  const [transferencia, setTransferencia] = useState("")
   const [refTransferencia, setRefTransferencia] = useState("")
   const [llevaCai, setLlevaCai] = useState(false)
+  const [cfLoading, setCfLoading] = useState(false)
+  const [desgloseEntrada, setDesgloseEntrada] = useState<DesgloseBilletes>(() => emptyDesglose())
+  const [desgloseSalida, setDesgloseSalida] = useState<DesgloseBilletes>(() => emptyDesglose())
+  const [vueltoAviso, setVueltoAviso] = useState("")
 
   // Reabastecimiento a Gerencia modal & estado reciente
   const [reabData, setReabData] = useState<ReabastecimientoPayload | null>(null)
@@ -225,36 +261,151 @@ export function InvoicesPage() {
 
   const selectedPuntoName = dia?.puntos.find((p) => String(p.id) === puntoId)?.name || "este punto"
   const selectedCliente = dia?.clientes.find((c) => String(c.id) === clienteId) || null
+  const esConsumidorFinal = Boolean(selectedCliente?.es_consumidor_final)
   const limiteCredito = Number(selectedCliente?.limite_credito || 0)
-  const creditoDisponible = Boolean(selectedCliente?.credito_habilitado && limiteCredito > 0)
+  const creditoDisponible = Boolean(!esConsumidorFinal && selectedCliente?.credito_habilitado && limiteCredito > 0)
   const creditoUsado = Number(selectedCliente?.credito_usado || 0)
   const creditoRestante = Math.max(0, limiteCredito - creditoUsado)
 
   const getItemKey = (item: PendienteItem) => item.key ?? String(item.id)
 
-  const totalCalculado = (dia?.pendientes ?? []).reduce((acc, item) => {
-    const q = Number(qtys[getItemKey(item)] || "0")
-    const p = Number(item.precio || "0")
-    if (q > 0 && p > 0) return acc + q * p
-    return acc
-  }, 0)
+  const hasCliente = Boolean(clienteId)
+  const hasProductos = (dia?.pendientes ?? []).some((item) => Number(qtys[getItemKey(item)] || "0") > 0)
 
-  const pagoTotal = (Number(efectivo) || 0) + (Number(transferencia) || 0)
-  const saldoCalculado = Math.max(0, totalCalculado - pagoTotal)
+  const { subtotalBase, totalIsv, totalCalculado } = (dia?.pendientes ?? []).reduce(
+    (acc, item) => {
+      const q = Number(qtys[getItemKey(item)] || "0")
+      const p = Number(item.precio || "0")
+      if (q > 0 && p > 0) {
+        const base = Math.round(q * p * 100) / 100
+        const tasa = Number(item.tasa_impuesto || "0")
+        const imp = Math.round((base * tasa) / 100 * 100) / 100
+        acc.subtotalBase += base
+        acc.totalIsv += imp
+        acc.totalCalculado += base + imp
+      }
+      return acc
+    },
+    { subtotalBase: 0, totalIsv: 0, totalCalculado: 0 },
+  )
+
+  const transferNum = Number(transferencia) || 0
+  const faltanteEfectivo = Math.max(0, Math.round((totalCalculado - transferNum) * 100) / 100)
+  const efectivoRecibido = Number(efectivo) || 0
+  const efectivoAplicado = Math.min(efectivoRecibido, faltanteEfectivo)
+  const pagoTotal = Math.round((efectivoAplicado + transferNum) * 100) / 100
+  const saldoCalculado = Math.max(0, Math.round((totalCalculado - pagoTotal) * 100) / 100)
+  const vueltoCalculado = Math.max(0, Math.round((efectivoRecibido - faltanteEfectivo) * 100) / 100)
+  const totalRecibidoBilletes = sumDesglose(desgloseEntrada)
+  const totalVueltoBilletes = sumDesglose(desgloseSalida)
+  const mostrarGaveta = Boolean(dia?.caja_abierta) && (condicionVenta === "contado" || efectivoRecibido > 0)
+
+  function onTapBillIn(denom: (typeof DENOMINACIONES)[number], delta: number) {
+    setVueltoAviso("")
+    setDesgloseEntrada((prev) => {
+      const next = { ...prev, [denom]: Math.max(0, (prev[denom] || 0) + delta) }
+      setEfectivo(sumDesglose(next).toFixed(2))
+      return next
+    })
+  }
+
+  function onChangeMonedasIn(raw: string) {
+    setVueltoAviso("")
+    setDesgloseEntrada((prev) => {
+      const next = { ...prev, monedas: raw || "0.00" }
+      setEfectivo(sumDesglose(next).toFixed(2))
+      return next
+    })
+  }
+
+  function onClearBillsIn() {
+    setDesgloseEntrada(emptyDesglose())
+    setDesgloseSalida(emptyDesglose())
+    setEfectivo("0.00")
+    setVueltoAviso("")
+  }
+
+  function onTapBillOut(denom: (typeof DENOMINACIONES)[number], delta: number) {
+    const disp = Number(dia?.caja_abierta?.desglose_actual?.[denom] || 0)
+    setVueltoAviso("")
+    setDesgloseSalida((prev) => {
+      const nextQty = Math.min(disp, Math.max(0, (prev[denom] || 0) + delta))
+      return { ...prev, [denom]: nextQty }
+    })
+  }
+
+  function onSugerirVueltoAutomatico() {
+    if (!dia?.caja_abierta || vueltoCalculado <= 0) return
+    const disp = dia.caja_abierta.desglose_actual
+    const sugerido = emptyDesglose()
+    let restante = Math.round(vueltoCalculado * 100) / 100
+
+    for (const denom of DENOMINACIONES) {
+      const valor = Number(denom)
+      const disponibles = Number(disp[denom] || 0)
+      if (disponibles <= 0 || restante < valor) continue
+      const maxNecesario = Math.floor((restante + 0.0001) / valor)
+      const tomar = Math.min(disponibles, maxNecesario)
+      if (tomar > 0) {
+        sugerido[denom] = tomar
+        restante = Math.round((restante - tomar * valor) * 100) / 100
+      }
+    }
+
+    const monedasDisp = Number(disp.monedas || 0)
+    if (restante > 0 && monedasDisp > 0) {
+      const usarMon = Math.min(restante, monedasDisp)
+      sugerido.monedas = usarMon.toFixed(2)
+      restante = Math.round((restante - usarMon) * 100) / 100
+    }
+
+    setDesgloseSalida(sugerido)
+    if (restante > 0.009) {
+      setVueltoAviso(
+        `Faltan ${money(restante)} en sencillo dentro de la gaveta para completar el vuelto exacto. Ajusta los billetes o solicita cambio.`,
+      )
+    } else {
+      setVueltoAviso("")
+    }
+  }
+
+  async function onSelectConsumidorFinal() {
+    if (!puntoId) return
+    setCfLoading(true)
+    setError("")
+    try {
+      const res = await api<DiaPayload & { consumidor_final_id: number }>("/api/facturacion/consumidor-final/", {
+        method: "POST",
+        body: JSON.stringify({ punto_id: Number(puntoId) }),
+      })
+      setDia(res)
+      setClienteId(String(res.consumidor_final_id))
+      setCondicionVenta("contado")
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo asignar Consumidor Final.")
+    } finally {
+      setCfLoading(false)
+    }
+  }
 
   function onSelectCondicion(next: "contado" | "credito") {
     if (next === "credito" && !creditoDisponible) return
     setCondicionVenta(next)
     if (next === "credito") {
-      setEfectivo("0.00")
-      setTransferencia("0.00")
+      setEfectivo("")
+      setTransferencia("")
       setRefTransferencia("")
+      setDesgloseEntrada(emptyDesglose())
+      setDesgloseSalida(emptyDesglose())
+      setVueltoAviso("")
     }
   }
 
   function onPagoExacto() {
     const faltante = Math.max(0, totalCalculado - (Number(transferencia) || 0))
     setEfectivo(faltante.toFixed(2))
+    setDesgloseSalida(emptyDesglose())
+    setVueltoAviso("")
   }
 
   async function onSubmitReabastecimiento(event: FormEvent) {
@@ -337,34 +488,50 @@ export function InvoicesPage() {
       )
       return
     }
+    if (efectivoAplicado > 0 && !dia?.caja_abierta) {
+      setError(
+        `No hay una caja abierta en ${selectedPuntoName}. Abre un turno de caja en "Caja y CxC" antes de facturar en efectivo.`,
+      )
+      return
+    }
     const pagos: { forma: string; monto: string; referencia?: string }[] = []
-    if (Number(efectivo) > 0) pagos.push({ forma: "efectivo", monto: efectivo })
-    if (Number(transferencia) > 0) {
-      pagos.push({ forma: "transferencia", monto: transferencia, referencia: refTransferencia })
+    if (efectivoAplicado > 0) pagos.push({ forma: "efectivo", monto: efectivoAplicado.toFixed(2) })
+    if (transferNum > 0) {
+      pagos.push({ forma: "transferencia", monto: transferNum.toFixed(2), referencia: refTransferencia })
     }
 
     setSaving(true)
     setError("")
     setSuccess("")
     try {
+      const payloadBody: Record<string, unknown> = {
+        punto_id: Number(puntoId),
+        cliente_id: Number(clienteId),
+        fecha,
+        lleva_cai: llevaCai,
+        lineas,
+        pagos,
+      }
+      if (efectivoAplicado > 0 && hasAnyDesglose(desgloseEntrada)) {
+        payloadBody.desglose_entrada = desgloseEntrada
+      }
+      if (efectivoAplicado > 0 && hasAnyDesglose(desgloseSalida)) {
+        payloadBody.desglose_salida = desgloseSalida
+      }
       const res = await api<DiaPayload & { factura_id: number }>("/api/facturacion/facturas/", {
         method: "POST",
-        body: JSON.stringify({
-          punto_id: Number(puntoId),
-          cliente_id: Number(clienteId),
-          fecha,
-          lleva_cai: llevaCai,
-          lineas,
-          pagos,
-        }),
+        body: JSON.stringify(payloadBody),
       })
       setDia(res)
       setQtys({})
       setCondicionVenta("contado")
-      setEfectivo("0.00")
-      setTransferencia("0.00")
+      setEfectivo("")
+      setTransferencia("")
       setRefTransferencia("")
       setLlevaCai(false)
+      setDesgloseEntrada(emptyDesglose())
+      setDesgloseSalida(emptyDesglose())
+      setVueltoAviso("")
       setSuccess(
         llevaCai
           ? "Factura fiscal con CAI emitida correctamente."
@@ -637,17 +804,69 @@ export function InvoicesPage() {
 
       {tab === "nueva" ? (
         <div className="stack">
-          <section className="pos-step-card">
+          {dia && !dia.caja_abierta ? (
+            <div className="low-change-banner" style={{ borderColor: "#dc2626", background: "#fef2f2", color: "#7f1d1d" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
+                <div>
+                  <strong style={{ color: "#991b1b" }}>Caja cerrada en {selectedPuntoName}</strong>
+                  <div style={{ fontSize: "0.9rem" }}>
+                    Para facturar en efectivo es obligatorio tener un turno de caja abierto en este punto de venta.
+                  </div>
+                </div>
+                <Link to="/caja" className="button">
+                  Abrir caja en Caja y CxC
+                </Link>
+              </div>
+            </div>
+          ) : null}
+
+          {dia?.caja_abierta?.tiene_alerta_sencillo ? (
+            <div className="low-change-banner" role="status">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
+                <strong>Alerta de Sencillo / Cambio Bajo en {selectedPuntoName}</strong>
+                <Link to="/caja" className="button button-quiet">
+                  Ver billetes en Caja
+                </Link>
+              </div>
+              <div className="low-change-chips">
+                {dia.caja_abierta.alertas_sencillo.map((al) => (
+                  <span key={al.denominacion} className="low-change-chip">
+                    {al.etiqueta}: {al.cantidad_actual} disp. (mín. {al.cantidad_minima})
+                  </span>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          <section className={!hasCliente ? "pos-step-card pos-step-focused" : "pos-step-card"}>
             <div className="pos-step-head">
               <div className="pos-step-title">
                 <span className="pos-step-num">1</span>
                 <h2>Punto de venta y cliente</h2>
               </div>
-              {selectedCliente ? (
-                <span className={creditoDisponible ? "badge-pill badge-info" : "badge-pill badge-muted"}>
-                  {creditoDisponible ? `Crédito disponible: ${money(creditoRestante)}` : "Cliente solo contado"}
-                </span>
-              ) : null}
+              <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+                {canOperate ? (
+                  <button
+                    type="button"
+                    className={esConsumidorFinal ? "button" : "button button-quiet"}
+                    disabled={!puntoId || cfLoading}
+                    onClick={() => void onSelectConsumidorFinal()}
+                  >
+                    {cfLoading ? "Asignando…" : "Consumidor Final (Contado)"}
+                  </button>
+                ) : null}
+                {selectedCliente ? (
+                  <span className={creditoDisponible ? "badge-pill badge-info" : "badge-pill badge-muted"}>
+                    {esConsumidorFinal
+                      ? "CONSUMIDOR FINAL · RTN 00000000000000 (Solo contado)"
+                      : creditoDisponible
+                        ? `Crédito disponible: ${money(creditoRestante)}`
+                        : "Cliente solo contado"}
+                  </span>
+                ) : (
+                  <span className="perm-help">Paso 1: elige un cliente o pulsa "Consumidor Final (Contado)"</span>
+                )}
+              </div>
             </div>
             <div className="filter-grid">
               <label>
@@ -681,7 +900,12 @@ export function InvoicesPage() {
                   <option value="">Elige un cliente de {selectedPuntoName}…</option>
                   {dia?.clientes.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.nombre} {c.credito_habilitado ? `(Crédito L ${c.limite_credito})` : "(Contado)"}
+                      {c.nombre}
+                      {c.es_consumidor_final
+                        ? " — RTN 00000000000000 (Contado)"
+                        : c.credito_habilitado
+                          ? ` (Crédito L ${c.limite_credito})`
+                          : " (Contado)"}
                     </option>
                   ))}
                 </select>
@@ -694,7 +918,16 @@ export function InvoicesPage() {
           </section>
 
           <form onSubmit={onEmitInvoice} className="stack">
-            <section className="pos-step-card">
+            <section
+              className={
+                !hasCliente
+                  ? "pos-step-card pos-step-locked"
+                  : !hasProductos
+                    ? "pos-step-card pos-step-focused"
+                    : "pos-step-card"
+              }
+              aria-disabled={!hasCliente}
+            >
               <div className="pos-step-head">
                 <div className="pos-step-title">
                   <span className="pos-step-num">2</span>
@@ -794,7 +1027,9 @@ export function InvoicesPage() {
                         const priceVal = Number(item.precio || "0")
                         const avail = Number(item.pendiente)
                         const isLowStock = avail <= 5
-                        const sub = qtyVal > 0 && priceVal > 0 ? qtyVal * priceVal : 0
+                        const tasa = Number(item.tasa_impuesto || "0")
+                        const base = qtyVal > 0 && priceVal > 0 ? Math.round(qtyVal * priceVal * 100) / 100 : 0
+                        const sub = base + Math.round((base * tasa) / 100 * 100) / 100
                         return (
                           <tr key={itemKey}>
                             <td>
@@ -803,7 +1038,10 @@ export function InvoicesPage() {
                             </td>
                             <td>
                               {item.codigo_articulo ? <span className="code-mono">{item.codigo_articulo} </span> : null}
-                              <strong>{item.producto_nombre}</strong>
+                              <strong>{item.producto_nombre}</strong>{" "}
+                              <span className={tasa > 0 ? "badge-pill badge-info" : "badge-pill badge-muted"}>
+                                {tasa > 0 ? `ISV ${tasa}%` : "Exento"}
+                              </span>
                               {item.lote ? (
                                 <div className="perm-help">
                                   Lote {item.lote}
@@ -894,14 +1132,26 @@ export function InvoicesPage() {
               ) : null}
             </section>
 
-            <section className="pos-step-card">
+            <section
+              className={
+                !hasCliente || !hasProductos
+                  ? "pos-step-card pos-step-locked"
+                  : "pos-step-card pos-step-focused"
+              }
+              aria-disabled={!hasCliente || !hasProductos}
+            >
               <div className="pos-step-head">
                 <div className="pos-step-title">
                   <span className="pos-step-num">3</span>
                   <h2>Tipo de documento, cobro y emisión</h2>
                 </div>
-                <div style={{ fontSize: "1.1rem", fontWeight: 800, color: "#0a2540" }}>
-                  Total: {money(totalCalculado)}
+                <div style={{ textAlign: "right" }}>
+                  <div className="perm-help">
+                    Subtotal: {money(subtotalBase)} · ISV: {money(totalIsv)}
+                  </div>
+                  <div style={{ fontSize: "1.1rem", fontWeight: 800, color: "#0a2540" }}>
+                    Total: {money(totalCalculado)}
+                  </div>
                 </div>
               </div>
 
@@ -1010,12 +1260,16 @@ export function InvoicesPage() {
                   {condicionVenta === "credito" ? "Abono inicial en efectivo (L)" : "Pago en efectivo (L)"}
                   <div style={{ display: "flex", gap: "0.45rem", alignItems: "center" }}>
                     <input
-                      type="number"
-                      step="1"
-                      min="0"
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="0.00"
                       style={{ flex: 1 }}
                       value={efectivo}
-                      onChange={(e) => setEfectivo(e.target.value)}
+                      onChange={(e) => {
+                        setVueltoAviso("")
+                        setEfectivo(sanitizeMoneyInput(e.target.value))
+                      }}
+                      onBlur={() => setEfectivo((v) => formatMoneyBlur(v))}
                     />
                     <button
                       type="button"
@@ -1031,11 +1285,12 @@ export function InvoicesPage() {
                 <label>
                   {condicionVenta === "credito" ? "Abono inicial por transferencia (L)" : "Pago por transferencia (L)"}
                   <input
-                    type="number"
-                    step="1"
-                    min="0"
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="0.00"
                     value={transferencia}
-                    onChange={(e) => setTransferencia(e.target.value)}
+                    onChange={(e) => setTransferencia(sanitizeMoneyInput(e.target.value))}
+                    onBlur={() => setTransferencia((v) => formatMoneyBlur(v))}
                   />
                 </label>
                 <label>
@@ -1052,6 +1307,193 @@ export function InvoicesPage() {
                   </button>
                 </div>
               </div>
+
+              {mostrarGaveta && dia?.caja_abierta ? (
+                <div className="cash-drawer-panel">
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
+                    <div>
+                      <strong style={{ fontSize: "1rem", color: "#0a2540" }}>
+                        Gaveta de billetes · {selectedPuntoName}
+                      </strong>
+                      <div className="perm-help">
+                        Pulsa los billetes que entrega el cliente para sumar el pago en efectivo, o escribe el monto arriba.
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", gap: "0.45rem", alignItems: "center", flexWrap: "wrap" }}>
+                      <span className="badge-pill badge-info">
+                        Recibido en billetes: {money(totalRecibidoBilletes)}
+                      </span>
+                      {hasAnyDesglose(desgloseEntrada) ? (
+                        <button type="button" className="button button-quiet" onClick={onClearBillsIn}>
+                          Limpiar billetes
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  <div className="bill-tap-grid">
+                    {DENOMINACIONES.map((denom) => {
+                      const count = desgloseEntrada[denom] || 0
+                      const disp = Number(dia.caja_abierta?.desglose_actual?.[denom] || 0)
+                      const isLow = dia.caja_abierta?.alertas_sencillo?.some((a) => a.denominacion === denom)
+                      return (
+                        <div key={denom} className="bill-tap-wrap">
+                          <button
+                            type="button"
+                            className={count > 0 ? "bill-tap-btn bill-tap-selected" : "bill-tap-btn"}
+                            onClick={() => onTapBillIn(denom, 1)}
+                          >
+                            <span className="bill-tap-top">
+                              <span>L {denom}</span>
+                              {count > 0 ? <span className="bill-tap-count">×{count}</span> : null}
+                            </span>
+                            <span className={isLow ? "bill-tap-avail avail-low" : "bill-tap-avail"}>
+                              En gaveta: {disp}
+                            </span>
+                          </button>
+                          {count > 0 ? (
+                            <button
+                              type="button"
+                              className="bill-tap-minus"
+                              onClick={() => onTapBillIn(denom, -1)}
+                            >
+                              − Quitar 1
+                            </button>
+                          ) : null}
+                        </div>
+                      )
+                    })}
+                    <div className="bill-card" style={{ margin: 0, justifyContent: "space-between" }}>
+                      <span className="bill-denom">
+                        <span>Monedas (L)</span>
+                      </span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={desgloseEntrada.monedas === "0.00" ? "" : desgloseEntrada.monedas}
+                        placeholder="0.00"
+                        style={{ width: "100%", textAlign: "right", padding: "0.25rem 0.4rem" }}
+                        onChange={(e) => onChangeMonedasIn(sanitizeMoneyInput(e.target.value))}
+                        onBlur={() =>
+                          setDesgloseEntrada((prev) => ({
+                            ...prev,
+                            monedas: formatMoneyBlur(prev.monedas) || "0.00",
+                          }))
+                        }
+                      />
+                      <span className="bill-sub">
+                        En gaveta: {money(dia.caja_abierta.desglose_actual?.monedas || 0)}
+                      </span>
+                    </div>
+                  </div>
+
+                  {vueltoCalculado > 0 ? (
+                    <div className="stack">
+                      <div className="change-callout-box" role="status">
+                        <div>
+                          <div className="change-callout-label">CAMBIO / VUELTO A ENTREGAR</div>
+                          <div className="change-callout-amount">{money(vueltoCalculado)}</div>
+                          <div style={{ fontSize: "0.86rem", marginTop: "0.2rem" }}>
+                            Efectivo recibido: <strong>{money(efectivoRecibido)}</strong> − Total a cobrar en efectivo:{" "}
+                            <strong>{money(faltanteEfectivo)}</strong>
+                          </div>
+                        </div>
+                        <button type="button" className="button" onClick={onSugerirVueltoAutomatico}>
+                          Sugerir vuelto automático
+                        </button>
+                      </div>
+
+                      {vueltoAviso ? <p className="notice" style={{ margin: 0 }}>{vueltoAviso}</p> : null}
+
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+                        <strong>Billetes que salen de vuelto (resta de la gaveta al emitir)</strong>
+                        <div style={{ display: "flex", gap: "0.45rem", alignItems: "center", flexWrap: "wrap" }}>
+                          <span
+                            className={
+                              Math.abs(totalVueltoBilletes - vueltoCalculado) < 0.01
+                                ? "badge-pill badge-ok"
+                                : "badge-pill badge-warn"
+                            }
+                          >
+                            Vuelto armado: {money(totalVueltoBilletes)} / {money(vueltoCalculado)}
+                          </span>
+                          {hasAnyDesglose(desgloseSalida) ? (
+                            <button
+                              type="button"
+                              className="button button-quiet"
+                              onClick={() => {
+                                setDesgloseSalida(emptyDesglose())
+                                setVueltoAviso("")
+                              }}
+                            >
+                              Limpiar vuelto
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      <div className="bill-tap-grid">
+                        {DENOMINACIONES.map((denom) => {
+                          const count = desgloseSalida[denom] || 0
+                          const disp = Number(dia.caja_abierta?.desglose_actual?.[denom] || 0)
+                          const agotado = disp <= count
+                          return (
+                            <div key={`out-${denom}`} className="bill-tap-wrap">
+                              <button
+                                type="button"
+                                disabled={agotado}
+                                className={count > 0 ? "bill-tap-btn bill-tap-out-selected" : "bill-tap-btn"}
+                                onClick={() => onTapBillOut(denom, 1)}
+                              >
+                                <span className="bill-tap-top">
+                                  <span>L {denom}</span>
+                                  {count > 0 ? <span className="bill-tap-count bill-tap-count-out">−{count}</span> : null}
+                                </span>
+                                <span className={disp === 0 ? "bill-tap-avail avail-low" : "bill-tap-avail"}>
+                                  Disp: {disp}
+                                </span>
+                              </button>
+                              {count > 0 ? (
+                                <button
+                                  type="button"
+                                  className="bill-tap-minus"
+                                  onClick={() => onTapBillOut(denom, -1)}
+                                >
+                                  − Quitar 1
+                                </button>
+                              ) : null}
+                            </div>
+                          )
+                        })}
+                        <div className="bill-card" style={{ margin: 0, justifyContent: "space-between" }}>
+                          <span className="bill-denom">
+                            <span>Monedas (L)</span>
+                          </span>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={desgloseSalida.monedas === "0.00" ? "" : desgloseSalida.monedas}
+                            placeholder="0.00"
+                            style={{ width: "100%", textAlign: "right", padding: "0.25rem 0.4rem" }}
+                            onChange={(e) =>
+                              setDesgloseSalida((prev) => ({ ...prev, monedas: sanitizeMoneyInput(e.target.value) }))
+                            }
+                            onBlur={() =>
+                              setDesgloseSalida((prev) => ({
+                                ...prev,
+                                monedas: formatMoneyBlur(prev.monedas) || "0.00",
+                              }))
+                            }
+                          />
+                          <span className="bill-sub">
+                            Disp: {money(dia.caja_abierta.desglose_actual?.monedas || 0)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
             </section>
           </form>
 

@@ -10,8 +10,27 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from clientes.models import PuntoVenta
+from libros.accounting import registrar_trazabilidad
 
-from .models import EstadoFactura, EstadoTurnoCaja, Factura, FormaPago, MovimientoCaja, TurnoCaja
+from .billetes import (
+    alertas_sencillo_globales,
+    alertas_sencillo_turno,
+    aplicar_movimiento_desglose,
+    normalizar_desglose,
+    tiene_desglose,
+    total_desglose,
+    umbrales_para_punto,
+)
+from .models import (
+    DENOMINACIONES_BILLETES,
+    EstadoFactura,
+    EstadoTurnoCaja,
+    Factura,
+    FormaPago,
+    MovimientoCaja,
+    TurnoCaja,
+    UmbralDenominacion,
+)
 
 
 def _d2(val):
@@ -38,6 +57,10 @@ def _totales_turno(turno):
 
 def _serializar_turno(turno):
     ing_ef, ing_tr, egr_ef, esp_ef = _totales_turno(turno)
+    desglose_ini = normalizar_desglose(turno.desglose_inicial)
+    desglose_act = normalizar_desglose(turno.desglose_actual)
+    desglose_cie = normalizar_desglose(turno.desglose_cierre) if turno.desglose_cierre else None
+    alertas = alertas_sencillo_turno(turno)
     return {
         "id": turno.id,
         "punto_id": turno.punto_id,
@@ -47,6 +70,13 @@ def _serializar_turno(turno):
         "usuario_apertura": turno.usuario_apertura.get_full_name().strip() or turno.usuario_apertura.username,
         "fecha_apertura": turno.fecha_apertura.isoformat(),
         "monto_inicial": f"{turno.monto_inicial:.2f}",
+        "desglose_inicial": desglose_ini,
+        "desglose_actual": desglose_act,
+        "desglose_actual_total": f"{total_desglose(desglose_act):.2f}",
+        "desglose_cierre": desglose_cie,
+        "umbrales": umbrales_para_punto(turno.punto_id),
+        "alertas_sencillo": alertas,
+        "tiene_alerta_sencillo": len(alertas) > 0,
         "ingresos_efectivo": f"{ing_ef:.2f}",
         "egresos_efectivo": f"{egr_ef:.2f}",
         "efectivo_esperado": f"{(turno.efectivo_esperado if turno.estado == EstadoTurnoCaja.CERRADA else esp_ef):.2f}",
@@ -67,6 +97,8 @@ def _serializar_turno(turno):
                 "tipo_label": m.get_tipo_display(),
                 "forma": m.forma,
                 "monto": f"{m.monto:.2f}",
+                "desglose_entrada": m.desglose_entrada or {},
+                "desglose_salida": m.desglose_salida or {},
                 "referencia": m.referencia,
                 "nota": m.nota,
                 "creado_en": m.creado_en.isoformat(),
@@ -74,6 +106,11 @@ def _serializar_turno(turno):
             for m in turno.movimientos.all()[:30]
         ],
     }
+
+
+def _es_gerencia_o_contabilidad(user):
+    role_code = getattr(getattr(user, "role", None), "code", "")
+    return bool(user.is_superuser or role_code in ("gerencia", "contador"))
 
 
 class TurnoCajaListCreateView(APIView):
@@ -88,6 +125,9 @@ class TurnoCajaListCreateView(APIView):
         puntos = [{"id": p.id, "code": p.code, "name": p.name} for p in PuntoVenta.objects.all()]
         return Response(
             {
+                "denominaciones": list(DENOMINACIONES_BILLETES),
+                "umbrales_globales": umbrales_para_punto(None),
+                "alertas_globales": alertas_sencillo_globales(),
                 "puntos": puntos,
                 "turnos": [_serializar_turno(t) for t in turnos],
             }
@@ -97,7 +137,14 @@ class TurnoCajaListCreateView(APIView):
         if not (request.user.has_access("facturacion.pdv", "operate") or request.user.has_access("contabilidad.libros", "operate")):
             raise PermissionDenied("No tienes permiso para abrir caja.")
         punto = get_object_or_404(PuntoVenta, pk=request.data.get("punto_id"))
-        monto_inicial = _d2(request.data.get("monto_inicial") or "0.00")
+
+        raw_desglose = request.data.get("desglose_inicial")
+        desglose = normalizar_desglose(raw_desglose)
+        if tiene_desglose(raw_desglose):
+            monto_inicial = total_desglose(desglose)
+        else:
+            monto_inicial = _d2(request.data.get("monto_inicial") or "0.00")
+
         if monto_inicial < 0:
             raise ValidationError({"monto_inicial": "El fondo inicial no puede ser negativo."})
 
@@ -108,8 +155,26 @@ class TurnoCajaListCreateView(APIView):
                 punto=punto,
                 usuario_apertura=request.user,
                 monto_inicial=monto_inicial,
+                desglose_inicial=desglose,
+                desglose_actual=dict(desglose),
                 estado=EstadoTurnoCaja.ABIERTA,
             )
+            registrar_trazabilidad(
+                usuario=request.user,
+                modulo="caja",
+                accion="apertura_caja",
+                referencia=f"CAJA-{turno.id}",
+                detalle=f"Apertura de caja en {punto.name} con fondo inicial de L {monto_inicial:.2f}.",
+                datos_nuevos={"turno_id": turno.id, "punto": punto.name, "monto_inicial": f"{monto_inicial:.2f}"},
+            )
+
+        try:
+            from libros.cierre_diario_views import asegurar_fotografia_apertura
+
+            asegurar_fotografia_apertura(timezone.localdate(), request.user)
+        except Exception:
+            pass
+
         turno = TurnoCaja.objects.select_related("punto", "usuario_apertura", "usuario_cierre").prefetch_related("movimientos").get(pk=turno.pk)
         return Response({"turno": _serializar_turno(turno)}, status=status.HTTP_201_CREATED)
 
@@ -120,7 +185,12 @@ class TurnoCajaEgresoView(APIView):
     def post(self, request, pk):
         if not (request.user.has_access("facturacion.pdv", "operate") or request.user.has_access("contabilidad.libros", "operate")):
             raise PermissionDenied("No tienes permiso para registrar egresos de caja.")
-        monto = _d2(request.data.get("monto"))
+        raw_salida = request.data.get("desglose_salida")
+        desglose_salida = normalizar_desglose(raw_salida) if tiene_desglose(raw_salida) else {}
+        if desglose_salida:
+            monto = total_desglose(desglose_salida)
+        else:
+            monto = _d2(request.data.get("monto"))
         if monto <= 0:
             raise ValidationError({"monto": "El egreso debe ser mayor que cero."})
         nota = (request.data.get("nota") or "").strip()
@@ -131,17 +201,73 @@ class TurnoCajaEgresoView(APIView):
             turno = get_object_or_404(TurnoCaja.objects.select_for_update(), pk=pk)
             if turno.estado != EstadoTurnoCaja.ABIERTA:
                 raise ValidationError({"detail": "Esta caja ya está cerrada."})
+            if desglose_salida:
+                turno.desglose_actual = aplicar_movimiento_desglose(turno.desglose_actual, salida=desglose_salida)
+                turno.save(update_fields=["desglose_actual"])
             MovimientoCaja.objects.create(
                 turno=turno,
                 tipo="egreso",
                 forma=FormaPago.EFECTIVO,
                 monto=monto,
+                desglose_salida=desglose_salida,
                 referencia=(request.data.get("referencia") or "").strip()[:80],
                 nota=nota[:200],
                 creado_por=request.user,
             )
+            registrar_trazabilidad(
+                usuario=request.user,
+                modulo="caja",
+                accion="egreso_caja",
+                referencia=f"CAJA-{turno.id}",
+                detalle=f"Egreso de efectivo por L {monto:.2f} en {turno.punto.name}: {nota}",
+                datos_nuevos={"turno_id": turno.id, "punto": turno.punto.name, "monto": f"{monto:.2f}"},
+            )
         turno = TurnoCaja.objects.select_related("punto", "usuario_apertura", "usuario_cierre").prefetch_related("movimientos").get(pk=pk)
         return Response({"turno": _serializar_turno(turno)}, status=status.HTTP_201_CREATED)
+
+
+class TurnoCajaCambioView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        if not (request.user.has_access("facturacion.pdv", "operate") or request.user.has_access("contabilidad.libros", "operate")):
+            raise PermissionDenied("No tienes permiso para ajustar billetes en caja.")
+        raw_ent = request.data.get("desglose_entrada")
+        raw_sal = request.data.get("desglose_salida")
+        ent = normalizar_desglose(raw_ent) if tiene_desglose(raw_ent) else {}
+        sal = normalizar_desglose(raw_sal) if tiene_desglose(raw_sal) else {}
+        if not ent and not sal:
+            raise ValidationError({"detail": "Indica los billetes que entran y/o salen para el cambio."})
+        tot_ent = total_desglose(ent) if ent else Decimal("0.00")
+        tot_sal = total_desglose(sal) if sal else Decimal("0.00")
+        if tot_ent != tot_sal:
+            raise ValidationError(
+                {
+                    "detail": (
+                        f"El cambio de sencillo debe cuadrar en monto exacto "
+                        f"(entran L {tot_ent:.2f}, salen L {tot_sal:.2f})."
+                    )
+                }
+            )
+        nota = (request.data.get("nota") or "Cambio / reposición de sencillo").strip()[:200]
+        with transaction.atomic():
+            turno = get_object_or_404(TurnoCaja.objects.select_for_update(), pk=pk)
+            if turno.estado != EstadoTurnoCaja.ABIERTA:
+                raise ValidationError({"detail": "Esta caja ya está cerrada."})
+            turno.desglose_actual = aplicar_movimiento_desglose(turno.desglose_actual, entrada=ent, salida=sal)
+            turno.save(update_fields=["desglose_actual"])
+            MovimientoCaja.objects.create(
+                turno=turno,
+                tipo="ajuste_cambio",
+                forma=FormaPago.EFECTIVO,
+                monto=Decimal("0.00"),
+                desglose_entrada=ent,
+                desglose_salida=sal,
+                nota=nota,
+                creado_por=request.user,
+            )
+        turno = TurnoCaja.objects.select_related("punto", "usuario_apertura", "usuario_cierre").prefetch_related("movimientos").get(pk=pk)
+        return Response({"turno": _serializar_turno(turno)})
 
 
 class TurnoCajaCerrarView(APIView):
@@ -150,7 +276,12 @@ class TurnoCajaCerrarView(APIView):
     def post(self, request, pk):
         if not (request.user.has_access("facturacion.pdv", "operate") or request.user.has_access("contabilidad.libros", "operate")):
             raise PermissionDenied("No tienes permiso para cerrar caja.")
-        efectivo_contado = _d2(request.data.get("efectivo_contado"))
+        raw_cierre = request.data.get("desglose_cierre")
+        desglose_cierre = normalizar_desglose(raw_cierre) if tiene_desglose(raw_cierre) else None
+        if desglose_cierre is not None:
+            efectivo_contado = total_desglose(desglose_cierre)
+        else:
+            efectivo_contado = _d2(request.data.get("efectivo_contado"))
         if efectivo_contado < 0:
             raise ValidationError({"efectivo_contado": "El efectivo contado no puede ser negativo."})
 
@@ -161,6 +292,9 @@ class TurnoCajaCerrarView(APIView):
             _ing_ef, ing_tr, _egr_ef, esp_ef = _totales_turno(turno)
             turno.efectivo_esperado = esp_ef
             turno.efectivo_contado = efectivo_contado
+            turno.desglose_cierre = desglose_cierre
+            if desglose_cierre is not None:
+                turno.desglose_actual = desglose_cierre
             turno.transferencias_verificadas = ing_tr
             turno.diferencia_efectivo = efectivo_contado - esp_ef
             turno.estado = EstadoTurnoCaja.CERRADA
@@ -171,6 +305,8 @@ class TurnoCajaCerrarView(APIView):
                 update_fields=[
                     "efectivo_esperado",
                     "efectivo_contado",
+                    "desglose_cierre",
+                    "desglose_actual",
                     "transferencias_verificadas",
                     "diferencia_efectivo",
                     "estado",
@@ -179,8 +315,78 @@ class TurnoCajaCerrarView(APIView):
                     "notas_cierre",
                 ]
             )
+            registrar_trazabilidad(
+                usuario=request.user,
+                modulo="caja",
+                accion="cierre_caja",
+                referencia=f"CAJA-{turno.id}",
+                detalle=(
+                    f"Cierre de caja en {turno.punto.name}. Esperado: L {esp_ef:.2f}, "
+                    f"Contado: L {efectivo_contado:.2f}, Diferencia: L {turno.diferencia_efectivo:.2f}."
+                ),
+                datos_nuevos={
+                    "turno_id": turno.id,
+                    "punto": turno.punto.name,
+                    "esperado": f"{esp_ef:.2f}",
+                    "contado": f"{efectivo_contado:.2f}",
+                    "diferencia": f"{turno.diferencia_efectivo:.2f}",
+                },
+            )
         turno = TurnoCaja.objects.select_related("punto", "usuario_apertura", "usuario_cierre").prefetch_related("movimientos").get(pk=pk)
         return Response({"turno": _serializar_turno(turno)})
+
+
+class UmbralDenominacionView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        punto_id = request.query_params.get("punto_id") or None
+        return Response(
+            {
+                "punto_id": int(punto_id) if punto_id else None,
+                "denominaciones": list(DENOMINACIONES_BILLETES),
+                "umbrales": umbrales_para_punto(punto_id),
+            }
+        )
+
+    def post(self, request):
+        if not _es_gerencia_o_contabilidad(request.user):
+            raise PermissionDenied("Solo Gerencia o Contabilidad pueden configurar los umbrales de sencillo bajo.")
+        punto_id = request.data.get("punto_id") or None
+        punto = get_object_or_404(PuntoVenta, pk=punto_id) if punto_id else None
+        umbrales = request.data.get("umbrales")
+        if not isinstance(umbrales, dict):
+            raise ValidationError({"umbrales": "Envía un objeto con los mínimos por denominación."})
+
+        with transaction.atomic():
+            for denom in DENOMINACIONES_BILLETES:
+                if denom not in umbrales:
+                    continue
+                try:
+                    qty = int(umbrales[denom])
+                except (TypeError, ValueError) as exc:
+                    raise ValidationError({denom: f"Mínimo inválido para L {denom}."}) from exc
+                if qty < 0:
+                    raise ValidationError({denom: f"El mínimo para L {denom} no puede ser negativo."})
+                UmbralDenominacion.objects.update_or_create(
+                    punto=punto,
+                    denominacion=denom,
+                    defaults={"cantidad_minima": qty},
+                )
+        return Response(
+            {
+                "punto_id": punto.id if punto else None,
+                "umbrales": umbrales_para_punto(punto.id if punto else None),
+                "alertas_globales": alertas_sencillo_globales(),
+            }
+        )
+
+
+class CajaAlertasView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        return Response({"alertas": alertas_sencillo_globales()})
 
 
 class CxCListView(APIView):

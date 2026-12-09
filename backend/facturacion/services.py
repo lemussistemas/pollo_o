@@ -9,6 +9,7 @@ from django.utils import timezone
 from distribucion.models import CargaLinea, DespachoLinea, Retorno
 from libros.accounting import PeriodoCerradoError, registrar_trazabilidad, verificar_periodo_abierto
 
+from .billetes import aplicar_movimiento_desglose, normalizar_desglose, tiene_desglose
 from .models import (
     CanalFactura,
     CondicionDocumento,
@@ -99,6 +100,8 @@ def _preparar_pagos(cliente, total, pagos):
         raise FacturaError("El pago pasa el total de la factura.")
     saldo = total - pagado
     if saldo > 0:
+        if (cliente.rtn or "").strip() == "00000000000000" or (cliente.nombre or "").strip().upper() == "CONSUMIDOR FINAL":
+            raise FacturaError("Consumidor Final solo permite ventas de contado.")
         if cliente.punto.code == "ruta_foranea":
             raise FacturaError("Ruta foránea solo permite ventas de contado.")
         limite = cliente.limite_credito or Decimal("0.00")
@@ -199,16 +202,32 @@ def _calcular_impuesto_linea(producto, cantidad, precio, descuento=Decimal("0.00
     return tasa, base, impuesto, importe
 
 
-def _registrar_en_caja_abierta(factura, pagos_creados, tipo_mov, usuario):
-    turno = TurnoCaja.objects.filter(punto=factura.punto, estado=EstadoTurnoCaja.ABIERTA).first()
+def _registrar_en_caja_abierta(factura, pagos_creados, tipo_mov, usuario, desglose_entrada=None, desglose_salida=None):
+    turno = TurnoCaja.objects.select_for_update().filter(punto=factura.punto, estado=EstadoTurnoCaja.ABIERTA).first()
     if turno is None:
         return
+    ent_norm = normalizar_desglose(desglose_entrada) if tiene_desglose(desglose_entrada) else {}
+    sal_norm = normalizar_desglose(desglose_salida) if tiene_desglose(desglose_salida) else {}
+    desglose_aplicado = False
     for pago in pagos_creados:
+        es_efectivo = pago.forma == FormaPago.EFECTIVO
+        ent_pago = ent_norm if (es_efectivo and not desglose_aplicado) else {}
+        sal_pago = sal_norm if (es_efectivo and not desglose_aplicado) else {}
+        if es_efectivo and (ent_pago or sal_pago):
+            turno.desglose_actual = aplicar_movimiento_desglose(
+                turno.desglose_actual,
+                entrada=ent_pago or None,
+                salida=sal_pago or None,
+            )
+            turno.save(update_fields=["desglose_actual"])
+            desglose_aplicado = True
         MovimientoCaja.objects.create(
             turno=turno,
             tipo=tipo_mov,
             forma=pago.forma,
             monto=pago.monto,
+            desglose_entrada=ent_pago,
+            desglose_salida=sal_pago,
             factura=factura,
             referencia=pago.referencia or "",
             nota=f"{factura.codigo} · {factura.cliente.nombre}",
@@ -312,16 +331,49 @@ def abrir_rango(punto, tipo, serie, cai, fecha_limite, desde, hasta):
     )
 
 
-def facturar(punto, cliente, fecha, lineas, pagos, usuario, nota="", lleva_cai=False):
+def facturar(
+    punto,
+    cliente,
+    fecha,
+    lineas,
+    pagos,
+    usuario,
+    nota="",
+    lleva_cai=False,
+    desglose_entrada=None,
+    desglose_salida=None,
+):
     try:
         verificar_periodo_abierto(fecha, usuario, "facturacion", punto.name, "emitir_factura")
     except PeriodoCerradoError as exc:
         raise FacturaError(exc.message) from exc
-    return _facturar_atomic(punto, cliente, fecha, lineas, pagos, usuario, nota, lleva_cai=bool(lleva_cai))
+    return _facturar_atomic(
+        punto,
+        cliente,
+        fecha,
+        lineas,
+        pagos,
+        usuario,
+        nota,
+        lleva_cai=bool(lleva_cai),
+        desglose_entrada=desglose_entrada,
+        desglose_salida=desglose_salida,
+    )
 
 
 @transaction.atomic
-def _facturar_atomic(punto, cliente, fecha, lineas, pagos, usuario, nota="", lleva_cai=False):
+def _facturar_atomic(
+    punto,
+    cliente,
+    fecha,
+    lineas,
+    pagos,
+    usuario,
+    nota="",
+    lleva_cai=False,
+    desglose_entrada=None,
+    desglose_salida=None,
+):
     cliente_bloqueado = cliente.__class__.objects.select_for_update().get(pk=cliente.pk)
     if cliente_bloqueado.punto_id != punto.id:
         raise FacturaError("Ese cliente no pertenece a este punto.")
@@ -399,6 +451,12 @@ def _facturar_atomic(punto, cliente, fecha, lineas, pagos, usuario, nota="", lle
 
     limpios = _preparar_pagos(cliente_bloqueado, total, pagos)
 
+    cobra_efectivo = any(forma == FormaPago.EFECTIVO and monto > 0 for forma, monto in limpios)
+    if cobra_efectivo and not TurnoCaja.objects.filter(punto=punto, estado=EstadoTurnoCaja.ABIERTA).exists():
+        raise FacturaError(
+            f"No hay una caja abierta en {punto.name}. Abre un turno de caja en 'Caja y CxC' antes de facturar en efectivo."
+        )
+
     factura = Factura.objects.create(
         punto=punto,
         cliente=cliente_bloqueado,
@@ -438,7 +496,14 @@ def _facturar_atomic(punto, cliente, fecha, lineas, pagos, usuario, nota="", lle
     if lleva_cai:
         asignar_rango(factura, exigir_rango=True)
     cerrar_documento(factura)
-    _registrar_en_caja_abierta(factura, pagos_creados, "ingreso_venta", usuario)
+    _registrar_en_caja_abierta(
+        factura,
+        pagos_creados,
+        "ingreso_venta",
+        usuario,
+        desglose_entrada=desglose_entrada,
+        desglose_salida=desglose_salida,
+    )
     registrar_trazabilidad(
         usuario=usuario,
         modulo="facturacion",
@@ -450,16 +515,24 @@ def _facturar_atomic(punto, cliente, fecha, lineas, pagos, usuario, nota="", lle
     return factura
 
 
-def abonar(factura, forma, monto, usuario, referencia=""):
+def abonar(factura, forma, monto, usuario, referencia="", desglose_entrada=None, desglose_salida=None):
     try:
         verificar_periodo_abierto(factura.fecha, usuario, "facturacion", factura.codigo, "registrar_abono")
     except PeriodoCerradoError as exc:
         raise FacturaError(exc.message) from exc
-    return _abonar_atomic(factura, forma, monto, usuario, referencia)
+    return _abonar_atomic(
+        factura,
+        forma,
+        monto,
+        usuario,
+        referencia,
+        desglose_entrada=desglose_entrada,
+        desglose_salida=desglose_salida,
+    )
 
 
 @transaction.atomic
-def _abonar_atomic(factura, forma, monto, usuario, referencia=""):
+def _abonar_atomic(factura, forma, monto, usuario, referencia="", desglose_entrada=None, desglose_salida=None):
     factura = Factura.objects.select_for_update().get(pk=factura.pk)
     if factura.estado != EstadoFactura.VIGENTE:
         raise FacturaError("Esta factura está anulada.")
@@ -478,7 +551,14 @@ def _abonar_atomic(factura, forma, monto, usuario, referencia=""):
         creado_por=usuario,
     )
     cerrar_documento(factura)
-    _registrar_en_caja_abierta(factura, [pago], "abono_cxc", usuario)
+    _registrar_en_caja_abierta(
+        factura,
+        [pago],
+        "abono_cxc",
+        usuario,
+        desglose_entrada=desglose_entrada,
+        desglose_salida=desglose_salida,
+    )
     registrar_trazabilidad(
         usuario=usuario,
         modulo="facturacion",
@@ -644,6 +724,12 @@ def facturar_ruta(cliente, fecha, lineas, pagos, usuario, lleva_cai=False):
     if total <= 0:
         raise FacturaError("La factura tiene que ser mayor que cero.")
     limpios = _preparar_pagos(cliente_bloqueado, total, pagos)
+
+    cobra_efectivo = any(forma == FormaPago.EFECTIVO and monto > 0 for forma, monto in limpios)
+    if cobra_efectivo and not TurnoCaja.objects.filter(punto=punto, estado=EstadoTurnoCaja.ABIERTA).exists():
+        raise FacturaError(
+            f"No hay una caja abierta en {punto.name}. Abre un turno de caja en 'Caja y CxC' antes de facturar en efectivo."
+        )
     factura = Factura.objects.create(
         punto=cliente_bloqueado.punto,
         cliente=cliente_bloqueado,
@@ -683,5 +769,12 @@ def facturar_ruta(cliente, fecha, lineas, pagos, usuario, lleva_cai=False):
     if lleva_cai:
         asignar_rango(factura, exigir_rango=True)
     cerrar_documento(factura)
-    _registrar_en_caja_abierta(factura, pagos_creados, "ingreso_venta", usuario)
+    _registrar_en_caja_abierta(
+        factura,
+        pagos_creados,
+        "ingreso_venta",
+        usuario,
+        desglose_entrada=desglose_entrada,
+        desglose_salida=desglose_salida,
+    )
     return factura

@@ -56,7 +56,7 @@ class Producto(models.Model):
         "tratamiento fiscal",
         max_length=16,
         choices=TipoImpuesto.choices,
-        default=TipoImpuesto.EXENTO,
+        default=TipoImpuesto.ISV_15,
     )
     costo_ultimo = models.DecimalField("último costo de compra", max_digits=12, decimal_places=4, default=0)
     precio_base = models.DecimalField("precio de venta", max_digits=12, decimal_places=2, default=0)

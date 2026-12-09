@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react"
 import type { FormEvent } from "react"
 
 import { ApiError, api } from "../api.ts"
+import { formatMoneyBlur, sanitizeMoneyInput } from "../money.ts"
 
 type Proveedor = {
   id: number
@@ -543,7 +544,14 @@ export function PurchasesPage() {
                     </label>
                     <label>
                       Costo unitario (L)
-                      <input type="number" step="0.0001" min="0.01" value={selCosto} onChange={(e) => setSelCosto(e.target.value)} placeholder="0.00" />
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={selCosto}
+                        onChange={(e) => setSelCosto(sanitizeMoneyInput(e.target.value, 4))}
+                        onBlur={() => setSelCosto((v) => formatMoneyBlur(v, 4))}
+                        placeholder="0.00"
+                      />
                     </label>
                     <label>
                       Lote
@@ -693,12 +701,12 @@ export function PurchasesPage() {
                 <label>
                   Monto a pagar (L) *
                   <input
-                    type="number"
-                    step="0.01"
-                    min="0.01"
-                    max={Number(abonoTarget.saldo_pendiente)}
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="0.00"
                     value={abonoMonto}
-                    onChange={(e) => setAbonoMonto(e.target.value)}
+                    onChange={(e) => setAbonoMonto(sanitizeMoneyInput(e.target.value))}
+                    onBlur={() => setAbonoMonto((v) => formatMoneyBlur(v))}
                     required
                   />
                 </label>

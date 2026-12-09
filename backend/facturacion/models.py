@@ -340,6 +340,26 @@ class EstadoTurnoCaja(models.TextChoices):
     CERRADA = "cerrada", "Cerrada"
 
 
+DENOMINACIONES_BILLETES = ("500", "200", "100", "50", "20", "10", "5", "2", "1")
+DEFAULT_UMBRALES_SENCILLO = {
+    "500": 0,
+    "200": 0,
+    "100": 0,
+    "50": 2,
+    "20": 5,
+    "10": 5,
+    "5": 5,
+    "2": 5,
+    "1": 5,
+}
+
+
+def desglose_vacio():
+    data = {d: 0 for d in DENOMINACIONES_BILLETES}
+    data["monedas"] = "0.00"
+    return data
+
+
 class TurnoCaja(models.Model):
     punto = models.ForeignKey("clientes.PuntoVenta", related_name="turnos_caja", on_delete=models.PROTECT)
     usuario_apertura = models.ForeignKey(
@@ -349,6 +369,9 @@ class TurnoCaja(models.Model):
     )
     fecha_apertura = models.DateTimeField("fecha de apertura", auto_now_add=True)
     monto_inicial = models.DecimalField("fondo inicial (efectivo)", max_digits=14, decimal_places=2, default=0)
+    desglose_inicial = models.JSONField("desglose inicial de billetes y monedas", default=desglose_vacio, blank=True)
+    desglose_actual = models.JSONField("inventario actual de billetes y monedas", default=desglose_vacio, blank=True)
+    desglose_cierre = models.JSONField("desglose de cierre (arqueo)", null=True, blank=True)
     estado = models.CharField("estado", max_length=16, choices=EstadoTurnoCaja.choices, default=EstadoTurnoCaja.ABIERTA)
     usuario_cierre = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -373,6 +396,34 @@ class TurnoCaja(models.Model):
         return f"Caja {self.punto.name} #{self.pk} ({self.get_estado_display()})"
 
 
+class UmbralDenominacion(models.Model):
+    punto = models.ForeignKey(
+        "clientes.PuntoVenta",
+        null=True,
+        blank=True,
+        related_name="umbrales_denominacion",
+        on_delete=models.CASCADE,
+    )
+    denominacion = models.CharField("denominación (L)", max_length=8)
+    cantidad_minima = models.PositiveIntegerField("cantidad mínima de billetes", default=5)
+    actualizado_en = models.DateTimeField("actualizado en", auto_now=True)
+
+    class Meta:
+        ordering = ["punto_id", "denominacion"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["punto", "denominacion"],
+                name="umbral_punto_denominacion",
+            ),
+        ]
+        verbose_name = "umbral mínimo de denominación"
+        verbose_name_plural = "umbrales mínimos de denominaciones"
+
+    def __str__(self):
+        alcance = self.punto.name if self.punto_id else "Global"
+        return f"{alcance} · L {self.denominacion} >= {self.cantidad_minima}"
+
+
 class MovimientoCaja(models.Model):
     turno = models.ForeignKey(TurnoCaja, related_name="movimientos", on_delete=models.CASCADE)
     tipo = models.CharField(
@@ -382,10 +433,13 @@ class MovimientoCaja(models.Model):
             ("ingreso_venta", "Ingreso por venta"),
             ("abono_cxc", "Abono de cliente (CxC)"),
             ("egreso", "Egreso de caja"),
+            ("ajuste_cambio", "Cambio / Reposición de sencillo"),
         ],
     )
     forma = models.CharField("forma", max_length=20, choices=FormaPago.choices)
     monto = models.DecimalField("monto", max_digits=14, decimal_places=2)
+    desglose_entrada = models.JSONField("billetes recibidos", default=dict, blank=True)
+    desglose_salida = models.JSONField("billetes entregados (vuelto/egreso)", default=dict, blank=True)
     factura = models.ForeignKey(Factura, null=True, blank=True, on_delete=models.SET_NULL, related_name="movimientos_caja")
     referencia = models.CharField("referencia", max_length=80, blank=True, default="")
     nota = models.CharField("nota", max_length=200, blank=True, default="")

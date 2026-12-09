@@ -1,13 +1,17 @@
 from django.urls import path
 
 from .caja_cxc_views import (
+    CajaAlertasView,
     CxCListView,
+    TurnoCajaCambioView,
     TurnoCajaCerrarView,
     TurnoCajaEgresoView,
     TurnoCajaListCreateView,
+    UmbralDenominacionView,
 )
 from .reports import ReporteVentasCategoriasExcelView, ReporteVentasCategoriasView
 from .views import (
+    ConsumidorFinalView,
     FacturaAbonoView,
     FacturaAnularView,
     FacturaHistoricoView,
@@ -22,6 +26,7 @@ from .views import (
 urlpatterns = [
     path("facturacion/historico/", FacturaHistoricoView.as_view(), name="facturas-historico"),
     path("facturacion/facturas/", FacturaListCreateView.as_view(), name="facturas"),
+    path("facturacion/consumidor-final/", ConsumidorFinalView.as_view(), name="facturas-consumidor-final"),
     path("facturacion/rangos/", RangoFiscalView.as_view(), name="rangos-fiscales"),
     path("facturacion/facturas/<int:factura_id>/abonos/", FacturaAbonoView.as_view(), name="factura-abono"),
     path("facturacion/facturas/<int:factura_id>/anular/", FacturaAnularView.as_view(), name="factura-anular"),
@@ -31,7 +36,10 @@ urlpatterns = [
     path("facturacion/ruta/<int:factura_id>/anular/", RutaAnularView.as_view(), name="factura-ruta-anular"),
     path("caja/turnos/", TurnoCajaListCreateView.as_view(), name="caja-turnos"),
     path("caja/turnos/<int:pk>/egresos/", TurnoCajaEgresoView.as_view(), name="caja-turno-egreso"),
+    path("caja/turnos/<int:pk>/cambio/", TurnoCajaCambioView.as_view(), name="caja-turno-cambio"),
     path("caja/turnos/<int:pk>/cerrar/", TurnoCajaCerrarView.as_view(), name="caja-turno-cerrar"),
+    path("caja/umbrales/", UmbralDenominacionView.as_view(), name="caja-umbrales"),
+    path("caja/alertas/", CajaAlertasView.as_view(), name="caja-alertas"),
     path("cxc/", CxCListView.as_view(), name="cxc-list"),
     path("reportes/categorias/", ReporteVentasCategoriasView.as_view(), name="reportes-categorias"),
     path("reportes/categorias/excel/", ReporteVentasCategoriasExcelView.as_view(), name="reportes-categorias-excel"),

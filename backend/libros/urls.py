@@ -6,6 +6,7 @@ from .accounting import (
     PeriodoContableListView,
     PeriodoContableReabrirView,
 )
+from .cierre_diario_views import CapturarAperturaDiaView, CierreResumenDiaView
 from .views import (
     CierreListView,
     DocumentoExcelView,
@@ -28,4 +29,6 @@ urlpatterns = [
     path("contabilidad/periodos/cerrar/", PeriodoContableCerrarView.as_view(), name="contabilidad-periodos-cerrar"),
     path("contabilidad/periodos/<int:pk>/reabrir/", PeriodoContableReabrirView.as_view(), name="contabilidad-periodos-reabrir"),
     path("contabilidad/bitacora/", BitacoraContableListView.as_view(), name="contabilidad-bitacora"),
+    path("contabilidad/cierre-dia/", CierreResumenDiaView.as_view(), name="contabilidad-cierre-dia"),
+    path("contabilidad/cierre-dia/apertura/", CapturarAperturaDiaView.as_view(), name="contabilidad-cierre-dia-apertura"),
 ]

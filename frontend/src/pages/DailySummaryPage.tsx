@@ -1,0 +1,702 @@
+import { useCallback, useEffect, useState } from "react"
+import { Navigate } from "react-router-dom"
+
+import { ApiError, api } from "../api.ts"
+import { useAuth } from "../auth/useAuth.ts"
+import { DENOMINACIONES, type DesgloseBilletes } from "../components/BillDenominationInputs.tsx"
+import { ExportBar } from "../components/ExportBar.tsx"
+import { downloadExcel, downloadPdf, type Hoja } from "../export.ts"
+
+type InventarioUbicacion = {
+  ubicacion_id: number
+  codigo: string
+  nombre: string
+  tipo_label: string
+  inicio_dia: string
+  entradas_compras: string
+  ventas: string
+  mermas: string
+  traslados_ajustes: string
+  cierre_dia: string
+}
+
+type CajaResumenPunto = {
+  punto_id: number
+  punto_nombre: string
+  turnos_count: number
+  estado: string
+  efectivo_inicial: string
+  ventas_contado: string
+  ventas_credito: string
+  transferencias_recibidas: string
+  cobros_cxc: string
+  egresos: string
+  efectivo_esperado: string
+  efectivo_contado: string | null
+  diferencia: string
+  desglose_final: Partial<DesgloseBilletes>
+  alertas_sencillo: { denominacion: string; etiqueta: string; cantidad_actual: number; cantidad_minima: number }[]
+}
+
+type RutaActividad = {
+  carga_id: number
+  vehiculo: string
+  vendedor: string
+  ruta: string
+  estado: string
+  cantidad_cargada: string
+  tiene_retorno: boolean
+  retornado_bueno: string
+  danado: string
+  liquidacion_estado: string
+  diferencia_monetaria: string
+  tiene_diferencia_fisica: boolean
+}
+
+type BitacoraItem = {
+  timestamp: string
+  hora: string
+  modulo: string
+  accion: string
+  usuario: string
+  ubicacion: string
+  referencia: string
+  detalle: string
+  monto: string | null
+}
+
+type CierreDiaPayload = {
+  fecha: string
+  inventario: {
+    tiene_fotografia_apertura: boolean
+    capturada_en: string | null
+    global: {
+      inicio_dia: string
+      entradas_compras: string
+      ventas: string
+      mermas: string
+      traslados_ajustes: string
+      cierre_dia: string
+      compras_count: number
+      compras_monto: string
+    }
+    por_ubicacion: InventarioUbicacion[]
+  }
+  finanzas_cajas: {
+    denominaciones: string[]
+    totales: {
+      efectivo_inicial: string
+      ventas_contado: string
+      ventas_credito: string
+      ventas_totales: string
+      transferencias_recibidas: string
+      cobros_cxc: string
+      egresos: string
+      efectivo_esperado: string
+      efectivo_contado: string
+      diferencia: string
+    }
+    por_punto: CajaResumenPunto[]
+  }
+  flota_rutas: {
+    camiones_activos: number
+    rutas_realizadas: number
+    cargas_despachadas_total: string
+    retornos_buen_estado: string
+    retornos_danado: string
+    diferencias_pendientes: number
+    diferencias_aprobadas: number
+    rutas: RutaActividad[]
+  }
+  bitacora: BitacoraItem[]
+}
+
+function money(val: string | number | null | undefined) {
+  if (val === null || val === undefined || val === "") return "—"
+  return Number(val || 0).toLocaleString("es-HN", { style: "currency", currency: "HNL" })
+}
+
+function qty(val: string | number | null | undefined) {
+  return Number(val || 0).toLocaleString("es-HN", { maximumFractionDigits: 3 })
+}
+
+function fmtDateTime(val: string | null | undefined) {
+  if (!val) return "—"
+  return new Date(val).toLocaleString("es-HN", { dateStyle: "short", timeStyle: "short" })
+}
+
+function resumenBilletesTexto(desglose: Partial<DesgloseBilletes> | null | undefined) {
+  if (!desglose) return "Sin conteo"
+  const partes: string[] = []
+  for (const d of DENOMINACIONES) {
+    const c = Number(desglose[d] || 0)
+    if (c > 0) partes.push(`L${d}×${c}`)
+  }
+  const mon = Number(desglose.monedas || 0)
+  if (mon > 0) partes.push(`Mon: L${mon.toFixed(2)}`)
+  return partes.length > 0 ? partes.join(" · ") : "Sin desglose"
+}
+
+export function DailySummaryPage() {
+  const { user } = useAuth()
+  const roleCode = user?.role?.code || ""
+  const allowed = roleCode === "gerencia" || roleCode === "contador"
+
+  const [fecha, setFecha] = useState(() => new Date().toISOString().slice(0, 10))
+  const [data, setData] = useState<CierreDiaPayload | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [capturing, setCapturing] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  const [error, setError] = useState("")
+  const [success, setSuccess] = useState("")
+
+  const loadData = useCallback(async () => {
+    if (!allowed) return
+    setLoading(true)
+    setError("")
+    try {
+      const res = await api<CierreDiaPayload>(`/api/contabilidad/cierre-dia/?fecha=${fecha}`)
+      setData(res)
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo cargar el cierre diario.")
+    } finally {
+      setLoading(false)
+    }
+  }, [allowed, fecha])
+
+  useEffect(() => {
+    void loadData()
+  }, [loadData])
+
+  if (!allowed) return <Navigate to="/" replace />
+
+  async function onCaptureSnapshot() {
+    setCapturing(true)
+    setError("")
+    setSuccess("")
+    try {
+      const res = await api<{ detail: string }>("/api/contabilidad/cierre-dia/apertura/", {
+        method: "POST",
+        body: JSON.stringify({ fecha }),
+      })
+      setSuccess(res.detail)
+      await loadData()
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo capturar la fotografía de apertura.")
+    } finally {
+      setCapturing(false)
+    }
+  }
+
+  function buildHojas(): Hoja[] {
+    if (!data) return []
+    const inv = data.inventario
+    const fin = data.finanzas_cajas
+    const flo = data.flota_rutas
+    return [
+      {
+        nombre: "Inventario del Día",
+        filas: [
+          ["Ubicación", "Tipo", "Inicio del día", "Entradas / Compras", "Ventas", "Mermas", "Traslados / Ajustes", "Cierre del día"],
+          ...inv.por_ubicacion.map((u) => [
+            u.nombre,
+            u.tipo_label,
+            Number(u.inicio_dia),
+            Number(u.entradas_compras),
+            Number(u.ventas),
+            Number(u.mermas),
+            Number(u.traslados_ajustes),
+            Number(u.cierre_dia),
+          ]),
+          [
+            "TOTAL GLOBAL",
+            "",
+            Number(inv.global.inicio_dia),
+            Number(inv.global.entradas_compras),
+            Number(inv.global.ventas),
+            Number(inv.global.mermas),
+            Number(inv.global.traslados_ajustes),
+            Number(inv.global.cierre_dia),
+          ],
+        ],
+      },
+      {
+        nombre: "Finanzas y Cajas",
+        columnasMonto: [2, 3, 4, 5, 6, 7, 8, 9],
+        filas: [
+          [
+            "Punto de Venta",
+            "Estado",
+            "Efectivo Inicial",
+            "Ventas Contado",
+            "Transferencias",
+            "Cobros CxC",
+            "Egresos",
+            "Efectivo Esperado",
+            "Efectivo Contado",
+            "Diferencia",
+            "Desglose Final de Billetes",
+          ],
+          ...fin.por_punto.map((p) => [
+            p.punto_nombre,
+            p.estado,
+            Number(p.efectivo_inicial),
+            Number(p.ventas_contado),
+            Number(p.transferencias_recibidas),
+            Number(p.cobros_cxc),
+            Number(p.egresos),
+            Number(p.efectivo_esperado),
+            p.efectivo_contado !== null ? Number(p.efectivo_contado) : null,
+            Number(p.diferencia),
+            resumenBilletesTexto(p.desglose_final),
+          ]),
+        ],
+      },
+      {
+        nombre: "Flota y Rutas",
+        columnasMonto: [8],
+        filas: [
+          ["Vehículo", "Vendedor", "Ruta", "Estado", "Cargado", "Retorno Bueno", "Dañado", "Liquidación", "Diferencia (L)"],
+          ...flo.rutas.map((r) => [
+            r.vehiculo,
+            r.vendedor,
+            r.ruta,
+            r.estado,
+            Number(r.cantidad_cargada),
+            Number(r.retornado_bueno),
+            Number(r.danado),
+            r.liquidacion_estado,
+            Number(r.diferencia_monetaria),
+          ]),
+        ],
+      },
+      {
+        nombre: "Bitácora del Día",
+        columnasMonto: [7],
+        filas: [
+          ["Hora", "Módulo", "Operación", "Usuario", "Ubicación", "Referencia", "Detalle", "Monto (L)"],
+          ...data.bitacora.map((b) => [
+            b.hora,
+            b.modulo,
+            b.accion,
+            b.usuario,
+            b.ubicacion,
+            b.referencia,
+            b.detalle,
+            b.monto !== null ? Number(b.monto) : null,
+          ]),
+        ],
+      },
+    ]
+  }
+
+  async function onExportExcel() {
+    if (!data) return
+    setExporting(true)
+    try {
+      await downloadExcel(`cierre-diario-${data.fecha}.xlsx`, buildHojas(), {
+        titulo: `Cierre y Resumen del Día — ${data.fecha}`,
+        subtitulo: "Panel Ejecutivo: Cómo inició el día vs. Cómo terminó (Inventario, Cajas, Flota y Bitácora)",
+      })
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  function onExportPdf() {
+    if (!data) return
+    downloadPdf(
+      `cierre-diario-${data.fecha}.pdf`,
+      `Cierre y Resumen del Día (${data.fecha})`,
+      "Comparativo Apertura vs. Cierre · Gerencia y Contabilidad",
+      buildHojas(),
+    )
+  }
+
+  const inv = data?.inventario
+  const fin = data?.finanzas_cajas
+  const flo = data?.flota_rutas
+
+  return (
+    <div className="page">
+      <header className="page-head">
+        <div>
+          <p className="eyebrow">Panel Ejecutivo · Gerencia y Contabilidad</p>
+          <h1>Cierre y Resumen del Día</h1>
+          <p className="lede">
+            Cómo inició el día vs. cómo terminó: inventario global y por ubicación, tesorería y billetes en caja, flota en ruta y bitácora cronológica.
+          </p>
+        </div>
+        <div style={{ display: "flex", gap: "0.6rem", alignItems: "flex-end", flexWrap: "wrap" }}>
+          <label style={{ margin: 0 }}>
+            Fecha de jornada
+            <input type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} />
+          </label>
+          <button type="button" className="button button-quiet" disabled={capturing} onClick={() => void onCaptureSnapshot()}>
+            {capturing ? "Capturando…" : "Capturar foto de apertura"}
+          </button>
+          <ExportBar excel={() => void onExportExcel()} pdf={onExportPdf} busy={exporting || !data} />
+        </div>
+      </header>
+
+      {error ? (
+        <p className="notice" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {success ? <p className="success-banner">{success}</p> : null}
+
+      {loading && !data ? <p className="muted">Cargando cierre diario…</p> : null}
+
+      {data && inv && fin && flo ? (
+        <div className="stack">
+          {/* BLOQUE 1: INVENTARIO GLOBAL Y POR UBICACIÓN */}
+          <section className="panel">
+            <div className="page-head" style={{ marginBottom: "0.75rem" }}>
+              <div>
+                <p className="eyebrow">Bloque 1 · Inventario</p>
+                <h2>Resumen de Inventario Global y por Ubicación</h2>
+                <p className="perm-help">
+                  Fórmula: Existencias al inicio + Entradas/Compras − Ventas − Mermas = Existencias al cierre.{" "}
+                  {inv.tiene_fotografia_apertura
+                    ? `Fotografía de apertura registrada: ${fmtDateTime(inv.capturada_en)}.`
+                    : "Apertura reconstruida a partir de movimientos de la fecha."}
+                </p>
+              </div>
+              <span className="badge-pill badge-info">
+                Compras del día: {inv.global.compras_count} ({money(inv.global.compras_monto)})
+              </span>
+            </div>
+
+            <div className="kpi-strip" style={{ marginBottom: "0.9rem" }}>
+              <div className="kpi-box">
+                <p className="kpi-label">Inicio del día</p>
+                <p className="kpi-value">{qty(inv.global.inicio_dia)}</p>
+              </div>
+              <div className="kpi-box">
+                <p className="kpi-label">+ Entradas / Compras</p>
+                <p className="kpi-value" style={{ color: "#15803d" }}>+{qty(inv.global.entradas_compras)}</p>
+              </div>
+              <div className="kpi-box">
+                <p className="kpi-label">− Ventas</p>
+                <p className="kpi-value" style={{ color: "#1b4f9c" }}>−{qty(inv.global.ventas)}</p>
+              </div>
+              <div className="kpi-box kpi-red">
+                <p className="kpi-label">− Mermas / Dañado</p>
+                <p className="kpi-value">−{qty(inv.global.mermas)}</p>
+              </div>
+              <div className="kpi-box kpi-gold">
+                <p className="kpi-label">= Existencias al cierre</p>
+                <p className="kpi-value">{qty(inv.global.cierre_dia)}</p>
+              </div>
+            </div>
+
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Ubicación</th>
+                    <th>Tipo</th>
+                    <th className="num">Inicio del día</th>
+                    <th className="num">+ Entradas</th>
+                    <th className="num">− Ventas</th>
+                    <th className="num">− Mermas</th>
+                    <th className="num">Traslados / Ajustes</th>
+                    <th className="num">= Cierre del día</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {inv.por_ubicacion.length === 0 ? (
+                    <tr>
+                      <td colSpan={8}>No hay ubicaciones activas registradas.</td>
+                    </tr>
+                  ) : (
+                    inv.por_ubicacion.map((u) => (
+                      <tr key={u.ubicacion_id}>
+                        <td>
+                          <strong>{u.nombre}</strong> <span className="code-mono">{u.codigo}</span>
+                        </td>
+                        <td>{u.tipo_label}</td>
+                        <td className="num">{qty(u.inicio_dia)}</td>
+                        <td className="num" style={{ color: "#15803d" }}>{qty(u.entradas_compras)}</td>
+                        <td className="num">{qty(u.ventas)}</td>
+                        <td className="num" style={{ color: Number(u.mermas) > 0 ? "#b91c1c" : undefined }}>{qty(u.mermas)}</td>
+                        <td className="num">{qty(u.traslados_ajustes)}</td>
+                        <td className="num">
+                          <strong>{qty(u.cierre_dia)}</strong>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          {/* BLOQUE 2: RESUMEN FINANCIERO Y CAJAS */}
+          <section className="panel">
+            <div className="page-head" style={{ marginBottom: "0.75rem" }}>
+              <div>
+                <p className="eyebrow">Bloque 2 · Tesorería</p>
+                <h2>Resumen Financiero y Cajas por Punto de Venta</h2>
+                <p className="perm-help">
+                  Efectivo inicial, ventas contado, transferencias bancarias, cobros CxC, egresos y desglose físico final de billetes.
+                </p>
+              </div>
+            </div>
+
+            <div className="kpi-strip" style={{ marginBottom: "0.9rem" }}>
+              <div className="kpi-box">
+                <p className="kpi-label">Efectivo inicial</p>
+                <p className="kpi-value">{money(fin.totales.efectivo_inicial)}</p>
+              </div>
+              <div className="kpi-box">
+                <p className="kpi-label">Ventas contado</p>
+                <p className="kpi-value">{money(fin.totales.ventas_contado)}</p>
+              </div>
+              <div className="kpi-box">
+                <p className="kpi-label">Transferencias recibidas</p>
+                <p className="kpi-value">{money(fin.totales.transferencias_recibidas)}</p>
+              </div>
+              <div className="kpi-box">
+                <p className="kpi-label">Cobros CxC</p>
+                <p className="kpi-value">{money(fin.totales.cobros_cxc)}</p>
+              </div>
+              <div className="kpi-box kpi-red">
+                <p className="kpi-label">Egresos efectivo</p>
+                <p className="kpi-value">{money(fin.totales.egresos)}</p>
+              </div>
+              <div className="kpi-box kpi-gold">
+                <p className="kpi-label">Efectivo esperado cierre</p>
+                <p className="kpi-value">{money(fin.totales.efectivo_esperado)}</p>
+              </div>
+            </div>
+
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Punto de Venta</th>
+                    <th>Estado</th>
+                    <th className="num">Inicial</th>
+                    <th className="num">Contado</th>
+                    <th className="num">Transfer.</th>
+                    <th className="num">Cobros CxC</th>
+                    <th className="num">Egresos</th>
+                    <th className="num">Esperado</th>
+                    <th className="num">Contado (Arqueo)</th>
+                    <th>Desglose final de billetes</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {fin.por_punto.map((p) => (
+                    <tr key={p.punto_id}>
+                      <td>
+                        <strong>{p.punto_nombre}</strong>
+                        {p.alertas_sencillo.length > 0 ? (
+                          <div>
+                            <span className="badge-pill badge-warn">Sencillo bajo ({p.alertas_sencillo.length})</span>
+                          </div>
+                        ) : null}
+                      </td>
+                      <td>
+                        <span
+                          className={
+                            p.estado === "Abierta"
+                              ? "badge-pill badge-ok"
+                              : p.estado === "Cerrada"
+                                ? "badge-pill badge-info"
+                                : "badge-pill badge-muted"
+                          }
+                        >
+                          {p.estado}
+                        </span>
+                      </td>
+                      <td className="num">{money(p.efectivo_inicial)}</td>
+                      <td className="num">{money(p.ventas_contado)}</td>
+                      <td className="num">{money(p.transferencias_recibidas)}</td>
+                      <td className="num">{money(p.cobros_cxc)}</td>
+                      <td className="num">{money(p.egresos)}</td>
+                      <td className="num">
+                        <strong>{money(p.efectivo_esperado)}</strong>
+                      </td>
+                      <td className="num">
+                        {p.efectivo_contado !== null ? (
+                          <div>
+                            <strong>{money(p.efectivo_contado)}</strong>
+                            <div
+                              className="perm-help"
+                              style={{ color: Number(p.diferencia) < 0 ? "#b91c1c" : "#15803d" }}
+                            >
+                              Dif: {money(p.diferencia)}
+                            </div>
+                          </div>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td style={{ fontSize: "0.84rem" }}>{resumenBilletesTexto(p.desglose_final)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          {/* BLOQUE 3: ACTIVIDAD DE FLOTA Y RUTAS */}
+          <section className="panel">
+            <div className="page-head" style={{ marginBottom: "0.75rem" }}>
+              <div>
+                <p className="eyebrow">Bloque 3 · Distribución</p>
+                <h2>Actividad de Flota y Rutas</h2>
+                <p className="perm-help">
+                  Camiones activos, rutas realizadas en el día, cargas despachadas, retornos físicos y liquidaciones.
+                </p>
+              </div>
+            </div>
+
+            <div className="kpi-strip" style={{ marginBottom: "0.9rem" }}>
+              <div className="kpi-box">
+                <p className="kpi-label">Camiones activos</p>
+                <p className="kpi-value">{flo.camiones_activos}</p>
+              </div>
+              <div className="kpi-box">
+                <p className="kpi-label">Rutas realizadas hoy</p>
+                <p className="kpi-value">{flo.rutas_realizadas}</p>
+              </div>
+              <div className="kpi-box">
+                <p className="kpi-label">Cargas despachadas</p>
+                <p className="kpi-value">{qty(flo.cargas_despachadas_total)}</p>
+              </div>
+              <div className="kpi-box">
+                <p className="kpi-label">Retornos (bueno / dañado)</p>
+                <p className="kpi-value">
+                  {qty(flo.retornos_buen_estado)} / {qty(flo.retornos_danado)}
+                </p>
+              </div>
+              <div className="kpi-box kpi-gold">
+                <p className="kpi-label">Dif. pendientes / aprobadas</p>
+                <p className="kpi-value">
+                  {flo.diferencias_pendientes} / {flo.diferencias_aprobadas}
+                </p>
+              </div>
+            </div>
+
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Vehículo</th>
+                    <th>Vendedor</th>
+                    <th>Ruta</th>
+                    <th>Estado</th>
+                    <th className="num">Cargado</th>
+                    <th className="num">Retorno bueno</th>
+                    <th className="num">Dañado</th>
+                    <th>Liquidación</th>
+                    <th className="num">Diferencia (L)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {flo.rutas.length === 0 ? (
+                    <tr>
+                      <td colSpan={9}>No hubo rutas ni cargas registradas en esta fecha.</td>
+                    </tr>
+                  ) : (
+                    flo.rutas.map((r) => (
+                      <tr key={r.carga_id}>
+                        <td>
+                          <strong>{r.vehiculo}</strong>
+                        </td>
+                        <td>{r.vendedor}</td>
+                        <td>{r.ruta}</td>
+                        <td>
+                          <span className="badge-pill badge-info">{r.estado}</span>
+                        </td>
+                        <td className="num">{qty(r.cantidad_cargada)}</td>
+                        <td className="num">{r.tiene_retorno ? qty(r.retornado_bueno) : "Pendiente"}</td>
+                        <td className="num">{r.tiene_retorno ? qty(r.danado) : "—"}</td>
+                        <td>
+                          <span
+                            className={
+                              r.liquidacion_estado.includes("Aprobada")
+                                ? "badge-pill badge-ok"
+                                : r.liquidacion_estado.includes("Pendiente")
+                                  ? "badge-pill badge-warn"
+                                  : "badge-pill badge-muted"
+                            }
+                          >
+                            {r.liquidacion_estado}
+                          </span>
+                        </td>
+                        <td className="num">
+                          <strong style={{ color: Number(r.diferencia_monetaria) < 0 ? "#b91c1c" : undefined }}>
+                            {money(r.diferencia_monetaria)}
+                          </strong>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          {/* BLOQUE 4: BITÁCORA DE MOVIMIENTOS DEL DÍA */}
+          <section className="panel">
+            <div className="page-head" style={{ marginBottom: "0.75rem" }}>
+              <div>
+                <p className="eyebrow">Bloque 4 · Auditoría cronológica</p>
+                <h2>Bitácora de Movimientos del Día ({data.bitacora.length})</h2>
+                <p className="perm-help">
+                  Todas las operaciones registradas el {data.fecha}: compras, traslados, facturas, cobros, ajustes y cierres.
+                </p>
+              </div>
+            </div>
+
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Hora</th>
+                    <th>Módulo</th>
+                    <th>Operación</th>
+                    <th>Usuario</th>
+                    <th>Ubicación</th>
+                    <th>Referencia</th>
+                    <th>Detalle</th>
+                    <th className="num">Monto</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.bitacora.length === 0 ? (
+                    <tr>
+                      <td colSpan={8}>No se registraron movimientos operativos en esta fecha.</td>
+                    </tr>
+                  ) : (
+                    data.bitacora.map((b, idx) => (
+                      <tr key={`${b.timestamp}-${idx}`}>
+                        <td className="code-mono">{b.hora}</td>
+                        <td>
+                          <span className="badge-pill badge-muted">{b.modulo}</span>
+                        </td>
+                        <td>
+                          <strong>{b.accion}</strong>
+                        </td>
+                        <td>{b.usuario}</td>
+                        <td>{b.ubicacion}</td>
+                        <td className="code-mono">{b.referencia || "—"}</td>
+                        <td>{b.detalle}</td>
+                        <td className="num">{b.monto !== null ? <strong>{money(b.monto)}</strong> : "—"}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      ) : null}
+    </div>
+  )
+}

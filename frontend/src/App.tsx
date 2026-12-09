@@ -4,6 +4,7 @@ import { useAuth } from "./auth/useAuth.ts"
 import { Shell } from "./components/Shell.tsx"
 import { BooksPage } from "./pages/BooksPage.tsx"
 import { CashPage } from "./pages/CashPage.tsx"
+import { DailySummaryPage } from "./pages/DailySummaryPage.tsx"
 import { PurchasesPage } from "./pages/PurchasesPage.tsx"
 import { WarehousePage } from "./pages/WarehousePage.tsx"
 import { ClientsPage } from "./pages/ClientsPage.tsx"
@@ -46,6 +47,7 @@ export function App() {
         <Route path="/equipo" element={<EquipmentPage />} />
           <Route path="/libros" element={<BooksPage />} />
           <Route path="/reportes" element={<ReportsPage />} />
+          <Route path="/cierre-dia" element={<DailySummaryPage />} />
         <Route path="/productos" element={<ProductsPage />} />
         <Route path="/bodega" element={<WarehousePage />} />
         <Route path="/compras" element={<PurchasesPage />} />

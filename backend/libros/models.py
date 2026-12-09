@@ -215,3 +215,26 @@ class BitacoraContable(models.Model):
 
     def __str__(self):
         return f"{self.fecha_hora:%Y-%m-%d %H:%M} · {self.modulo} · {self.accion}"
+
+
+class InstantaneaAperturaDiaria(models.Model):
+    fecha = models.DateField("fecha de jornada", unique=True, db_index=True)
+    capturada_en = models.DateTimeField("capturada en", auto_now_add=True)
+    capturada_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="instantaneas_apertura",
+    )
+    inventario_global = models.JSONField("inventario al inicio del día", default=dict)
+    cajas_iniciales = models.JSONField("cajas al inicio del día", default=list)
+    flota_inicial = models.JSONField("flota al inicio del día", default=dict)
+
+    class Meta:
+        ordering = ["-fecha"]
+        verbose_name = "instantánea de apertura diaria"
+        verbose_name_plural = "instantáneas de apertura diaria"
+
+    def __str__(self):
+        return f"Apertura {self.fecha}"
