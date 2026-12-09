@@ -87,20 +87,31 @@ class BodegaTests(TestCase):
         stock = inventario.get("/api/bodega/existencias/")
         self.assertEqual(Decimal(stock.data[0]["cantidad"]), Decimal("10"))
 
-    def test_plain_product_rejects_a_lot_and_other_roles_cannot_receive(self):
+    def test_plain_product_accepts_optional_lot_barcode_and_editing(self):
         inventario = self.login("inventario")
-        rejected = inventario.post(
+        with_lot = inventario.post(
             "/api/bodega/movimientos/",
-            {"tipo": "ingreso", "producto_id": self.huevo.id, "cantidad": "4", "lote": "X"},
+            {
+                "tipo": "ingreso",
+                "producto_id": self.huevo.id,
+                "cantidad": "4",
+                "lote": "X-1",
+                "codigo_barra": "7412345678901",
+            },
             format="json",
         )
-        self.assertEqual(rejected.status_code, 400)
-        accepted = inventario.post(
-            "/api/bodega/movimientos/",
-            {"tipo": "ingreso", "producto_id": self.huevo.id, "cantidad": "4"},
+        self.assertEqual(with_lot.status_code, 201, with_lot.content)
+        self.assertEqual(with_lot.data["codigo_barra"], "7412345678901")
+
+        stock = inventario.get("/api/bodega/existencias/").data[0]
+        edited = inventario.patch(
+            f"/api/bodega/existencias/{stock['id']}/",
+            {"cantidad": "6", "codigo_barra": "7412345678999", "nota": "Corrección"},
             format="json",
         )
-        self.assertEqual(accepted.status_code, 201, accepted.content)
+        self.assertEqual(edited.status_code, 200, edited.content)
+        self.assertEqual(Decimal(edited.data["cantidad"]), Decimal("6"))
+        self.assertEqual(edited.data["codigo_barra"], "7412345678999")
 
         facturacion = self.login("facturacion")
         denied = facturacion.post(

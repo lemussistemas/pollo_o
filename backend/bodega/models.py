@@ -1,5 +1,44 @@
+from decimal import Decimal
+
 from django.conf import settings
 from django.db import models
+from django.db.models import Sum
+
+
+class TipoUbicacion(models.TextChoices):
+    BODEGA_PRINCIPAL = "bodega_principal", "Bodega Principal"
+    CUARTO_FRIO = "cuarto_frio", "Cuarto Frío"
+    PUNTO_VENTA = "punto_venta", "Punto de Venta (POS)"
+    VEHICULO = "vehiculo", "Vehículo"
+
+
+class Ubicacion(models.Model):
+    codigo = models.CharField("código", max_length=32, unique=True)
+    nombre = models.CharField("nombre", max_length=100)
+    tipo = models.CharField("tipo", max_length=24, choices=TipoUbicacion.choices, default=TipoUbicacion.BODEGA_PRINCIPAL)
+    punto_venta = models.ForeignKey(
+        "clientes.PuntoVenta",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="ubicaciones",
+    )
+    vehiculo = models.ForeignKey(
+        "distribucion.Vehiculo",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="ubicaciones",
+    )
+    activa = models.BooleanField("activa", default=True)
+
+    class Meta:
+        ordering = ["tipo", "nombre"]
+        verbose_name = "ubicación"
+        verbose_name_plural = "ubicaciones"
+
+    def __str__(self):
+        return self.nombre
 
 
 class TipoMovimiento(models.TextChoices):
@@ -7,20 +46,34 @@ class TipoMovimiento(models.TextChoices):
     SALIDA_DANADO = "salida_danado", "Salida por dañado"
     CARGA = "carga", "Carga a vehículo"
     RETORNO = "retorno", "Regreso a bodega"
+    AJUSTE = "ajuste", "Ajuste / Corrección"
+    TRASLADO = "traslado", "Traslado entre ubicaciones"
 
 
-def clave_de(lote, fecha):
+def clave_de(lote, fecha, ubicacion_id=None):
     limpio = (lote or "").strip()
     dia = fecha.isoformat() if fecha else ""
+    if ubicacion_id:
+        return f"U{ubicacion_id}|{limpio}|{dia}"
     return f"{limpio}|{dia}"
 
 
 class Existencia(models.Model):
+    ubicacion = models.ForeignKey(
+        Ubicacion,
+        verbose_name="ubicación",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="existencias",
+    )
     producto = models.ForeignKey("productos.Producto", related_name="existencias", on_delete=models.PROTECT)
     lote = models.CharField("lote", max_length=40, blank=True)
     fecha_vencimiento = models.DateField("vencimiento", null=True, blank=True)
-    clave = models.CharField(max_length=80)
+    codigo_barra = models.CharField("código de barra", max_length=64, blank=True, default="")
+    clave = models.CharField(max_length=100)
     cantidad = models.DecimalField("cantidad", max_digits=14, decimal_places=3, default=0)
+    costo_unitario = models.DecimalField("costo unitario", max_digits=12, decimal_places=4, default=0)
 
     class Meta:
         constraints = [
@@ -35,16 +88,26 @@ class Existencia(models.Model):
 
     def save(self, *args, **kwargs):
         self.lote = (self.lote or "").strip()
-        self.clave = clave_de(self.lote, self.fecha_vencimiento)
+        self.clave = clave_de(self.lote, self.fecha_vencimiento, self.ubicacion_id)
         super().save(*args, **kwargs)
 
 
 class Movimiento(models.Model):
+    ubicacion = models.ForeignKey(
+        Ubicacion,
+        verbose_name="ubicación",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="movimientos",
+    )
     tipo = models.CharField("tipo", max_length=20, choices=TipoMovimiento.choices)
     producto = models.ForeignKey("productos.Producto", related_name="movimientos", on_delete=models.PROTECT)
     lote = models.CharField("lote", max_length=40, blank=True)
     fecha_vencimiento = models.DateField("vencimiento", null=True, blank=True)
+    codigo_barra = models.CharField("código de barra", max_length=64, blank=True, default="")
     cantidad = models.DecimalField("cantidad", max_digits=14, decimal_places=3)
+    costo_unitario = models.DecimalField("costo unitario", max_digits=12, decimal_places=4, default=0)
     nota = models.CharField("nota", max_length=200, blank=True)
     creado_por = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -66,3 +129,166 @@ class Movimiento(models.Model):
     def save(self, *args, **kwargs):
         self.lote = (self.lote or "").strip()
         super().save(*args, **kwargs)
+
+
+class EstadoCompra(models.TextChoices):
+    BORRADOR = "borrador", "Borrador"
+    CONFIRMADA = "confirmada", "Confirmada"
+    ANULADA = "anulada", "Anulada"
+
+
+class CondicionCompra(models.TextChoices):
+    CONTADO = "contado", "Contado"
+    CREDITO = "credito", "Crédito"
+
+
+class Compra(models.Model):
+    codigo = models.CharField("código interno", max_length=24, unique=True, blank=True)
+    proveedor = models.ForeignKey("libros.Proveedor", related_name="compras_facturas", on_delete=models.PROTECT)
+    numero_factura = models.CharField("número de factura proveedor", max_length=60)
+    fecha = models.DateField("fecha de factura")
+    fecha_vencimiento = models.DateField("fecha de vencimiento", null=True, blank=True)
+    condicion_pago = models.CharField(
+        "condición de pago",
+        max_length=16,
+        choices=CondicionCompra.choices,
+        default=CondicionCompra.CREDITO,
+    )
+    ubicacion_destino = models.ForeignKey(
+        Ubicacion,
+        verbose_name="ubicación de recepción",
+        on_delete=models.PROTECT,
+        related_name="compras_recibidas",
+    )
+    estado = models.CharField(
+        "estado",
+        max_length=16,
+        choices=EstadoCompra.choices,
+        default=EstadoCompra.CONFIRMADA,
+    )
+    subtotal = models.DecimalField("subtotal", max_digits=14, decimal_places=2, default=0)
+    impuesto = models.DecimalField("ISV", max_digits=14, decimal_places=2, default=0)
+    total = models.DecimalField("total", max_digits=14, decimal_places=2, default=0)
+    nota = models.CharField("nota", max_length=255, blank=True, default="")
+    creado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="compras_registradas",
+    )
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+
+    class Meta:
+        ordering = ["-fecha", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["proveedor", "numero_factura"],
+                name="compra_proveedor_factura_unica",
+            )
+        ]
+        verbose_name = "compra"
+        verbose_name_plural = "compras"
+
+    def save(self, *args, **kwargs):
+        self.numero_factura = (self.numero_factura or "").strip()
+        super().save(*args, **kwargs)
+        if not self.codigo:
+            self.codigo = f"CMP-{self.pk:05d}"
+            super().save(update_fields=["codigo"])
+
+    def pagado(self):
+        total_pagos = self.pagos.aggregate(t=Sum("monto"))["t"] or Decimal("0.00")
+        return total_pagos
+
+    def saldo_pendiente(self):
+        if self.estado == EstadoCompra.ANULADA:
+            return Decimal("0.00")
+        return max(self.total - self.pagado(), Decimal("0.00"))
+
+    def __str__(self):
+        return f"{self.codigo} · {self.proveedor} ({self.numero_factura})"
+
+
+class CompraLinea(models.Model):
+    compra = models.ForeignKey(Compra, related_name="lineas", on_delete=models.CASCADE)
+    producto = models.ForeignKey("productos.Producto", on_delete=models.PROTECT)
+    cantidad = models.DecimalField("cantidad", max_digits=14, decimal_places=3)
+    costo_unitario = models.DecimalField("costo unitario", max_digits=12, decimal_places=4)
+    tasa_impuesto = models.DecimalField("tasa ISV (%)", max_digits=5, decimal_places=2, default=0)
+    base_imponible = models.DecimalField("base imponible", max_digits=14, decimal_places=2, default=0)
+    impuesto_monto = models.DecimalField("ISV", max_digits=14, decimal_places=2, default=0)
+    total_linea = models.DecimalField("total línea", max_digits=14, decimal_places=2, default=0)
+    lote = models.CharField("lote", max_length=40, blank=True, default="")
+    fecha_vencimiento = models.DateField("vencimiento", null=True, blank=True)
+
+    class Meta:
+        ordering = ["id"]
+        verbose_name = "línea de compra"
+        verbose_name_plural = "líneas de compra"
+
+
+class PagoProveedor(models.Model):
+    compra = models.ForeignKey(Compra, related_name="pagos", on_delete=models.PROTECT)
+    fecha = models.DateField("fecha de pago")
+    forma_pago = models.CharField(
+        "forma de pago",
+        max_length=20,
+        choices=[("efectivo", "Efectivo"), ("transferencia", "Transferencia"), ("cheque", "Cheque")],
+        default="transferencia",
+    )
+    monto = models.DecimalField("monto", max_digits=14, decimal_places=2)
+    referencia = models.CharField("referencia / comprobante", max_length=80, blank=True, default="")
+    nota = models.CharField("nota", max_length=200, blank=True, default="")
+    creado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="pagos_proveedores",
+    )
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+
+    class Meta:
+        ordering = ["-fecha", "-id"]
+        verbose_name = "pago a proveedor"
+        verbose_name_plural = "pagos a proveedores"
+
+
+class SolicitudAjusteInventario(models.Model):
+    existencia = models.ForeignKey(Existencia, related_name="solicitudes_ajuste", on_delete=models.PROTECT)
+    cantidad_actual = models.DecimalField("cantidad actual", max_digits=14, decimal_places=3)
+    cantidad_propuesta = models.DecimalField("cantidad propuesta", max_digits=14, decimal_places=3)
+    motivo = models.TextField("motivo del ajuste")
+    estado = models.CharField(
+        "estado",
+        max_length=24,
+        choices=[
+            ("pendiente_aprobacion", "Pendiente de aprobación"),
+            ("aprobado", "Aprobado"),
+            ("rechazado", "Rechazado"),
+        ],
+        default="pendiente_aprobacion",
+    )
+    solicitado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="ajustes_solicitados",
+    )
+    resuelto_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="ajustes_resueltos",
+    )
+    comentario_gerencia = models.TextField("comentario de gerencia", blank=True, default="")
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+    resuelto_en = models.DateTimeField("resuelto en", null=True, blank=True)
+
+    class Meta:
+        ordering = ["-creado_en", "-id"]
+        verbose_name = "solicitud de ajuste de inventario"
+        verbose_name_plural = "solicitudes de ajuste de inventario"

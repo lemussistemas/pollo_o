@@ -84,11 +84,17 @@ export type Cliente = {
   nombre: string
   rtn: string
   telefono: string
+  zona: string
+  zona_label: string
+  ruta: string
+  ruta_label: string
   direccion: string
   punto: PuntoVenta
   dia_ruta: string
   dia_ruta_label: string
   vendedor: { id: number; full_name: string } | null
+  creado_por?: { id: number; full_name: string } | null
+  actualizado_por?: { id: number; full_name: string } | null
   latitud: string | null
   longitud: string | null
   credito_habilitado: boolean
@@ -99,15 +105,37 @@ export type Cliente = {
   activo: boolean
   es_nuevo: boolean
   creado_en: string
+  actualizado_en?: string
   equipos: Equipo[]
+  advertencias?: string[]
 }
 
 export type ClienteOpciones = {
   puntos: PuntoVenta[]
   dias: { code: string; name: string }[]
+  zonas: { code: string; name: string }[]
+  rutas: { code: string; name: string }[]
   vendedores?: { id: number; full_name: string }[]
   modelos?: string[]
   nuevos: number
+  solicitudes_pendientes?: number
+}
+
+export type SolicitudCredito = {
+  id: number
+  cliente_id: number
+  cliente_nombre: string
+  cliente_codigo: string
+  cliente_punto: string
+  solicitado_por: { id: number; full_name: string }
+  monto_solicitado: string
+  motivo: string
+  estado: "pendiente" | "aprobada" | "rechazada"
+  estado_label: string
+  resuelto_por: { id: number; full_name: string } | null
+  resuelto_en: string | null
+  comentario_gerencia: string
+  creado_en: string
 }
 
 export type LibroResumen = {
@@ -186,14 +214,45 @@ export type PrecioCliente = {
   actualizado_en: string
 }
 
+export type Paginated<T> = {
+  count: number
+  next: string | null
+  previous: string | null
+  results: T[]
+}
+
+export type Categoria = {
+  id: number
+  nombre: string
+  activa: boolean
+  pendiente_revision: boolean
+  notas: string
+  productos_confirmados: number
+  productos_sugeridos: number
+}
+
 export type Producto = {
   id: number
   codigo: string
   nombre: string
+  categoria_id: number | null
+  categoria_nombre: string
+  categoria_sugerida_id: number | null
+  categoria_sugerida_nombre: string
+  categoria_confirmada: boolean
   unidad: string
+  unidad_codigo: string
   unidad_label: string
   precio_base: string
+  minima: string
   controla_lote: boolean
+  usa_decimales: boolean
+  es_servicio: boolean
+  es_especial: boolean
+  departamento: string
+  marca: string
+  requiere_revision: boolean
+  motivo_revision: string
   activo: boolean
   notas: string
   precios: PrecioCliente[]
@@ -208,6 +267,7 @@ export type Existencia = {
   unidad_label: string
   lote: string
   fecha_vencimiento: string | null
+  codigo_barra?: string
   cantidad: string
 }
 
@@ -220,6 +280,7 @@ export type MovimientoBodega = {
   unidad_label: string
   lote: string
   fecha_vencimiento: string | null
+  codigo_barra?: string
   cantidad: string
   nota: string
   creado_por_nombre: string

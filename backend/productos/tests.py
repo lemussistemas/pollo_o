@@ -36,9 +36,18 @@ class ProductoTests(TestCase):
             format="json",
         )
         self.assertEqual(created.status_code, 201, created.content)
-        self.assertTrue(created.data["codigo"].startswith("PR-"))
+        self.assertEqual(created.data["codigo"], "")
         self.assertEqual(created.data["unidad_label"], "Libra")
         product_id = created.data["id"]
+
+        # Assign exact code manually later, preserving leading zeros
+        coded = inventario.patch(
+            f"/api/productos/{product_id}/",
+            {"codigo": "0112"},
+            format="json",
+        )
+        self.assertEqual(coded.status_code, 200, coded.content)
+        self.assertEqual(coded.data["codigo"], "0112")
 
         blocked = self.login("facturacion")
         denied = blocked.post(

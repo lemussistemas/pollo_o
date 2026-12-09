@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.db import models
 
 
@@ -51,8 +52,27 @@ class DocumentoVenta(models.Model):
         return f"{self.serie}-{self.numero}"
 
 
+class CondicionProveedor(models.TextChoices):
+    CONTADO = "contado", "Contado"
+    CREDITO = "credito", "Crédito"
+
+
 class Proveedor(models.Model):
     nombre = models.CharField(max_length=120, unique=True)
+    rtn = models.CharField("RTN", max_length=24, blank=True, default="")
+    contacto = models.CharField("contacto", max_length=120, blank=True, default="")
+    telefono = models.CharField("teléfono", max_length=40, blank=True, default="")
+    email = models.EmailField("correo", blank=True, default="")
+    direccion = models.CharField("dirección", max_length=255, blank=True, default="")
+    condicion_pago = models.CharField(
+        "condición de pago",
+        max_length=16,
+        choices=CondicionProveedor.choices,
+        default=CondicionProveedor.CREDITO,
+    )
+    dias_credito = models.PositiveSmallIntegerField("días de crédito", default=15)
+    activo = models.BooleanField("activo", default=True)
+    notas = models.TextField("notas", blank=True, default="")
 
     class Meta:
         ordering = ["nombre"]
@@ -118,3 +138,80 @@ class CierreDiario(models.Model):
 
     def __str__(self):
         return self.concepto
+
+
+class EstadoPeriodo(models.TextChoices):
+    ABIERTO = "abierto", "Abierto"
+    CERRADO = "cerrado", "Cerrado"
+
+
+class PeriodoContable(models.Model):
+    anio = models.PositiveSmallIntegerField("año")
+    mes = models.PositiveSmallIntegerField("mes")
+    estado = models.CharField(
+        "estado",
+        max_length=16,
+        choices=EstadoPeriodo.choices,
+        default=EstadoPeriodo.ABIERTO,
+    )
+    total_facturas = models.PositiveIntegerField("total de facturas", default=0)
+    total_ventas = models.DecimalField("total de ventas", max_digits=14, decimal_places=2, default=0)
+    total_efectivo = models.DecimalField("total efectivo", max_digits=14, decimal_places=2, default=0)
+    total_transferencia = models.DecimalField("total transferencia", max_digits=14, decimal_places=2, default=0)
+    total_credito = models.DecimalField("total crédito", max_digits=14, decimal_places=2, default=0)
+    total_notas_credito = models.DecimalField("total notas de crédito", max_digits=14, decimal_places=2, default=0)
+    notas = models.TextField("notas", blank=True)
+    cerrado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="periodos_cerrados",
+    )
+    cerrado_en = models.DateTimeField("cerrado en", null=True, blank=True)
+    reabierto_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="periodos_reabiertos",
+    )
+    reabierto_en = models.DateTimeField("reabierto en", null=True, blank=True)
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+    actualizado_en = models.DateTimeField("actualizado en", auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["anio", "mes"], name="periodo_contable_anio_mes"),
+        ]
+        ordering = ["-anio", "-mes"]
+        verbose_name = "período contable"
+        verbose_name_plural = "períodos contables"
+
+    def __str__(self):
+        return f"{self.mes:02d}/{self.anio} ({self.get_estado_display()})"
+
+
+class BitacoraContable(models.Model):
+    fecha_hora = models.DateTimeField("fecha y hora", auto_now_add=True)
+    usuario = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="bitacora_contable",
+    )
+    modulo = models.CharField("módulo", max_length=32)
+    accion = models.CharField("acción", max_length=40)
+    referencia = models.CharField("referencia", max_length=80, blank=True)
+    detalle = models.TextField("detalle")
+    datos_anteriores = models.JSONField("datos anteriores", null=True, blank=True)
+    datos_nuevos = models.JSONField("datos nuevos", null=True, blank=True)
+
+    class Meta:
+        ordering = ["-fecha_hora", "-id"]
+        verbose_name = "registro de bitácora contable"
+        verbose_name_plural = "bitácora contable"
+
+    def __str__(self):
+        return f"{self.fecha_hora:%Y-%m-%d %H:%M} · {self.modulo} · {self.accion}"

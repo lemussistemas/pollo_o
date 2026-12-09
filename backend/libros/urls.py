@@ -1,5 +1,11 @@
 from django.urls import path
 
+from .accounting import (
+    BitacoraContableListView,
+    PeriodoContableCerrarView,
+    PeriodoContableListView,
+    PeriodoContableReabrirView,
+)
 from .views import (
     CierreListView,
     DocumentoExcelView,
@@ -18,4 +24,8 @@ urlpatterns = [
     path("libros/proveedores/", ProveedorListView.as_view(), name="libros-proveedores"),
     path("libros/vendedores/", VendedorReporteListView.as_view(), name="libros-vendedores"),
     path("libros/cierres/", CierreListView.as_view(), name="libros-cierres"),
+    path("contabilidad/periodos/", PeriodoContableListView.as_view(), name="contabilidad-periodos"),
+    path("contabilidad/periodos/cerrar/", PeriodoContableCerrarView.as_view(), name="contabilidad-periodos-cerrar"),
+    path("contabilidad/periodos/<int:pk>/reabrir/", PeriodoContableReabrirView.as_view(), name="contabilidad-periodos-reabrir"),
+    path("contabilidad/bitacora/", BitacoraContableListView.as_view(), name="contabilidad-bitacora"),
 ]

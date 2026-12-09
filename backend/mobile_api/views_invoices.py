@@ -1,0 +1,645 @@
+import uuid
+from datetime import date
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+
+from django.db import IntegrityError, transaction
+from django.db.models import Max
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
+from rest_framework import status
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from clientes.models import Cliente, PuntoVenta
+from distribucion.models import (
+    Carga,
+    CargaLinea,
+    EstadoCarga,
+    MovimientoVehiculo,
+    Retorno,
+    TipoMovimientoVehiculo,
+)
+from facturacion.models import (
+    CanalFactura,
+    CondicionDocumento,
+    EstadoFactura,
+    EstadoSincronizacion,
+    Factura,
+    FacturaLinea,
+    FormaDocumento,
+    FormaPago,
+    IncidenteSincronizacion,
+    OrigenFactura,
+    Pago,
+)
+from facturacion.services import FacturaError, asignar_rango, en_camion
+
+from .views_auth import _assigned_vehicle, _require_mobile_access
+
+
+def _d2(val):
+    return Decimal(str(val)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def _d3(val):
+    return Decimal(str(val)).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+
+
+def _registrar_incidente(uid, user, vehicle, dispositivo_id, secuencia_local, tipo, mensaje, payload):
+    inc = IncidenteSincronizacion.objects.create(
+        mobile_uuid=uid,
+        vendedor=user,
+        vehiculo=vehicle,
+        dispositivo_id=(dispositivo_id or "")[:80],
+        secuencia_local=secuencia_local,
+        tipo_conflicto=tipo,
+        mensaje=mensaje,
+        payload_json=payload if isinstance(payload, dict) else {},
+    )
+    return inc.id
+
+
+def procesar_factura_movil(payload, user):
+    if not isinstance(payload, dict):
+        return {
+            "uuid": None,
+            "status": "rejected",
+            "factura_id": None,
+            "codigo": None,
+            "recibido_en": timezone.now().isoformat(),
+            "message": "Estructura de factura inválida.",
+            "reason": "payload_invalido",
+        }
+
+    raw_uuid = payload.get("uuid") or payload.get("mobile_uuid")
+    try:
+        uid = uuid.UUID(str(raw_uuid))
+    except (ValueError, TypeError):
+        return {
+            "uuid": str(raw_uuid or ""),
+            "status": "rejected",
+            "factura_id": None,
+            "codigo": None,
+            "recibido_en": timezone.now().isoformat(),
+            "message": "El campo uuid es obligatorio y debe ser un UUID válido.",
+            "reason": "uuid_invalido",
+        }
+
+    # 1. Strict Idempotency Check FIRST
+    existing = Factura.objects.filter(mobile_uuid=uid).first()
+    if existing is not None:
+        if user.access_map().get("facturacion.ruta") == "own" and existing.creado_por_id != user.id:
+            return {
+                "uuid": str(uid),
+                "status": "rejected",
+                "factura_id": None,
+                "codigo": None,
+                "recibido_en": timezone.now().isoformat(),
+                "message": "Este UUID pertenece a otro vendedor.",
+                "reason": "permiso_denegado",
+            }
+        return {
+            "uuid": str(uid),
+            "status": "already_synced",
+            "factura_id": existing.id,
+            "codigo": existing.codigo,
+            "estado_sincronizacion": existing.estado_sincronizacion,
+            "recibido_en": existing.creado_en.isoformat(),
+            "message": "Factura ya sincronizada previamente (idempotencia garantizada).",
+            "reason": None,
+        }
+
+    # 2. Validate assigned vehicle
+    vehicle = _assigned_vehicle(user)
+    if vehicle is None:
+        return {
+            "uuid": str(uid),
+            "status": "rejected",
+            "factura_id": None,
+            "codigo": None,
+            "recibido_en": timezone.now().isoformat(),
+            "message": "No tienes un vehículo activo asignado.",
+            "reason": "sin_vehiculo",
+        }
+    req_veh_id = payload.get("vehiculo_id")
+    if req_veh_id is not None and int(req_veh_id) != vehicle.id:
+        return {
+            "uuid": str(uid),
+            "status": "rejected",
+            "factura_id": None,
+            "codigo": None,
+            "recibido_en": timezone.now().isoformat(),
+            "message": "No puedes emitir facturas para un vehículo que no es el tuyo.",
+            "reason": "vehiculo_no_autorizado",
+        }
+
+    # 3. Validate payment method (NO credit allowed for vendedores foráneos)
+    forma_pago = (payload.get("forma_pago") or "").strip().lower()
+    if forma_pago not in (FormaPago.EFECTIVO, FormaPago.TRANSFERENCIA):
+        return {
+            "uuid": str(uid),
+            "status": "rejected",
+            "factura_id": None,
+            "codigo": None,
+            "recibido_en": timezone.now().isoformat(),
+            "message": "Para vendedores foráneos solo se permite pago en 'efectivo' o 'transferencia'. No se permiten ventas al crédito.",
+            "reason": "credito_no_permitido",
+        }
+
+    # 4. Parse local timestamp, date, sequence, device
+    raw_dt = payload.get("emitida_local_en")
+    emitida_local_en = parse_datetime(str(raw_dt)) if raw_dt else timezone.now()
+    if emitida_local_en is None:
+        emitida_local_en = timezone.now()
+    if timezone.is_naive(emitida_local_en):
+        emitida_local_en = timezone.make_aware(emitida_local_en, timezone.get_current_timezone())
+
+    raw_fecha = payload.get("fecha")
+    if raw_fecha:
+        try:
+            fecha_doc = date.fromisoformat(str(raw_fecha)[:10])
+        except ValueError:
+            fecha_doc = timezone.localdate(emitida_local_en)
+    else:
+        fecha_doc = timezone.localdate(emitida_local_en)
+
+    secuencia_local = payload.get("secuencia_local")
+    if secuencia_local is not None:
+        try:
+            secuencia_local = int(secuencia_local)
+        except (TypeError, ValueError):
+            secuencia_local = None
+    dispositivo_id = (payload.get("dispositivo_id") or "").strip()[:80]
+    lleva_cai = bool(payload.get("lleva_cai", False))
+    tipo_documento = (payload.get("tipo_documento") or ("FACTURA" if lleva_cai else "COMPROBANTE_INTERNO")).strip()[:20]
+
+    # 5. Resolve customer (optional: fallback to walk-in contado client on ruta_foranea if omitted)
+    punto = PuntoVenta.objects.filter(code="ruta_foranea").first() or PuntoVenta.objects.first()
+    cliente = None
+    cliente_id = payload.get("cliente_id")
+    cliente_uuid = payload.get("cliente_mobile_uuid")
+    if cliente_id:
+        cliente = Cliente.objects.filter(pk=cliente_id).first()
+    elif cliente_uuid:
+        try:
+            cliente = Cliente.objects.filter(mobile_uuid=uuid.UUID(str(cliente_uuid))).first()
+        except ValueError:
+            cliente = None
+
+    if cliente is None:
+        cliente, _ = Cliente.objects.get_or_create(
+            nombre="CONSUMIDOR FINAL RUTA",
+            punto=punto,
+            vendedor=user,
+            defaults={
+                "telefono": "00000000",
+                "zona": "24_de_mayo",
+                "ruta": "olanchito",
+                "creado_por": user,
+                "actualizado_por": user,
+            },
+        )
+    elif user.access_map().get("clientes.ver") == "own" and cliente.vendedor_id not in (None, user.id):
+        return {
+            "uuid": str(uid),
+            "status": "rejected",
+            "factura_id": None,
+            "codigo": None,
+            "recibido_en": timezone.now().isoformat(),
+            "message": "Ese cliente pertenece a otro vendedor.",
+            "reason": "cliente_no_autorizado",
+        }
+
+    # 6. Validate lines payload
+    raw_lineas = payload.get("lineas")
+    if not isinstance(raw_lineas, list) or not raw_lineas:
+        return {
+            "uuid": str(uid),
+            "status": "rejected",
+            "factura_id": None,
+            "codigo": None,
+            "recibido_en": timezone.now().isoformat(),
+            "message": "La factura debe contener al menos una línea de producto.",
+            "reason": "sin_lineas",
+        }
+
+    # 7. Find active confirmed load for this vehicle
+    carga_id = payload.get("transfer_id") or payload.get("carga_id")
+    if carga_id:
+        carga = Carga.objects.filter(pk=carga_id, vehiculo=vehicle).first()
+    else:
+        carga = Carga.objects.filter(vehiculo=vehicle, fecha=fecha_doc).first()
+        if carga is None:
+            carga = Carga.objects.filter(vehiculo=vehicle).order_by("-fecha", "-id").first()
+
+    if carga is None or Retorno.objects.filter(carga=carga).exists():
+        inc_id = _registrar_incidente(
+            uid,
+            user,
+            vehicle,
+            dispositivo_id,
+            secuencia_local,
+            "sin_carga_activa",
+            "No existe una carga activa sin retorno para este vehículo.",
+            payload,
+        )
+        return {
+            "uuid": str(uid),
+            "status": "conflict",
+            "factura_id": None,
+            "codigo": None,
+            "incident_id": inc_id,
+            "recibido_en": timezone.now().isoformat(),
+            "message": "No existe una carga activa en el vehículo para descontar esta venta. Marcada para revisión.",
+            "reason": "sin_carga_activa",
+        }
+
+    if carga.estado not in (EstadoCarga.CONFIRMADA, EstadoCarga.EN_RUTA):
+        inc_id = _registrar_incidente(
+            uid,
+            user,
+            vehicle,
+            dispositivo_id,
+            secuencia_local,
+            "carga_no_confirmada",
+            f"La carga #{carga.id} está en estado '{carga.estado}' y no ha sido confirmada.",
+            payload,
+        )
+        return {
+            "uuid": str(uid),
+            "status": "conflict",
+            "factura_id": None,
+            "codigo": None,
+            "incident_id": inc_id,
+            "recibido_en": timezone.now().isoformat(),
+            "message": "La carga del vehículo no está confirmada para ruta.",
+            "reason": "carga_no_confirmada",
+        }
+
+    # 8. Check sequence ordering (detect out-of-order or gaps without losing sale)
+    estado_sync = EstadoSincronizacion.SINCRONIZADA
+    sync_note = ""
+    if secuencia_local is not None:
+        max_seq = (
+            Factura.objects.filter(vehiculo=vehicle, fecha=fecha_doc, origen=OrigenFactura.ANDROID)
+            .exclude(secuencia_local__isnull=True)
+            .aggregate(m=Max("secuencia_local"))["m"]
+        )
+        if max_seq is not None and (secuencia_local <= max_seq or secuencia_local > max_seq + 1):
+            estado_sync = EstadoSincronizacion.FUERA_DE_ORDEN
+            sync_note = f"Secuencia recibida ({secuencia_local}) fuera de orden respecto a la última ({max_seq})."
+
+    # 9. Atomic transaction: validate vehicle inventory, create Factura, FacturaLinea, Pago, MovimientoVehiculo
+    try:
+        with transaction.atomic():
+            carga_lineas = list(
+                CargaLinea.objects.select_for_update()
+                .select_related("producto__categoria")
+                .filter(carga=carga)
+                .order_by("id")
+            )
+            by_cl_id = {cl.id: cl for cl in carga_lineas}
+            by_prod_id = {}
+            by_code = {}
+            for cl in carga_lineas:
+                by_prod_id.setdefault(cl.producto_id, []).append(cl)
+                if cl.producto.codigo:
+                    by_code.setdefault(cl.producto.codigo, []).append(cl)
+
+            # Track remaining available qty across lines within this single invoice
+            remaining = {cl.id: en_camion(cl)[2] for cl in carga_lineas}
+
+            prepared_lines = []
+            total_bruto = Decimal("0.00")
+            total_descuento = Decimal("0.00")
+
+            for idx, item in enumerate(raw_lineas):
+                if not isinstance(item, dict):
+                    raise ValueError(f"Línea {idx + 1} inválida.")
+
+                unidad_medida = (item.get("unidad_medida") or "").strip().upper()
+                try:
+                    unidades = _d3(item.get("unidades") or 0)
+                    libras = _d3(item.get("libras") or 0)
+                    precio = _d2(item.get("precio_unitario"))
+                    descuento = _d2(item.get("descuento") or 0)
+                except (InvalidOperation, TypeError) as exc:
+                    raise ValueError(f"Valores numéricos inválidos en línea {idx + 1}.") from exc
+
+                if precio <= 0 or descuento < 0 or unidades < 0 or libras < 0:
+                    raise ValueError(f"Precio, descuento o cantidades inválidas en línea {idx + 1}.")
+
+                # Determine primary stock quantity to deduct from vehicle
+                if item.get("cantidad") not in (None, ""):
+                    qty_deduct = _d3(item["cantidad"])
+                elif unidad_medida == "LB":
+                    qty_deduct = libras
+                else:
+                    qty_deduct = unidades if unidades > 0 else libras
+
+                if qty_deduct <= 0:
+                    raise ValueError(f"Cantidad debe ser mayor que cero en línea {idx + 1}.")
+
+                importe_raw = item.get("importe")
+                importe = _d2(importe_raw) if importe_raw not in (None, "") else _d2(qty_deduct * precio - descuento)
+                if importe < 0:
+                    raise ValueError(f"Importe negativo en línea {idx + 1}.")
+
+                # Locate matching CargaLinea(s) in vehicle
+                candidates = []
+                if item.get("carga_linea_id") and int(item["carga_linea_id"]) in by_cl_id:
+                    candidates = [by_cl_id[int(item["carga_linea_id"])]]
+                elif item.get("producto_id") and int(item["producto_id"]) in by_prod_id:
+                    candidates = by_prod_id[int(item["producto_id"])]
+                elif item.get("codigo_producto") and str(item["codigo_producto"]).strip() in by_code:
+                    candidates = by_code[str(item["codigo_producto"]).strip()]
+
+                avail_total = sum((remaining[cl.id] for cl in candidates), Decimal("0"))
+                if not candidates or avail_total < qty_deduct:
+                    desc_label = item.get("descripcion") or item.get("codigo_producto") or f"línea {idx + 1}"
+                    raise LookupError(
+                        f"Inventario insuficiente en vehículo ({vehicle.nombre}) para '{desc_label}': "
+                        f"vendido {qty_deduct}, disponible en vehículo {avail_total}."
+                    )
+
+                # Allocate across candidate CargaLineas (usually 1)
+                restante = qty_deduct
+                first_chunk = True
+                for cl in candidates:
+                    if restante <= 0:
+                        break
+                    take = min(remaining[cl.id], restante)
+                    if take <= 0:
+                        continue
+                    remaining[cl.id] -= take
+                    ratio = take / qty_deduct
+                    chunk_importe = importe if take == qty_deduct else _d2(importe * ratio)
+                    chunk_desc = descuento if first_chunk else Decimal("0.00")
+                    chunk_un = unidades if take == qty_deduct else _d3(unidades * ratio)
+                    chunk_lb = libras if take == qty_deduct else _d3(libras * ratio)
+                    first_chunk = False
+
+                    prepared_lines.append(
+                        {
+                            "carga_linea": cl,
+                            "cantidad": take,
+                            "codigo_articulo": str(item.get("codigo_producto") if item.get("codigo_producto") is not None else cl.producto.codigo).strip(),
+                            "descripcion": (item.get("descripcion") or cl.producto.nombre).strip()[:160],
+                            "categoria_nombre": (
+                                item.get("categoria")
+                                or (cl.producto.categoria.nombre if cl.producto.categoria_id else "")
+                            ).strip()[:100],
+                            "unidad_medida": unidad_medida or cl.producto.unidad_codigo,
+                            "unidades": chunk_un,
+                            "libras": chunk_lb,
+                            "precio": precio,
+                            "descuento": chunk_desc,
+                            "importe": chunk_importe,
+                        }
+                    )
+                    restante -= take
+
+                total_bruto += importe
+                total_descuento += descuento
+
+            if total_bruto <= 0:
+                raise ValueError("El total de la factura debe ser mayor que cero.")
+
+            factura = Factura.objects.create(
+                mobile_uuid=uid,
+                origen=OrigenFactura.ANDROID,
+                estado_sincronizacion=estado_sync,
+                lleva_cai=lleva_cai,
+                es_documento_fiscal=lleva_cai,
+                tipo_fiscal="" if lleva_cai else tipo_documento,
+                emitida_local_en=emitida_local_en,
+                secuencia_local=secuencia_local,
+                dispositivo_id=dispositivo_id,
+                vehiculo=vehicle,
+                punto=punto,
+                cliente=cliente,
+                canal=CanalFactura.RUTA,
+                fecha=fecha_doc,
+                estado=EstadoFactura.VIGENTE,
+                condicion=CondicionDocumento.CONTADO,
+                forma_pago=FormaDocumento.EFECTIVO if forma_pago == FormaPago.EFECTIVO else FormaDocumento.TRANSFERENCIA,
+                rtn=cliente.rtn or "",
+                exenta=total_bruto,
+                descuento=total_descuento,
+                total_documento=total_bruto,
+                nota=(payload.get("nota") or sync_note)[:200],
+                creado_por=user,
+            )
+            if lleva_cai:
+                asignar_rango(factura, exigir_rango=True)
+
+            FacturaLinea.objects.bulk_create(
+                [
+                    FacturaLinea(
+                        factura=factura,
+                        carga_linea=pl["carga_linea"],
+                        cantidad=pl["cantidad"],
+                        codigo_articulo=pl["codigo_articulo"],
+                        descripcion=pl["descripcion"],
+                        categoria_nombre=pl["categoria_nombre"],
+                        unidad_medida=pl["unidad_medida"],
+                        unidades=pl["unidades"],
+                        libras=pl["libras"],
+                        precio=pl["precio"],
+                        descuento=pl["descuento"],
+                        importe=pl["importe"],
+                    )
+                    for pl in prepared_lines
+                ]
+            )
+
+            Pago.objects.create(
+                factura=factura,
+                forma=forma_pago,
+                monto=total_bruto,
+                referencia=(payload.get("referencia_pago") or "")[:80],
+                creado_por=user,
+            )
+
+            MovimientoVehiculo.objects.bulk_create(
+                [
+                    MovimientoVehiculo(
+                        vehiculo=vehicle,
+                        carga=carga,
+                        producto=pl["carga_linea"].producto,
+                        cantidad=pl["cantidad"],
+                        unidad=pl["unidad_medida"],
+                        tipo=TipoMovimientoVehiculo.VENTA_RUTA,
+                        factura=factura,
+                        vendedor=user,
+                        secuencia_local=secuencia_local,
+                        fecha=emitida_local_en,
+                    )
+                    for pl in prepared_lines
+                ]
+            )
+
+    except IntegrityError:
+        existing = Factura.objects.filter(mobile_uuid=uid).first()
+        if existing is not None:
+            return {
+                "uuid": str(uid),
+                "status": "already_synced",
+                "factura_id": existing.id,
+                "codigo": existing.codigo,
+                "estado_sincronizacion": existing.estado_sincronizacion,
+                "recibido_en": existing.creado_en.isoformat(),
+                "message": "Factura ya sincronizada previamente.",
+                "reason": None,
+            }
+        raise
+    except LookupError as exc:
+        inc_id = _registrar_incidente(
+            uid,
+            user,
+            vehicle,
+            dispositivo_id,
+            secuencia_local,
+            "conflicto_inventario",
+            str(exc),
+            payload,
+        )
+        return {
+            "uuid": str(uid),
+            "status": "conflict",
+            "factura_id": None,
+            "codigo": None,
+            "incident_id": inc_id,
+            "recibido_en": timezone.now().isoformat(),
+            "message": str(exc),
+            "reason": "conflicto_inventario",
+        }
+    except FacturaError as exc:
+        return {
+            "uuid": str(uid),
+            "status": "rejected",
+            "factura_id": None,
+            "codigo": None,
+            "recibido_en": timezone.now().isoformat(),
+            "message": exc.message,
+            "reason": "cai_no_disponible",
+        }
+    except ValueError as exc:
+        return {
+            "uuid": str(uid),
+            "status": "rejected",
+            "factura_id": None,
+            "codigo": None,
+            "recibido_en": timezone.now().isoformat(),
+            "message": str(exc),
+            "reason": "validacion_fallida",
+        }
+
+    return {
+        "uuid": str(uid),
+        "status": "synced",
+        "factura_id": factura.id,
+        "codigo": factura.codigo,
+        "estado_sincronizacion": factura.estado_sincronizacion,
+        "es_documento_fiscal": factura.es_documento_fiscal,
+        "recibido_en": factura.creado_en.isoformat(),
+        "message": sync_note or "Factura sincronizada correctamente.",
+        "reason": None,
+    }
+
+
+class MobileInvoiceCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        _require_mobile_access(request.user)
+        result = procesar_factura_movil(request.data, request.user)
+        code_map = {
+            "synced": status.HTTP_201_CREATED,
+            "already_synced": status.HTTP_200_OK,
+            "conflict": status.HTTP_409_CONFLICT,
+            "rejected": status.HTTP_400_BAD_REQUEST,
+        }
+        return Response(result, status=code_map.get(result["status"], status.HTTP_400_BAD_REQUEST))
+
+
+class MobileInvoiceBatchSyncView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        _require_mobile_access(request.user)
+        raw_list = request.data.get("invoices")
+        if not isinstance(raw_list, list) or not raw_list:
+            return Response(
+                {"detail": "Envía una lista en el campo 'invoices' con al menos una factura."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Process in sequence order if secuencia_local is supplied
+        indexed = list(enumerate(raw_list))
+        indexed.sort(
+            key=lambda pair: (
+                pair[1].get("secuencia_local") is None if isinstance(pair[1], dict) else True,
+                pair[1].get("secuencia_local") if isinstance(pair[1], dict) and isinstance(pair[1].get("secuencia_local"), int) else 0,
+                pair[0],
+            )
+        )
+
+        results = []
+        summary = {"synced": 0, "already_synced": 0, "conflict": 0, "rejected": 0}
+        for _orig_idx, item in indexed:
+            res = procesar_factura_movil(item, request.user)
+            results.append(res)
+            summary[res["status"]] = summary.get(res["status"], 0) + 1
+
+        return Response(
+            {
+                "server_time": timezone.now().isoformat(),
+                "summary": summary,
+                "results": results,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class MobileSyncStatusView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        _require_mobile_access(request.user)
+        vehicle = _assigned_vehicle(request.user)
+        today = timezone.localdate()
+        carga = Carga.objects.filter(vehiculo=vehicle, fecha=today).first() if vehicle else None
+
+        facturas_qs = Factura.objects.filter(origen=OrigenFactura.ANDROID, creado_por=request.user)
+        if vehicle:
+            facturas_qs = facturas_qs.filter(vehiculo=vehicle)
+
+        last_seq = facturas_qs.filter(fecha=today).aggregate(m=Max("secuencia_local"))["m"]
+        conflictos = IncidenteSincronizacion.objects.filter(vendedor=request.user, resuelto=False)
+
+        return Response(
+            {
+                "server_time": timezone.now().isoformat(),
+                "vehiculo_id": vehicle.id if vehicle else None,
+                "carga_hoy": (
+                    {"transfer_id": carga.id, "estado": carga.estado, "fecha": carga.fecha.isoformat()}
+                    if carga
+                    else None
+                ),
+                "facturas_sincronizadas_hoy": facturas_qs.filter(fecha=today).count(),
+                "facturas_sincronizadas_total": facturas_qs.count(),
+                "ultima_secuencia_hoy": last_seq,
+                "conflictos_pendientes": [
+                    {
+                        "incident_id": inc.id,
+                        "uuid": str(inc.mobile_uuid),
+                        "tipo_conflicto": inc.tipo_conflicto,
+                        "mensaje": inc.mensaje,
+                        "creado_en": inc.creado_en.isoformat(),
+                    }
+                    for inc in conflictos[:20]
+                ],
+            }
+        )

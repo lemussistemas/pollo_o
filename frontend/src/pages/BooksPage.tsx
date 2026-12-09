@@ -4,6 +4,7 @@ import { Navigate } from "react-router-dom"
 
 import { ApiError, api, downloadAuthorized } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import { AccountingPeriodsPanel } from "../components/AccountingPeriodsPanel.tsx"
 import { ExportBar } from "../components/ExportBar.tsx"
 import { downloadExcel, downloadPdf, type Hoja } from "../export.ts"
 import type { CierreDiario, DocumentoVenta, LibroResumen, Page, ReporteMensual } from "../types.ts"
@@ -93,7 +94,7 @@ export function BooksPage() {
   const [proveedores, setProveedores] = useState<ReporteMensual | null>(null)
   const [vendedores, setVendedores] = useState<ReporteMensual | null>(null)
   const [cierres, setCierres] = useState<{ total: string; cierres: CierreDiario[] } | null>(null)
-  const [section, setSection] = useState<"ventas" | "compras" | "canales" | "cierres">("ventas")
+  const [section, setSection] = useState<"ventas" | "compras" | "canales" | "cierres" | "periodos" | "bitacora">("ventas")
   const [error, setError] = useState("")
   const [aviso, setAviso] = useState("")
   const [busy, setBusy] = useState(false)
@@ -197,6 +198,8 @@ export function BooksPage() {
     compras: "Compras por proveedor",
     canales: "Ventas por canal",
     cierres: "Cierres diarios",
+    periodos: "Cierres de períodos",
+    bitacora: "Trazabilidad contable",
   } as const
 
   async function excel() {
@@ -274,9 +277,20 @@ export function BooksPage() {
           Canales
         </button>
         <button type="button" className={section === "cierres" ? "active" : ""} onClick={() => setSection("cierres")}>
-          Cierres
+          Cierres diarios
+        </button>
+        <button type="button" className={section === "periodos" ? "active" : ""} onClick={() => setSection("periodos")}>
+          Cierres de períodos
+        </button>
+        <button type="button" className={section === "bitacora" ? "active" : ""} onClick={() => setSection("bitacora")}>
+          Trazabilidad
         </button>
       </nav>
+      {section === "periodos" ? (
+        <AccountingPeriodsPanel mode="periodos" />
+      ) : section === "bitacora" ? (
+        <AccountingPeriodsPanel mode="bitacora" />
+      ) : null}
       <div className="report-tools">
         <ExportBar excel={() => void excel()} pdf={pdf} busy={busy} />
       </div>

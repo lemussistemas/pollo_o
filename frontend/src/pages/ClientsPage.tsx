@@ -1,600 +1,887 @@
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import type { FormEvent } from "react"
-import { Navigate, useSearchParams } from "react-router-dom"
+import { Navigate } from "react-router-dom"
 
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
-import type { Cliente, ClienteOpciones, Equipo, Page } from "../types.ts"
+import type { Cliente, ClienteOpciones, Paginated, SolicitudCredito } from "../types.ts"
 
-type Draft = {
-  id: number | null
-  nombre: string
-  rtn: string
-  telefono: string
-  direccion: string
-  punto_id: string
-  dia_ruta: string
-  vendedor_id: string
-  latitud: string
-  longitud: string
-  credito_habilitado: boolean
-  limite_credito: string
-  notas: string
-  activo: boolean
-  equipos: Equipo[]
+function money(val: string | number | null) {
+  if (val === null || val === undefined || val === "") return "—"
+  const n = Number(val)
+  if (Number.isNaN(n)) return String(val)
+  return n.toLocaleString("es-HN", { style: "currency", currency: "HNL" })
 }
 
-const EMPTY: Draft = {
-  id: null,
-  nombre: "",
-  rtn: "",
-  telefono: "",
-  direccion: "",
-  punto_id: "",
-  dia_ruta: "",
-  vendedor_id: "",
-  latitud: "",
-  longitud: "",
-  credito_habilitado: false,
-  limite_credito: "",
-  notas: "",
-  activo: true,
-  equipos: [],
-}
-
-function draftFrom(cliente: Cliente): Draft {
-  return {
-    id: cliente.id,
-    nombre: cliente.nombre,
-    rtn: cliente.rtn,
-    telefono: cliente.telefono,
-    direccion: cliente.direccion,
-    punto_id: cliente.punto.id ? String(cliente.punto.id) : "",
-    dia_ruta: cliente.dia_ruta,
-    vendedor_id: cliente.vendedor ? String(cliente.vendedor.id) : "",
-    latitud: cliente.latitud ?? "",
-    longitud: cliente.longitud ?? "",
-    credito_habilitado: cliente.credito_habilitado,
-    limite_credito: cliente.limite_credito ?? "",
-    notas: cliente.notas,
-    activo: cliente.activo,
-    equipos: cliente.equipos,
-  }
-}
-
-function money(value: string | null) {
-  if (!value) return ""
-  return new Intl.NumberFormat("es-HN", { style: "currency", currency: "HNL" }).format(Number(value))
+function shortDate(val: string | null | undefined) {
+  if (!val) return ""
+  return new Date(val).toLocaleString("es-HN", { dateStyle: "short", timeStyle: "short" })
 }
 
 export function ClientsPage() {
-  const { can } = useAuth()
+  const { user, can } = useAuth()
   const allowed = can("clientes.ver")
-  const canEdit = can("clientes.gestionar", "operate")
+  const canManage = can("clientes.gestionar", "own")
   const canCredit = can("clientes.credito", "operate")
-  const [params] = useSearchParams()
-  const [options, setOptions] = useState<ClienteOpciones | null>(null)
-  const [page, setPage] = useState<Page<Cliente> | null>(null)
-  const [pageNumber, setPageNumber] = useState(1)
-  const [query, setQuery] = useState("")
-  const [punto, setPunto] = useState("")
-  const [onlyNew, setOnlyNew] = useState(params.get("nuevos") === "1")
-  const [onlyCredit, setOnlyCredit] = useState(false)
-  const [draft, setDraft] = useState<Draft>(EMPTY)
-  const [equipo, setEquipo] = useState({
-    modelo: "",
-    placa: "",
-    ubicacion: "",
-    latitud: "",
-    longitud: "",
-    foto: null as File | null,
-  })
-  const [equipoTick, setEquipoTick] = useState(0)
+  const isSellerOnly = user?.role?.code === "vendedor"
+
+  const [tab, setTab] = useState<"clientes" | "creditos">("clientes")
+  const [opciones, setOpciones] = useState<ClienteOpciones | null>(null)
+  const [pageData, setPageData] = useState<Paginated<Cliente> | null>(null)
+  const [solicitudes, setSolicitudes] = useState<SolicitudCredito[]>([])
+  const [page, setPage] = useState(1)
+
+  // Filters
+  const [q, setQ] = useState("")
+  const [puntoFilter, setPuntoFilter] = useState("")
+  const [zonaFilter, setZonaFilter] = useState("")
+  const [rutaFilter, setRutaFilter] = useState("")
+  const [creditoFilter, setCreditoFilter] = useState("")
+
+  // New/edit client form
+  const [showForm, setShowForm] = useState(false)
+  const [editing, setEditing] = useState<Cliente | null>(null)
+  const [nombre, setNombre] = useState("")
+  const [telefono, setTelefono] = useState("")
+  const [phoneWarning, setPhoneWarning] = useState("")
+  const [zona, setZona] = useState("24_de_mayo")
+  const [ruta, setRuta] = useState("olanchito")
+  const [puntoId, setPuntoId] = useState("")
+  const [vendedorId, setVendedorId] = useState("")
+  const [direccion, setDireccion] = useState("")
+  const [rtn, setRtn] = useState("")
+  const [diaRuta, setDiaRuta] = useState("")
+  const [notas, setNotas] = useState("")
+  const [creditoHab, setCreditoHab] = useState(false)
+  const [limiteCredito, setLimiteCredito] = useState("")
+
+  // Credit request form
+  const [reqClienteId, setReqClienteId] = useState("")
+  const [reqMonto, setReqMonto] = useState("")
+  const [reqMotivo, setReqMotivo] = useState("")
+  const [resolveComment, setResolveComment] = useState<Record<number, string>>({})
+  const [resolveAmount, setResolveAmount] = useState<Record<number, string>>({})
+
   const [error, setError] = useState("")
-  const [notice, setNotice] = useState("")
-  const [pending, setPending] = useState(false)
+  const [warning, setWarning] = useState("")
+  const [success, setSuccess] = useState("")
+  const [saving, setSaving] = useState(false)
 
-  function update<K extends keyof Draft>(key: K, value: Draft[K]) {
-    setDraft((current) => ({ ...current, [key]: value }))
-  }
+  const loadOpciones = useCallback(async () => {
+    const data = await api<ClienteOpciones>("/api/clientes/opciones/")
+    setOpciones(data)
+    if (!puntoId && data.puntos.length > 0) {
+      setPuntoId(String(data.puntos[0].id))
+    }
+  }, [puntoId])
 
-  async function load(nextPage = pageNumber) {
-    const search = new URLSearchParams()
-    search.set("page", String(nextPage))
-    if (query.trim()) search.set("q", query.trim())
-    if (punto) search.set("punto", punto)
-    if (onlyNew) search.set("nuevos", "1")
-    if (onlyCredit) search.set("credito", "si")
-    const [nextOptions, nextPageData] = await Promise.all([
-      api<ClienteOpciones>("/api/clientes/opciones/"),
-      api<Page<Cliente>>(`/api/clientes/?${search.toString()}`),
-    ])
-    setOptions(nextOptions)
-    setPage(nextPageData)
-    setPageNumber(nextPage)
-  }
+  const loadClients = useCallback(async () => {
+    const params = new URLSearchParams({ page: String(page) })
+    if (q.trim()) params.set("q", q.trim())
+    if (puntoFilter) params.set("punto", puntoFilter)
+    if (zonaFilter) params.set("zona", zonaFilter)
+    if (rutaFilter) params.set("ruta", rutaFilter)
+    if (creditoFilter) params.set("credito", creditoFilter)
+    const data = await api<Paginated<Cliente>>(`/api/clientes/?${params.toString()}`)
+    setPageData(data)
+  }, [page, q, puntoFilter, zonaFilter, rutaFilter, creditoFilter])
+
+  const loadSolicitudes = useCallback(async () => {
+    const data = await api<SolicitudCredito[]>("/api/clientes/creditos/solicitudes/")
+    setSolicitudes(data)
+  }, [])
 
   useEffect(() => {
     if (!allowed) return
-    let cancel = false
-    load(1).catch((cause: unknown) => {
-      if (!cancel) setError(cause instanceof ApiError ? cause.message : "No se pudieron cargar los clientes.")
-    })
-    return () => {
-      cancel = true
-    }
-    // The first load uses the initial filters, including the new-clients alert.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [allowed])
+    void loadOpciones().catch((e: unknown) =>
+      setError(e instanceof ApiError ? e.message : "No se pudieron cargar las opciones."),
+    )
+  }, [allowed, loadOpciones])
 
-  async function onSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    setError("")
-    setNotice("")
-    setPending(true)
-    if (!draft.id) {
-      try {
-        const body = new FormData()
-        body.set("nombre", draft.nombre)
-        body.set("rtn", draft.rtn)
-        body.set("telefono", draft.telefono)
-        body.set("direccion", draft.direccion)
-        body.set("punto_id", draft.punto_id)
-        body.set("dia_ruta", draft.dia_ruta)
-        if (draft.vendedor_id) body.set("vendedor_id", draft.vendedor_id)
-        if (draft.latitud) body.set("latitud", draft.latitud)
-        if (draft.longitud) body.set("longitud", draft.longitud)
-        body.set("notas", draft.notas)
-        body.set("activo", draft.activo ? "true" : "false")
-        body.set("equipo_modelo", equipo.modelo)
-        body.set("equipo_placa", equipo.placa)
-        body.set("equipo_ubicacion", equipo.ubicacion)
-        body.set("equipo_latitud", equipo.latitud)
-        body.set("equipo_longitud", equipo.longitud)
-        if (equipo.foto) body.set("equipo_foto", equipo.foto)
-        if (canCredit) {
-          body.set("credito_habilitado", draft.credito_habilitado ? "true" : "false")
-          if (draft.credito_habilitado) body.set("limite_credito", draft.limite_credito)
-        }
-        const saved = await api<Cliente>("/api/clientes/", { method: "POST", body })
-        setDraft(draftFrom(saved))
-        setEquipo({ modelo: "", placa: "", ubicacion: "", latitud: "", longitud: "", foto: null })
-        setEquipoTick((current) => current + 1)
-        setNotice(`Se creó ${saved.nombre} con su equipo.`)
-        await load(1)
-      } catch (cause) {
-        setError(cause instanceof ApiError ? cause.message : "No se pudo guardar el cliente.")
-      } finally {
-        setPending(false)
-      }
-      return
-    }
-    const payload: Record<string, unknown> = {
-      nombre: draft.nombre,
-      rtn: draft.rtn,
-      telefono: draft.telefono,
-      direccion: draft.direccion,
-      punto_id: Number(draft.punto_id),
-      dia_ruta: draft.dia_ruta,
-      vendedor_id: draft.vendedor_id ? Number(draft.vendedor_id) : null,
-      latitud: draft.latitud || null,
-      longitud: draft.longitud || null,
-      notas: draft.notas,
-      activo: draft.activo,
-    }
-    if (canCredit) {
-      payload.credito_habilitado = draft.credito_habilitado
-      payload.limite_credito = draft.credito_habilitado ? draft.limite_credito : null
-    }
-    try {
-      const saved = draft.id
-        ? await api<Cliente>(`/api/clientes/${draft.id}/`, { method: "PATCH", body: JSON.stringify(payload) })
-        : await api<Cliente>("/api/clientes/", { method: "POST", body: JSON.stringify(payload) })
-      setDraft(draftFrom(saved))
-      setNotice(draft.id ? `Se actualizó a ${saved.nombre}.` : `Se creó ${saved.nombre}.`)
-      await load(1)
-    } catch (cause) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo guardar el cliente.")
-    } finally {
-      setPending(false)
-    }
-  }
+  useEffect(() => {
+    if (!allowed) return
+    void loadClients().catch((e: unknown) =>
+      setError(e instanceof ApiError ? e.message : "No se pudieron cargar los clientes."),
+    )
+  }, [allowed, loadClients])
 
-  async function addEquipo(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (!draft.id) return
-    setError("")
-    setPending(true)
-    const body = new FormData()
-    body.set("modelo", equipo.modelo)
-    body.set("placa", equipo.placa)
-    body.set("ubicacion", equipo.ubicacion)
-    body.set("latitud", equipo.latitud)
-    body.set("longitud", equipo.longitud)
-    if (equipo.foto) body.set("foto", equipo.foto)
-    try {
-      await api<Equipo>(`/api/clientes/${draft.id}/equipos/`, { method: "POST", body })
-      const refreshed = await api<Cliente>(`/api/clientes/${draft.id}/`)
-      setDraft(draftFrom(refreshed))
-      setEquipo({ modelo: "", placa: "", ubicacion: "", latitud: "", longitud: "", foto: null })
-      setEquipoTick((current) => current + 1)
-      setNotice("Se agregó el equipo.")
-    } catch (cause) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo guardar el equipo.")
-    } finally {
-      setPending(false)
-    }
-  }
-
-  async function withdraw(item: Equipo) {
-    if (!draft.id) return
-    setError("")
-    try {
-      await api<Equipo>(`/api/clientes/${draft.id}/equipos/${item.id}/`, {
-        method: "PATCH",
-        body: JSON.stringify({ estado: "retirado" }),
-      })
-      const refreshed = await api<Cliente>(`/api/clientes/${draft.id}/`)
-      setDraft(draftFrom(refreshed))
-      setNotice(`Se retiró ${item.modelo}. La ubicación quedó cerrada.`)
-    } catch (cause) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo retirar el equipo.")
-    }
-  }
+  useEffect(() => {
+    if (!allowed) return
+    void loadSolicitudes().catch(() => {})
+  }, [allowed, loadSolicitudes])
 
   if (!allowed) return <Navigate to="/" replace />
+
+  async function checkDuplicatePhone(value: string) {
+    const cleaned = value.trim()
+    if (!cleaned) {
+      setPhoneWarning("")
+      return
+    }
+    try {
+      const exclude = editing ? `&excluir=${editing.id}` : ""
+      const res = await api<{ duplicado: boolean; coincidencias: { nombre: string; codigo: string }[] }>(
+        `/api/clientes/verificar-telefono/?telefono=${encodeURIComponent(cleaned)}${exclude}`,
+      )
+      if (res.duplicado) {
+        const names = res.coincidencias.map((c) => `${c.nombre} (${c.codigo})`).join(", ")
+        setPhoneWarning(`Ya existe un cliente registrado con este teléfono: ${names}.`)
+      } else {
+        setPhoneWarning("")
+      }
+    } catch {
+      setPhoneWarning("")
+    }
+  }
+
+  function openNewClient() {
+    setEditing(null)
+    setNombre("")
+    setTelefono("")
+    setPhoneWarning("")
+    setZona("24_de_mayo")
+    setRuta("olanchito")
+    setPuntoId(opciones?.puntos[0] ? String(opciones.puntos[0].id) : "")
+    setVendedorId("")
+    setDireccion("")
+    setRtn("")
+    setDiaRuta("")
+    setNotas("")
+    setCreditoHab(false)
+    setLimiteCredito("")
+    setShowForm(true)
+    setError("")
+    setWarning("")
+    setSuccess("")
+  }
+
+  function openEditClient(c: Cliente) {
+    setEditing(c)
+    setNombre(c.nombre)
+    setTelefono(c.telefono || "")
+    setPhoneWarning("")
+    setZona(c.zona || "24_de_mayo")
+    setRuta(c.ruta || "olanchito")
+    setPuntoId(String(c.punto.id))
+    setVendedorId(c.vendedor ? String(c.vendedor.id) : "")
+    setDireccion(c.direccion || "")
+    setRtn(c.rtn || "")
+    setDiaRuta(c.dia_ruta || "")
+    setNotas(c.notas || "")
+    setCreditoHab(c.credito_habilitado)
+    setLimiteCredito(c.limite_credito || "")
+    setShowForm(true)
+    setError("")
+    setWarning("")
+    setSuccess("")
+  }
+
+  async function onSaveClient(event: FormEvent) {
+    event.preventDefault()
+    setSaving(true)
+    setError("")
+    setWarning("")
+    setSuccess("")
+    try {
+      const payload: Record<string, unknown> = {
+        nombre: nombre.trim(),
+        telefono: telefono.trim(),
+        zona,
+        ruta,
+        punto_id: Number(puntoId),
+        direccion: direccion.trim(),
+        rtn: rtn.trim(),
+        dia_ruta: diaRuta,
+        notas: notas.trim(),
+      }
+      if (!isSellerOnly && vendedorId) {
+        payload.vendedor_id = Number(vendedorId)
+      }
+      if (canCredit) {
+        payload.credito_habilitado = creditoHab
+        payload.limite_credito = creditoHab && limiteCredito ? limiteCredito : null
+      }
+
+      if (editing) {
+        await api<Cliente>(`/api/clientes/${editing.id}/`, {
+          method: "PATCH",
+          body: JSON.stringify(payload),
+        })
+        setSuccess("Cliente actualizado correctamente.")
+      } else {
+        const created = await api<Cliente>("/api/clientes/", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        })
+        if (created.advertencias && created.advertencias.length > 0) {
+          setWarning(created.advertencias.join(" "))
+        }
+        setSuccess(`Cliente ${created.nombre} registrado (${created.codigo}).`)
+      }
+      setShowForm(false)
+      setEditing(null)
+      await Promise.all([loadClients(), loadOpciones()])
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo guardar el cliente.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function onCreateCreditRequest(event: FormEvent) {
+    event.preventDefault()
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      await api<SolicitudCredito>("/api/clientes/creditos/solicitudes/", {
+        method: "POST",
+        body: JSON.stringify({
+          cliente_id: Number(reqClienteId),
+          monto_solicitado: reqMonto,
+          motivo: reqMotivo.trim(),
+        }),
+      })
+      setSuccess("Solicitud de crédito enviada a Gerencia para revisión.")
+      setReqClienteId("")
+      setReqMonto("")
+      setReqMotivo("")
+      await Promise.all([loadSolicitudes(), loadOpciones()])
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo registrar la solicitud.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function onResolveCredit(sol: SolicitudCredito, decision: "aprobada" | "rechazada") {
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      await api<SolicitudCredito>(`/api/clientes/creditos/solicitudes/${sol.id}/resolver/`, {
+        method: "POST",
+        body: JSON.stringify({
+          decision,
+          monto_aprobado: resolveAmount[sol.id] || sol.monto_solicitado,
+          comentario_gerencia: resolveComment[sol.id] || "",
+        }),
+      })
+      setSuccess(
+        decision === "aprobada"
+          ? `Crédito aprobado para ${sol.cliente_nombre}.`
+          : `Solicitud rechazada para ${sol.cliente_nombre}.`,
+      )
+      await Promise.all([loadSolicitudes(), loadClients(), loadOpciones()])
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo resolver la solicitud.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const pendientesCount = solicitudes.filter((s) => s.estado === "pendiente").length
+  const totalClients = pageData?.count ?? 0
+  const totalPages = Math.max(1, Math.ceil(totalClients / 25))
+  const startRow = totalClients === 0 ? 0 : (page - 1) * 25 + 1
+  const endRow = Math.min(totalClients, page * 25)
+
+  const selectedPuntoObj = opciones?.puntos.find((p) => String(p.id) === puntoFilter) || null
+  const isForaneaFilter = selectedPuntoObj?.code === "ruta_foranea"
+  const isSalaVentasFilter = selectedPuntoObj?.code === "sala_de_ventas"
+  const hasAnyFilter = Boolean(q.trim() || puntoFilter || zonaFilter || rutaFilter || creditoFilter)
+
+  function onChangePuntoFilter(nextVal: string) {
+    setPuntoFilter(nextVal)
+    setPage(1)
+    const nextPunto = opciones?.puntos.find((p) => String(p.id) === nextVal)
+    if (nextPunto?.code === "ruta_foranea" && creditoFilter === "si") {
+      setCreditoFilter("")
+    }
+    if (nextPunto?.code === "sala_de_ventas") {
+      setZonaFilter("")
+      setRutaFilter("")
+    }
+  }
+
+  function clearFilters() {
+    setQ("")
+    setPuntoFilter("")
+    setZonaFilter("")
+    setRutaFilter("")
+    setCreditoFilter("")
+    setPage(1)
+  }
+
+  function visiblePageNumbers(): (number | "...")[] {
+    if (totalPages <= 7) return Array.from({ length: totalPages }, (_, i) => i + 1)
+    const pages: (number | "...")[] = [1]
+    if (page > 3) pages.push("...")
+    for (let p = Math.max(2, page - 1); p <= Math.min(totalPages - 1, page + 1); p++) {
+      pages.push(p)
+    }
+    if (page < totalPages - 2) pages.push("...")
+    pages.push(totalPages)
+    return pages
+  }
+
+  const paginationBar =
+    totalClients > 25 ? (
+      <div className="pagination-bar" aria-label="Paginación de clientes">
+        <span className="perm-help">
+          Mostrando <strong>{startRow}–{endRow}</strong> de <strong>{totalClients.toLocaleString("es-HN")}</strong> clientes · Página{" "}
+          <strong>{page}</strong> de <strong>{totalPages}</strong>
+        </span>
+        <div className="pagination-controls">
+          <button
+            type="button"
+            className="page-btn"
+            disabled={page <= 1}
+            onClick={() => setPage(1)}
+            title="Primera página"
+          >
+            «
+          </button>
+          <button
+            type="button"
+            className="page-btn"
+            disabled={!pageData?.previous || page <= 1}
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+          >
+            ‹ Anterior
+          </button>
+          {visiblePageNumbers().map((num, idx) =>
+            num === "..." ? (
+              <span key={`dots-${idx}`} style={{ padding: "0 0.25rem", color: "var(--muted)" }}>
+                …
+              </span>
+            ) : (
+              <button
+                key={num}
+                type="button"
+                className={num === page ? "page-btn active" : "page-btn"}
+                onClick={() => setPage(num)}
+              >
+                {num}
+              </button>
+            ),
+          )}
+          <button
+            type="button"
+            className="page-btn"
+            disabled={!pageData?.next || page >= totalPages}
+            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+          >
+            Siguiente ›
+          </button>
+          <button
+            type="button"
+            className="page-btn"
+            disabled={page >= totalPages}
+            onClick={() => setPage(totalPages)}
+            title="Última página"
+          >
+            »
+          </button>
+        </div>
+      </div>
+    ) : null
 
   return (
     <div className="page">
       <header className="page-head">
         <div>
-          <p className="eyebrow">Cartera</p>
-          <h1>Clientes</h1>
+          <p className="eyebrow">Clientes y créditos · Depósito Olanchito</p>
+          <h1>Clientes y autorizaciones de crédito</h1>
           <p className="lede">
-            Gerencia y facturación registran al cliente con la foto, la placa, el modelo y la ubicación del equipo. El crédito lo autoriza gerencia,
-            y no es para todos. El abono parcial se aplicará cuando existan las facturas.
+            Registro de clientes nuevos desde puntos de venta y vendedores con teléfono obligatorio, zona, ruta y aprobación de crédito por gerencia.
           </p>
         </div>
+        {canManage && tab === "clientes" ? (
+          <button type="button" className="button" onClick={openNewClient}>
+            + Nuevo cliente
+          </button>
+        ) : null}
       </header>
-      {options && options.nuevos > 0 ? (
-        <p className="ok">
-          {options.nuevos} {options.nuevos === 1 ? "cliente nuevo" : "clientes nuevos"} en los últimos 7 días.
+
+      <nav className="account-tabs" aria-label="Secciones de clientes">
+        <button type="button" className={tab === "clientes" ? "active" : ""} onClick={() => setTab("clientes")}>
+          Clientes ({pageData?.count ?? 0})
+        </button>
+        <button type="button" className={tab === "creditos" ? "active" : ""} onClick={() => setTab("creditos")}>
+          Solicitudes de crédito ({pendientesCount} pendientes)
+        </button>
+      </nav>
+
+      {error ? (
+        <p className="notice" role="alert">
+          {error}
         </p>
       ) : null}
-      {error ? <p className="notice" role="alert">{error}</p> : null}
-      {notice ? <p className="ok">{notice}</p> : null}
-      <div className={canEdit ? "users-layout" : "users-layout single"}>
-        <section>
-          <form
-            className="toolbar"
-            onSubmit={(event) => {
-              event.preventDefault()
-              load(1).catch((cause: unknown) => {
-                setError(cause instanceof ApiError ? cause.message : "No se pudo buscar.")
-              })
-            }}
-          >
-            <label className="search">
-              Buscar
-              <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Nombre, RTN o teléfono" />
-            </label>
-            <label>
-              Punto
-              <select value={punto} onChange={(event) => setPunto(event.target.value)}>
-                <option value="">Todos</option>
-                {(options?.puntos ?? []).map((item) => (
-                  <option key={item.code} value={item.id}>{item.name}</option>
-                ))}
-              </select>
-            </label>
-            <label className="check">
-              <input type="checkbox" checked={onlyNew} onChange={(event) => setOnlyNew(event.target.checked)} />
-              Nuevos
-            </label>
-            <label className="check">
-              <input type="checkbox" checked={onlyCredit} onChange={(event) => setOnlyCredit(event.target.checked)} />
-              Con crédito
-            </label>
-            <button className="button button-secondary" type="submit">Buscar</button>
-          </form>
-          <div className="table-wrap">
-            <table>
-              <caption>{page ? `${page.count} clientes` : "Clientes"}</caption>
-              <thead>
-                <tr>
-                  <th>Nombre</th>
-                  <th>Punto</th>
-                  <th>Ruta</th>
-                  <th>Crédito</th>
-                  {canEdit ? <th></th> : null}
-                </tr>
-              </thead>
-              <tbody>
-                {(page?.results ?? []).map((cliente) => (
-                  <tr key={cliente.id} className={cliente.activo ? undefined : "muted-row"}>
-                    <td>
-                      {cliente.nombre}
-                      <span className="cell-sub">
-                        {cliente.codigo}
-                        {cliente.es_nuevo ? " · Nuevo" : ""}
-                        {cliente.vendedor ? ` · ${cliente.vendedor.full_name}` : ""}
-                      </span>
-                    </td>
-                    <td>{cliente.punto.name}</td>
-                    <td>{cliente.dia_ruta_label || "Sin día"}</td>
-                    <td>{cliente.credito_habilitado ? money(cliente.limite_credito) : "Sin crédito"}</td>
-                    {canEdit ? (
-                      <td>
-                        <button type="button" className="button button-quiet" onClick={() => setDraft(draftFrom(cliente))}>
-                          Editar
-                        </button>
-                      </td>
-                    ) : null}
-                  </tr>
-                ))}
-                {page && page.results.length === 0 ? (
-                  <tr>
-                    <td colSpan={canEdit ? 5 : 4}>No hay clientes con ese filtro.</td>
-                  </tr>
-                ) : null}
-              </tbody>
-            </table>
-          </div>
-          {page && page.count > 25 ? (
-            <div className="toolbar">
-              <button type="button" className="button button-quiet" disabled={!page.previous} onClick={() => load(pageNumber - 1)}>
-                Anterior
-              </button>
-              <button type="button" className="button button-quiet" disabled={!page.next} onClick={() => load(pageNumber + 1)}>
-                Siguiente
-              </button>
-            </div>
-          ) : null}
-        </section>
-        {canEdit ? (
-          <div>
-          <form className="user-form" onSubmit={onSubmit}>
-            <h2>{draft.id ? "Editar cliente" : "Nuevo cliente"}</h2>
-            {draft.id ? (
-              <button type="button" className="button button-quiet" onClick={() => setDraft(EMPTY)}>
-                Otro cliente
-              </button>
-            ) : null}
-            <label>
-              Nombre
-              <input value={draft.nombre} onChange={(event) => update("nombre", event.target.value)} required />
-            </label>
-            <div className="split">
-              <label>
-                RTN
-                <input value={draft.rtn} onChange={(event) => update("rtn", event.target.value)} />
-              </label>
-              <label>
-                Teléfono
-                <input value={draft.telefono} onChange={(event) => update("telefono", event.target.value)} />
-              </label>
-            </div>
-            <label>
-              Dirección
-              <input value={draft.direccion} onChange={(event) => update("direccion", event.target.value)} />
-            </label>
-            <label>
-              Punto de venta
-              <select value={draft.punto_id} onChange={(event) => update("punto_id", event.target.value)} required>
-                <option value="">Elige un punto</option>
-                {(options?.puntos ?? []).map((item) => (
-                  <option key={item.code} value={item.id}>{item.name}</option>
-                ))}
-              </select>
-            </label>
-            <div className="split">
-              <label>
-                Día de ruta
-                <select value={draft.dia_ruta} onChange={(event) => update("dia_ruta", event.target.value)}>
-                  <option value="">Sin ruta fija</option>
-                  {(options?.dias ?? []).map((day) => (
-                    <option key={day.code} value={day.code}>{day.name}</option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Vendedor
-                <select value={draft.vendedor_id} onChange={(event) => update("vendedor_id", event.target.value)}>
-                  <option value="">Sin asignar</option>
-                  {(options?.vendedores ?? []).map((seller) => (
-                    <option key={seller.id} value={seller.id}>{seller.full_name}</option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            <div className="split">
-              <label>
-                Latitud
-                <input value={draft.latitud} onChange={(event) => update("latitud", event.target.value)} inputMode="decimal" />
-              </label>
-              <label>
-                Longitud
-                <input value={draft.longitud} onChange={(event) => update("longitud", event.target.value)} inputMode="decimal" />
-              </label>
-            </div>
-            <label>
-              Notas
-              <input value={draft.notas} onChange={(event) => update("notas", event.target.value)} />
-            </label>
-            <label className="check">
-              <input type="checkbox" checked={draft.activo} onChange={(event) => update("activo", event.target.checked)} />
-              Cliente activo
-            </label>
-            {canCredit ? (
-              <>
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={draft.credito_habilitado}
-                    onChange={(event) => update("credito_habilitado", event.target.checked)}
-                  />
-                  Autorizar crédito
-                </label>
-                {draft.credito_habilitado ? (
+      {warning ? <p className="warning-banner">{warning}</p> : null}
+      {success ? <p className="success-banner">{success}</p> : null}
+
+      {tab === "clientes" ? (
+        <div className="stack">
+          {showForm && canManage ? (
+            <section className="panel">
+              <div className="page-head">
+                <h2>{editing ? `Editar cliente: ${editing.nombre}` : "Registrar cliente nuevo"}</h2>
+                <button type="button" className="button button-quiet" onClick={() => setShowForm(false)}>
+                  Cerrar
+                </button>
+              </div>
+              <form className="stack" onSubmit={onSaveClient}>
+                <div className="filter-grid">
                   <label>
-                    Límite
-                    <input
-                      value={draft.limite_credito}
-                      onChange={(event) => update("limite_credito", event.target.value)}
-                      inputMode="decimal"
-                      required
-                    />
+                    Nombre del cliente *
+                    <input value={nombre} onChange={(e) => setNombre(e.target.value)} required />
                   </label>
-                ) : (
-                  <p className="section-note">Sin esta autorización el cliente solo compra de contado.</p>
-                )}
-              </>
-            ) : (
-              <p className="section-note">
-                {draft.credito_habilitado
-                  ? `Crédito autorizado hasta ${money(draft.limite_credito)}. Solo gerencia puede cambiarlo.`
-                  : "Este cliente no tiene crédito. Solo gerencia puede autorizarlo."}
-              </p>
-            )}
-            {draft.id ? null : (
-              <>
-                <h3>Equipo</h3>
-                <label>
-                  Modelo
-                  <input
-                    list="modelos-equipo"
-                    value={equipo.modelo}
-                    onChange={(event) => setEquipo({ ...equipo, modelo: event.target.value })}
-                    required
-                  />
-                  <datalist id="modelos-equipo">
-                    {(options?.modelos ?? []).map((modelo) => (
-                      <option key={modelo} value={modelo} />
-                    ))}
-                  </datalist>
-                </label>
-                <label>
-                  Placa
-                  <input value={equipo.placa} onChange={(event) => setEquipo({ ...equipo, placa: event.target.value })} required />
-                </label>
-                <div className="split">
                   <label>
-                    Latitud
+                    Teléfono * (obligatorio)
                     <input
-                      value={equipo.latitud}
-                      onChange={(event) => setEquipo({ ...equipo, latitud: event.target.value })}
-                      inputMode="decimal"
+                      value={telefono}
+                      onChange={(e) => setTelefono(e.target.value)}
+                      onBlur={(e) => void checkDuplicatePhone(e.target.value)}
+                      placeholder="Ej. 9988-7766"
                       required
                     />
                   </label>
                   <label>
-                    Longitud
+                    Zona *
+                    <select value={zona} onChange={(e) => setZona(e.target.value)} required>
+                      <option value="">Selecciona zona…</option>
+                      {opciones?.zonas.map((z) => (
+                        <option key={z.code} value={z.code}>
+                          {z.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Ruta *
+                    <select value={ruta} onChange={(e) => setRuta(e.target.value)} required>
+                      <option value="">Selecciona ruta…</option>
+                      {opciones?.rutas.map((r) => (
+                        <option key={r.code} value={r.code}>
+                          {r.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Punto de venta *
+                    <select value={puntoId} onChange={(e) => setPuntoId(e.target.value)} required>
+                      {opciones?.puntos.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Dirección / referencia (opcional)
                     <input
-                      value={equipo.longitud}
-                      onChange={(event) => setEquipo({ ...equipo, longitud: event.target.value })}
-                      inputMode="decimal"
-                      required
+                      value={direccion}
+                      onChange={(e) => setDireccion(e.target.value)}
+                      placeholder="Barrio, referencia…"
                     />
                   </label>
+                  <label>
+                    RTN (opcional)
+                    <input value={rtn} onChange={(e) => setRtn(e.target.value)} />
+                  </label>
+                  <label>
+                    Día de visita
+                    <select value={diaRuta} onChange={(e) => setDiaRuta(e.target.value)}>
+                      <option value="">Sin día fijo</option>
+                      {opciones?.dias.map((d) => (
+                        <option key={d.code} value={d.code}>
+                          {d.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {!isSellerOnly && opciones?.vendedores ? (
+                    <label>
+                      Vendedor asignado
+                      <select value={vendedorId} onChange={(e) => setVendedorId(e.target.value)}>
+                        <option value="">Sin vendedor</option>
+                        {opciones.vendedores.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.full_name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : null}
                 </div>
-                <label>
-                  Dónde está
-                  <input
-                    value={equipo.ubicacion}
-                    onChange={(event) => setEquipo({ ...equipo, ubicacion: event.target.value })}
-                    placeholder="Por ejemplo, Suyapa"
-                  />
-                </label>
-                <label>
-                  Foto
-                  <input
-                    key={equipoTick}
-                    type="file"
-                    accept="image/*"
-                    required
-                    onChange={(event) => setEquipo({ ...equipo, foto: event.target.files?.[0] ?? null })}
-                  />
-                </label>
-              </>
-            )}
-            <button className="button" type="submit" disabled={pending}>
-              {pending ? "Guardando…" : "Guardar cliente"}
-            </button>
-          </form>
-            {draft.id ? (
-              <div className="equipment">
-                <h2>Equipos</h2>
-                {draft.equipos.length === 0 ? <p className="section-note">Todavía no hay equipo en este cliente.</p> : null}
-                {draft.equipos.map((item) => (
-                  <article key={item.id} className="role-blurb">
-                    <header>
-                      <h3>{item.modelo}</h3>
-                      <span>{item.estado === "retirado" ? "Retirado" : "Instalado"}</span>
-                    </header>
-                    <p>
-                      {item.placa ? `Placa ${item.placa}. ` : ""}
-                      {item.ubicacion || "Sin ubicación"}
-                      {item.latitud && item.longitud ? ` · ${item.latitud}, ${item.longitud}` : ""}
-                      {item.ubicacion_bloqueada ? " · Ubicación cerrada" : ""}
-                    </p>
-                    {item.foto ? <img className="equipo-foto" src={item.foto} alt="" /> : null}
-                    {item.estado === "instalado" ? (
-                      <button type="button" className="button button-quiet" onClick={() => withdraw(item)}>
-                        Retirar y cerrar ubicación
-                      </button>
+
+                {phoneWarning ? <p className="warning-banner">{phoneWarning}</p> : null}
+
+                {canCredit ? (
+                  <div className="filter-grid">
+                    <label className="checkbox-inline">
+                      <input
+                        type="checkbox"
+                        checked={creditoHab}
+                        onChange={(e) => setCreditoHab(e.target.checked)}
+                      />
+                      Crédito autorizado por Gerencia
+                    </label>
+                    {creditoHab ? (
+                      <label>
+                        Límite de crédito (L)
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0.01"
+                          value={limiteCredito}
+                          onChange={(e) => setLimiteCredito(e.target.value)}
+                          required
+                        />
+                      </label>
                     ) : null}
-                  </article>
-                ))}
-                <form className="equipment-form" onSubmit={addEquipo}>
-                  <label>
-                    Modelo
-                    <input value={equipo.modelo} onChange={(event) => setEquipo({ ...equipo, modelo: event.target.value })} required />
-                  </label>
-                  <label>
-                    Placa
-                    <input value={equipo.placa} onChange={(event) => setEquipo({ ...equipo, placa: event.target.value })} required />
-                  </label>
-                  <div className="split">
-                    <label>
-                      Latitud
-                      <input
-                        value={equipo.latitud}
-                        onChange={(event) => setEquipo({ ...equipo, latitud: event.target.value })}
-                        inputMode="decimal"
-                        required
-                      />
-                    </label>
-                    <label>
-                      Longitud
-                      <input
-                        value={equipo.longitud}
-                        onChange={(event) => setEquipo({ ...equipo, longitud: event.target.value })}
-                        inputMode="decimal"
-                        required
-                      />
-                    </label>
                   </div>
-                  <label>
-                    Dónde está
-                    <input value={equipo.ubicacion} onChange={(event) => setEquipo({ ...equipo, ubicacion: event.target.value })} placeholder="Por ejemplo, Suyapa" />
-                  </label>
-                  <label>
-                    Foto
-                    <input
-                      key={equipoTick}
-                      type="file"
-                      accept="image/*"
-                      required
-                      onChange={(event) => setEquipo({ ...equipo, foto: event.target.files?.[0] ?? null })}
-                    />
-                  </label>
-                  <button className="button button-secondary" type="submit" disabled={pending}>Agregar equipo</button>
-                </form>
+                ) : (
+                  <p className="perm-help">
+                    Para habilitar crédito a este cliente, envía una solicitud desde la pestaña "Solicitudes de crédito" para aprobación de Gerencia.
+                  </p>
+                )}
+
+                <label>
+                  Notas
+                  <input value={notas} onChange={(e) => setNotas(e.target.value)} placeholder="Observaciones opcionales" />
+                </label>
+
+                <div className="actions">
+                  <button type="submit" className="button" disabled={saving}>
+                    {saving ? "Guardando…" : editing ? "Guardar cambios" : "Registrar cliente"}
+                  </button>
+                </div>
+              </form>
+            </section>
+          ) : null}
+
+          <section className="panel">
+            <div className="filter-grid">
+              <label>
+                Buscar cliente (nombre, teléfono, RTN o código)
+                <input
+                  value={q}
+                  onChange={(e) => {
+                    setQ(e.target.value)
+                    setPage(1)
+                  }}
+                  placeholder="Buscar…"
+                />
+              </label>
+              <label>
+                Punto de venta
+                <select value={puntoFilter} onChange={(e) => onChangePuntoFilter(e.target.value)}>
+                  <option value="">Todos los puntos</option>
+                  {opciones?.puntos.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Zona {isSalaVentasFilter ? "(No aplica en Sala)" : ""}
+                <select
+                  value={zonaFilter}
+                  disabled={isSalaVentasFilter}
+                  onChange={(e) => {
+                    setZonaFilter(e.target.value)
+                    setPage(1)
+                  }}
+                >
+                  <option value="">Todas las zonas</option>
+                  {opciones?.zonas.map((z) => (
+                    <option key={z.code} value={z.code}>
+                      {z.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Ruta {isSalaVentasFilter ? "(No aplica en Sala)" : ""}
+                <select
+                  value={rutaFilter}
+                  disabled={isSalaVentasFilter}
+                  onChange={(e) => {
+                    setRutaFilter(e.target.value)
+                    setPage(1)
+                  }}
+                >
+                  <option value="">Todas las rutas</option>
+                  {opciones?.rutas.map((r) => (
+                    <option key={r.code} value={r.code}>
+                      {r.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Crédito {isForaneaFilter ? "(Solo contado)" : ""}
+                <select
+                  value={isForaneaFilter ? "no" : creditoFilter}
+                  disabled={isForaneaFilter}
+                  onChange={(e) => {
+                    setCreditoFilter(e.target.value)
+                    setPage(1)
+                  }}
+                >
+                  <option value="">Todos</option>
+                  {!isForaneaFilter ? <option value="si">Con crédito</option> : null}
+                  <option value="no">Solo contado</option>
+                </select>
+              </label>
+            </div>
+            {hasAnyFilter ? (
+              <div className="actions" style={{ marginTop: "0.65rem" }}>
+                <button type="button" className="button button-quiet" onClick={clearFilters}>
+                  Limpiar filtros
+                </button>
               </div>
             ) : null}
-          </div>
-        ) : null}
-      </div>
+          </section>
+
+          <section className="panel">
+            {paginationBar}
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Código</th>
+                    <th>Cliente</th>
+                    <th>Teléfono</th>
+                    <th>Zona / Ruta</th>
+                    <th>Punto / Vendedor</th>
+                    <th>Crédito</th>
+                    <th>Registro</th>
+                    <th>Acciones</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pageData?.results.map((c, idx) => (
+                    <tr key={c.id}>
+                      <td className="muted">{(page - 1) * 50 + idx + 1}</td>
+                      <td className="code-mono">{c.codigo}</td>
+                      <td>
+                        <strong>{c.nombre}</strong>
+                        {c.direccion ? <div className="perm-help">{c.direccion}</div> : null}
+                      </td>
+                      <td>{c.telefono || <span className="badge-pill badge-warn">Sin teléfono</span>}</td>
+                      <td>
+                        <div>{c.zona_label || "—"}</div>
+                        <div className="perm-help">{c.ruta_label || "—"}</div>
+                      </td>
+                      <td>
+                        <div>{c.punto.name}</div>
+                        <div className="perm-help">{c.vendedor?.full_name || "Sin vendedor"}</div>
+                      </td>
+                      <td>
+                        {c.credito_habilitado ? (
+                          <span className="badge-pill badge-ok">L {Number(c.limite_credito || 0).toLocaleString("es-HN")}</span>
+                        ) : (
+                          <span className="badge-pill badge-muted">Contado</span>
+                        )}
+                      </td>
+                      <td>
+                        <div className="perm-help">{shortDate(c.creado_en)}</div>
+                        {c.creado_por ? <div className="perm-help">Por: {c.creado_por.full_name}</div> : null}
+                      </td>
+                      <td>
+                        <div className="actions">
+                          {canManage ? (
+                            <button type="button" className="button button-quiet" onClick={() => openEditClient(c)}>
+                              Editar
+                            </button>
+                          ) : null}
+                          {canManage && !c.credito_habilitado && c.punto.code !== "ruta_foranea" ? (
+                            <button
+                              type="button"
+                              className="button button-quiet"
+                              onClick={() => {
+                                setReqClienteId(String(c.id))
+                                setTab("creditos")
+                              }}
+                            >
+                              Solicitar crédito
+                            </button>
+                          ) : null}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {paginationBar}
+          </section>
+        </div>
+      ) : null}
+
+      {tab === "creditos" ? (
+        <div className="stack">
+          {canManage ? (
+            <section className="panel">
+              <h2>Nueva solicitud de crédito</h2>
+              <p className="perm-help" style={{ marginBottom: "0.75rem" }}>
+                Los vendedores y puntos de venta no pueden autorizar crédito por su cuenta. Toda solicitud queda pendiente hasta que Gerencia la apruebe o rechace. Ruta foránea es estrictamente de contado.
+              </p>
+              <form className="filter-grid" onSubmit={onCreateCreditRequest}>
+                <label>
+                  Cliente *
+                  <select value={reqClienteId} onChange={(e) => setReqClienteId(e.target.value)} required>
+                    <option value="">Selecciona un cliente…</option>
+                    {pageData?.results
+                      .filter((c) => c.punto.code !== "ruta_foranea")
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.codigo} · {c.nombre} ({c.punto.name})
+                        </option>
+                      ))}
+                  </select>
+                </label>
+                <label>
+                  Monto solicitado (L) *
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    value={reqMonto}
+                    onChange={(e) => setReqMonto(e.target.value)}
+                    required
+                  />
+                </label>
+                <label>
+                  Motivo / referencia
+                  <input
+                    value={reqMotivo}
+                    onChange={(e) => setReqMotivo(e.target.value)}
+                    placeholder="Historial de compras, respaldo…"
+                  />
+                </label>
+                <button type="submit" className="button" disabled={saving}>
+                  Enviar solicitud
+                </button>
+              </form>
+            </section>
+          ) : null}
+
+          <section className="panel">
+            <h2>Historial y solicitudes de crédito</h2>
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Fecha</th>
+                    <th>Cliente</th>
+                    <th>Solicitante</th>
+                    <th className="num">Monto solicitado</th>
+                    <th>Motivo</th>
+                    <th>Estado</th>
+                    <th>Decisión de Gerencia</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {solicitudes.length === 0 ? (
+                    <tr>
+                      <td colSpan={7}>No hay solicitudes de crédito registradas.</td>
+                    </tr>
+                  ) : (
+                    solicitudes.map((sol) => (
+                      <tr key={sol.id}>
+                        <td>{shortDate(sol.creado_en)}</td>
+                        <td>
+                          <strong>{sol.cliente_nombre}</strong>
+                          <div className="perm-help">
+                            {sol.cliente_codigo} · {sol.cliente_punto}
+                          </div>
+                        </td>
+                        <td>{sol.solicitado_por.full_name}</td>
+                        <td className="num">{money(sol.monto_solicitado)}</td>
+                        <td>{sol.motivo || "—"}</td>
+                        <td>
+                          <span
+                            className={
+                              sol.estado === "aprobada"
+                                ? "badge-pill badge-ok"
+                                : sol.estado === "rechazada"
+                                  ? "badge-pill badge-danger"
+                                  : "badge-pill badge-warn"
+                            }
+                          >
+                            {sol.estado_label}
+                          </span>
+                        </td>
+                        <td>
+                          {sol.estado === "pendiente" && canCredit ? (
+                            <div className="stack">
+                              <div className="actions">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0.01"
+                                  placeholder="Límite L"
+                                  style={{ width: "110px" }}
+                                  value={resolveAmount[sol.id] ?? sol.monto_solicitado}
+                                  onChange={(e) =>
+                                    setResolveAmount({ ...resolveAmount, [sol.id]: e.target.value })
+                                  }
+                                />
+                                <input
+                                  placeholder="Comentario gerencia"
+                                  value={resolveComment[sol.id] ?? ""}
+                                  onChange={(e) =>
+                                    setResolveComment({ ...resolveComment, [sol.id]: e.target.value })
+                                  }
+                                />
+                              </div>
+                              <div className="actions">
+                                <button
+                                  type="button"
+                                  className="button"
+                                  disabled={saving}
+                                  onClick={() => onResolveCredit(sol, "aprobada")}
+                                >
+                                  Aprobar
+                                </button>
+                                <button
+                                  type="button"
+                                  className="button button-quiet"
+                                  disabled={saving}
+                                  onClick={() => onResolveCredit(sol, "rechazada")}
+                                >
+                                  Rechazar
+                                </button>
+                              </div>
+                            </div>
+                          ) : sol.resuelto_por ? (
+                            <div>
+                              <strong>{sol.resuelto_por.full_name}</strong>
+                              <div className="perm-help">{shortDate(sol.resuelto_en)}</div>
+                              {sol.comentario_gerencia ? (
+                                <div className="perm-help">{sol.comentario_gerencia}</div>
+                              ) : null}
+                            </div>
+                          ) : (
+                            <span className="perm-help">Esperando revisión de Gerencia</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      ) : null}
     </div>
   )
 }

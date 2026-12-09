@@ -788,6 +788,14 @@ select {
 }
 
 .button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  white-space: nowrap;
+  text-decoration: none;
+  line-height: 1.2;
+  cursor: pointer;
   border: 0;
   border-radius: 0.3rem;
   padding: 0.62rem 0.9rem;
@@ -1444,4 +1452,525 @@ select {
     min-width: 0;
     max-width: 100%;
   }
+}
+
+
+/* === Depósito Olanchito — Identidad Corporativa y Mejoras Visuales === */
+:root {
+  --ink: #0e2444;
+  --muted: #556680;
+  --paper: #f3f6fb;
+  --card: #ffffff;
+  --line: #d4dfee;
+  --copper: #d61f26;
+  --copper-dark: #b3161c;
+  --pine: #003d82;
+  --pine-soft: #e6effa;
+  --sidebar: #002b5c;
+  --sidebar-ink: #ffffff;
+  --gold: #ffd200;
+  --shadow: 0 2px 8px rgba(0, 43, 92, 0.06);
+  --shadow-lg: 0 10px 28px rgba(0, 43, 92, 0.1);
+}
+
+.sidebar {
+  z-index: 1200;
+  background: linear-gradient(180deg, #00336e 0%, #00234d 100%);
+  border-right: 3px solid var(--gold);
+}
+
+.brand-logo-wrap {
+  background: #ffffff;
+  border-radius: 10px;
+  padding: 0.35rem 0.45rem;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.brand-logo-main {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 48px;
+  object-fit: contain;
+}
+
+.brand-partners {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+  padding: 0 0.1rem;
+}
+
+.partner-chip {
+  background: #ffffff;
+  border-radius: 8px;
+  padding: 0.25rem 0.4rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 38px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.15);
+}
+
+.partner-chip img {
+  max-width: 100%;
+  max-height: 30px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+
+.login-brand-banner {
+  background: #ffffff;
+  border-radius: 14px;
+  padding: 0.75rem 1rem;
+  max-width: 380px;
+  margin-bottom: 1.25rem;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
+}
+
+.login-logo-main {
+  display: block;
+  width: 100%;
+  height: auto;
+  object-fit: contain;
+}
+
+.login-partners {
+  display: flex;
+  gap: 0.85rem;
+  align-items: center;
+  margin-top: 1.5rem;
+  flex-wrap: wrap;
+}
+
+.login-partner-card {
+  background: #ffffff;
+  border-radius: 12px;
+  padding: 0.5rem 0.9rem;
+  height: 60px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
+}
+
+.login-partner-card img {
+  max-height: 46px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+
+.nav {
+  overflow-y: auto;
+  padding-bottom: 1.25rem;
+}
+
+@media (max-width: 960px) {
+  .sidebar {
+    z-index: 1500;
+  }
+  .sidebar.nav-open {
+    max-height: none;
+  }
+  .sidebar.nav-open .nav {
+    padding-bottom: 1.5rem;
+  }
+}
+
+/* Corporate badges & pills */
+.badge-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.18rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.badge-ok {
+  background: #e3f5ec;
+  color: #0e6245;
+  border: 1px solid #b8e6cf;
+}
+
+.badge-warn {
+  background: #fff6d6;
+  color: #7c5200;
+  border: 1px solid #f5d469;
+}
+
+.badge-danger {
+  background: #fde8e8;
+  color: #a4161a;
+  border: 1px solid #f6b8b8;
+}
+
+.badge-info {
+  background: #e6effa;
+  color: #003d82;
+  border: 1px solid #bfd5f2;
+}
+
+.badge-muted {
+  background: #eef2f7;
+  color: #4f6078;
+  border: 1px solid #d5dfec;
+}
+
+.warning-banner {
+  background: #fff8dc;
+  border: 1px solid #f2cc59;
+  color: #6b4700;
+  padding: 0.75rem 1rem;
+  border-radius: 10px;
+  font-size: 0.92rem;
+}
+
+.success-banner {
+  background: #e6f6ee;
+  border: 1px solid #9fd8bc;
+  color: #0d5c3e;
+  padding: 0.75rem 1rem;
+  border-radius: 10px;
+  font-size: 0.92rem;
+}
+
+.kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+  gap: 0.85rem;
+}
+
+.kpi-box {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--pine);
+  border-radius: 12px;
+  padding: 0.9rem 1rem;
+  box-shadow: var(--shadow);
+}
+
+.kpi-box.kpi-gold {
+  border-top-color: var(--gold);
+}
+
+.kpi-box.kpi-red {
+  border-top-color: var(--copper);
+}
+
+.kpi-box .kpi-label {
+  font-size: 0.8rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-weight: 600;
+}
+
+.kpi-box .kpi-value {
+  font-size: 1.45rem;
+  font-weight: 700;
+  color: var(--ink);
+  margin-top: 0.25rem;
+}
+
+.filter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 0.75rem;
+  align-items: end;
+}
+
+.code-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--pine);
+}
+
+.table-scroll {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.row-total td {
+  font-weight: 700;
+  background: #fff9e3;
+  border-top: 2px solid var(--pine);
+}
+
+.invoice-brand-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-bottom: 0.85rem;
+  margin-bottom: 0.85rem;
+  border-bottom: 2px solid var(--pine);
+}
+
+.invoice-brand-bar img.invoice-logo-main {
+  max-height: 46px;
+  width: auto;
+  object-fit: contain;
+}
+
+.invoice-brand-partners {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.invoice-brand-partners img {
+  max-height: 34px;
+  width: auto;
+  object-fit: contain;
+}
+
+
+/* === Checkboxes en línea, Paginación y Ventanas Modales Bloqueantes === */
+.checkbox-inline {
+  display: inline-flex !important;
+  flex-direction: row !important;
+  align-items: center;
+  gap: 0.45rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.checkbox-inline input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--pine);
+}
+
+.pagination-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 0;
+}
+
+.pagination-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.page-btn {
+  min-width: 36px;
+  height: 36px;
+  padding: 0 0.65rem;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: #ffffff;
+  color: var(--ink);
+  font-weight: 600;
+  font-size: 0.9rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.page-btn:hover:not(:disabled) {
+  background: var(--pine-soft);
+  border-color: var(--pine);
+}
+
+.page-btn.active {
+  background: var(--pine);
+  border-color: var(--pine);
+  color: #ffffff;
+}
+
+.page-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* Ventana modal bloqueante estilo Windows con fondo traslúcido */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2500;
+  background: rgba(10, 26, 52, 0.58);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.25rem;
+  overflow-y: auto;
+}
+
+.modal-window {
+  width: min(860px, 100%);
+  max-height: 90vh;
+  background: #ffffff;
+  border-radius: 12px;
+  border: 2px solid var(--pine);
+  box-shadow: 0 24px 64px rgba(0, 20, 48, 0.42);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: modalPop 0.16s ease-out;
+}
+
+@keyframes modalPop {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.modal-titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.85rem 1.2rem;
+  background: linear-gradient(90deg, #00336e 0%, #004b9e 100%);
+  color: #ffffff;
+  border-bottom: 3px solid var(--gold);
+}
+
+.modal-titlebar-left {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  min-width: 0;
+}
+
+.modal-titlebar h2 {
+  font-size: 1.1rem;
+  color: #ffffff;
+  margin: 0;
+}
+
+.modal-editing-badge {
+  background: var(--gold);
+  color: #0e2444;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 0.18rem 0.55rem;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+
+.modal-close-btn {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 7px;
+  padding: 0.3rem 0.7rem;
+  font-weight: 700;
+  font-size: 0.88rem;
+}
+
+.modal-close-btn:hover {
+  background: #d61f26;
+  border-color: #d61f26;
+}
+
+.modal-body {
+  padding: 1.25rem;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.tier-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.6rem;
+}
+
+.tier-chip {
+  background: #f6f9fe;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0.65rem 0.75rem;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.tier-chip:hover {
+  border-color: var(--pine);
+  background: var(--pine-soft);
+}
+
+
+/* Ventana modal bloqueante traslúcida estilo escritorio */
+.modal-backdrop-blocking {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(15, 23, 42, 0.58);
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.25rem;
+  overflow-y: auto;
+}
+
+.modal-window-blocking {
+  width: 100%;
+  max-width: 760px;
+  max-height: 90vh;
+  overflow-y: auto;
+  background: #ffffff;
+  border-radius: 0.75rem;
+  border: 2px solid var(--navy, #0a2540);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+}
+
+.modal-header-blocking {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem 1.25rem;
+  border-bottom: 1px solid var(--line, #e2e8f0);
+  background: #f8fafc;
+}
+
+.modal-header-blocking h2 {
+  margin: 0.15rem 0 0;
+  font-size: 1.15rem;
+}
+
+.modal-body-blocking {
+  padding: 1.25rem;
 }

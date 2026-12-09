@@ -25,6 +25,7 @@ class ExistenciaSerializer(serializers.ModelSerializer):
             "unidad_label",
             "lote",
             "fecha_vencimiento",
+            "codigo_barra",
             "cantidad",
         ]
 
@@ -46,6 +47,7 @@ class MovimientoSerializer(serializers.ModelSerializer):
             "unidad_label",
             "lote",
             "fecha_vencimiento",
+            "codigo_barra",
             "cantidad",
             "nota",
             "creado_por_nombre",
@@ -67,7 +69,13 @@ class MovimientoWriteSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Movimiento
-        fields = ["tipo", "producto_id", "lote", "fecha_vencimiento", "cantidad", "nota"]
+        fields = ["tipo", "producto_id", "lote", "fecha_vencimiento", "codigo_barra", "cantidad", "nota"]
+        extra_kwargs = {
+            "lote": {"required": False, "allow_blank": True},
+            "fecha_vencimiento": {"required": False, "allow_null": True},
+            "codigo_barra": {"required": False, "allow_blank": True},
+            "nota": {"required": False, "allow_blank": True},
+        }
 
     def validate_tipo(self, value):
         if value not in (TipoMovimiento.INGRESO, TipoMovimiento.SALIDA_DANADO):
@@ -83,6 +91,7 @@ class MovimientoWriteSerializer(serializers.ModelSerializer):
         producto = attrs["producto"]
         lote = (attrs.get("lote") or "").strip()
         fecha = attrs.get("fecha_vencimiento")
+        codigo_barra = (attrs.get("codigo_barra") or "").strip()
         if producto.controla_lote:
             errors = {}
             if not lote:
@@ -93,8 +102,9 @@ class MovimientoWriteSerializer(serializers.ModelSerializer):
                 errors["fecha_vencimiento"] = "El vencimiento ya pasó."
             if errors:
                 raise serializers.ValidationError(errors)
-        elif lote or fecha:
-            raise serializers.ValidationError("Este producto no lleva lote ni vencimiento.")
+        elif fecha is not None and fecha < timezone.localdate():
+            raise serializers.ValidationError({"fecha_vencimiento": "El vencimiento ya pasó."})
         attrs["lote"] = lote
         attrs["fecha_vencimiento"] = fecha
+        attrs["codigo_barra"] = codigo_barra
         return attrs

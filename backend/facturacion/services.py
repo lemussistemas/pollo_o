@@ -1,3 +1,4 @@
+from datetime import timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
@@ -5,21 +6,25 @@ from django.db.models import Sum
 from django.utils import timezone
 
 from distribucion.models import CargaLinea, DespachoLinea, Retorno
+from libros.accounting import PeriodoCerradoError, registrar_trazabilidad, verificar_periodo_abierto
 
 from .models import (
     CanalFactura,
     CondicionDocumento,
     EstadoFactura,
     EstadoNota,
+    EstadoTurnoCaja,
     Factura,
     FacturaLinea,
     FormaDocumento,
     FormaPago,
+    MovimientoCaja,
     NotaCredito,
     NotaCreditoLinea,
     Pago,
     RangoFiscal,
     TipoFiscal,
+    TurnoCaja,
 )
 
 
@@ -93,6 +98,8 @@ def _preparar_pagos(cliente, total, pagos):
         raise FacturaError("El pago pasa el total de la factura.")
     saldo = total - pagado
     if saldo > 0:
+        if cliente.punto.code == "ruta_foranea":
+            raise FacturaError("Ruta foránea solo permite ventas de contado.")
         limite = cliente.limite_credito or Decimal("0.00")
         if not cliente.credito_habilitado or limite <= 0:
             raise FacturaError("Este cliente no tiene crédito para el saldo.")
@@ -101,14 +108,45 @@ def _preparar_pagos(cliente, total, pagos):
     return limpios
 
 
-def asignar_rango(factura):
+def _snapshot_linea(producto, cantidad, item):
+    unidad_medida = "LB" if producto.unidad == "libra" else "UN"
+    raw_unidades = item.get("unidades")
+    raw_libras = item.get("libras")
+    if producto.unidad == "libra":
+        libras = cantidad
+        unidades = cantidad_de(raw_unidades) if raw_unidades not in (None, "") else Decimal("0.000")
+    else:
+        unidades = cantidad
+        libras = cantidad_de(raw_libras) if raw_libras not in (None, "") else Decimal("0.000")
+    if unidades < 0 or libras < 0:
+        raise FacturaError("Las unidades y las libras no pueden ser negativas.")
+    return {
+        "codigo_articulo": producto.codigo or "",
+        "descripcion": producto.nombre,
+        "categoria_nombre": producto.categoria.nombre if producto.categoria_id else "",
+        "unidad_medida": unidad_medida,
+        "unidades": unidades,
+        "libras": libras,
+    }
+
+
+def asignar_rango(factura, exigir_rango=True):
     rango = RangoFiscal.objects.select_for_update().filter(punto=factura.punto, activo=True).first()
     if rango is None:
+        if exigir_rango:
+            raise FacturaError(
+                "No existe un rango fiscal CAI activo configurado para este punto de venta. "
+                "Configura el CAI de Depósito Olanchito o emite como comprobante interno sin CAI."
+            )
         return
+    if not (rango.cai or "").strip() or not (rango.serie or "").strip():
+        raise FacturaError("El rango fiscal activo no tiene CAI o serie válidos configurados.")
     if factura.fecha > rango.fecha_limite:
         raise FacturaError("El CAI de este punto ya venció.")
     if rango.siguiente > rango.hasta:
         raise FacturaError("El rango fiscal de este punto se agotó.")
+    factura.lleva_cai = True
+    factura.es_documento_fiscal = True
     factura.tipo_fiscal = rango.tipo
     factura.serie = rango.serie
     factura.numero = f"{rango.siguiente:08d}"
@@ -116,11 +154,69 @@ def asignar_rango(factura):
     factura.fecha_limite = rango.fecha_limite
     rango.siguiente += 1
     rango.save(update_fields=["siguiente"])
-    factura.save(update_fields=["tipo_fiscal", "serie", "numero", "cai", "fecha_limite"])
+    factura.save(
+        update_fields=[
+            "lleva_cai",
+            "es_documento_fiscal",
+            "tipo_fiscal",
+            "serie",
+            "numero",
+            "cai",
+            "fecha_limite",
+        ]
+    )
+
+
+def _calcular_impuesto_linea(producto, cantidad, precio, descuento=Decimal("0.00")):
+    base = dinero(cantidad * precio) - dinero(descuento)
+    if base < 0:
+        base = Decimal("0.00")
+    tasa = producto.tasa_impuesto
+    impuesto = dinero(base * tasa / Decimal("100"))
+    importe = base + impuesto
+    return tasa, base, impuesto, importe
+
+
+def _registrar_en_caja_abierta(factura, pagos_creados, tipo_mov, usuario):
+    turno = TurnoCaja.objects.filter(punto=factura.punto, estado=EstadoTurnoCaja.ABIERTA).first()
+    if turno is None:
+        return
+    for pago in pagos_creados:
+        MovimientoCaja.objects.create(
+            turno=turno,
+            tipo=tipo_mov,
+            forma=pago.forma,
+            monto=pago.monto,
+            factura=factura,
+            referencia=pago.referencia or "",
+            nota=f"{factura.codigo} · {factura.cliente.nombre}",
+            creado_por=usuario,
+        )
 
 
 def cerrar_documento(factura):
     factura = Factura.objects.select_related("cliente").prefetch_related("lineas", "pagos", "notas").get(pk=factura.pk)
+    exenta = Decimal("0.00")
+    gravada_15 = Decimal("0.00")
+    isv_15 = Decimal("0.00")
+    gravada_18 = Decimal("0.00")
+    isv_18 = Decimal("0.00")
+    descuento_total = Decimal("0.00")
+
+    for linea in factura.lineas.all():
+        tasa = Decimal(linea.tasa_impuesto or 0)
+        base = linea.base_imponible if (linea.base_imponible or linea.impuesto_monto) else linea.importe
+        imp = linea.impuesto_monto or Decimal("0.00")
+        descuento_total += linea.descuento or Decimal("0.00")
+        if tasa == Decimal("15.00"):
+            gravada_15 += base
+            isv_15 += imp
+        elif tasa == Decimal("18.00"):
+            gravada_18 += base
+            isv_18 += imp
+        else:
+            exenta += base
+
     bruto = factura.total_bruto()
     neto = factura.total()
     pagado = factura.pagado()
@@ -131,16 +227,21 @@ def cerrar_documento(factura):
         forma = formas.pop()
     else:
         forma = FormaDocumento.MIXTO
+
+    es_credito = pagado < neto
     factura.rtn = factura.cliente.rtn or ""
-    factura.exenta = bruto
-    factura.descuento = Decimal("0.00")
-    factura.gravada_15 = Decimal("0.00")
-    factura.isv_15 = Decimal("0.00")
-    factura.gravada_18 = Decimal("0.00")
-    factura.isv_18 = Decimal("0.00")
-    factura.total_documento = bruto
-    factura.condicion = CondicionDocumento.CONTADO if pagado >= neto else CondicionDocumento.CREDITO
+    factura.exenta = dinero(exenta)
+    factura.descuento = dinero(descuento_total)
+    factura.gravada_15 = dinero(gravada_15)
+    factura.isv_15 = dinero(isv_15)
+    factura.gravada_18 = dinero(gravada_18)
+    factura.isv_18 = dinero(isv_18)
+    factura.total_documento = dinero(bruto)
+    factura.condicion = CondicionDocumento.CREDITO if es_credito else CondicionDocumento.CONTADO
     factura.forma_pago = forma
+    if es_credito and not factura.fecha_vencimiento:
+        dias = getattr(factura.cliente, "dias_credito", 15) or 15
+        factura.fecha_vencimiento = factura.fecha + timedelta(days=dias)
     factura.save(
         update_fields=[
             "rtn",
@@ -153,6 +254,7 @@ def cerrar_documento(factura):
             "total_documento",
             "condicion",
             "forma_pago",
+            "fecha_vencimiento",
         ]
     )
     return factura
@@ -187,8 +289,16 @@ def abrir_rango(punto, tipo, serie, cai, fecha_limite, desde, hasta):
     )
 
 
+def facturar(punto, cliente, fecha, lineas, pagos, usuario, nota="", lleva_cai=False):
+    try:
+        verificar_periodo_abierto(fecha, usuario, "facturacion", punto.name, "emitir_factura")
+    except PeriodoCerradoError as exc:
+        raise FacturaError(exc.message) from exc
+    return _facturar_atomic(punto, cliente, fecha, lineas, pagos, usuario, nota, lleva_cai=bool(lleva_cai))
+
+
 @transaction.atomic
-def facturar(punto, cliente, fecha, lineas, pagos, usuario, nota=""):
+def _facturar_atomic(punto, cliente, fecha, lineas, pagos, usuario, nota="", lleva_cai=False):
     cliente_bloqueado = cliente.__class__.objects.select_for_update().get(pk=cliente.pk)
     if cliente_bloqueado.punto_id != punto.id:
         raise FacturaError("Ese cliente no pertenece a este punto.")
@@ -197,37 +307,70 @@ def facturar(punto, cliente, fecha, lineas, pagos, usuario, nota=""):
     if not lineas:
         raise FacturaError("La factura necesita al menos un producto.")
 
-    ids = [item["despacho_linea_id"] for item in lineas]
-    if len(ids) != len(set(ids)):
+    ids_desp = [item["despacho_linea_id"] for item in lineas if item.get("despacho_linea_id")]
+    ids_pos = [item["existencia_id"] for item in lineas if item.get("existencia_id")]
+    if len(ids_desp) != len(set(ids_desp)) or len(ids_pos) != len(set(ids_pos)):
         raise FacturaError("Hay una línea repetida.")
+    if len(ids_desp) + len(ids_pos) != len(lineas):
+        raise FacturaError("Cada línea debe indicar un despacho o una existencia del punto.")
+
     rows = {
         row.id: row
         for row in DespachoLinea.objects.select_for_update()
-        .select_related("despacho", "linea__producto")
-        .filter(pk__in=ids)
+        .select_related("despacho", "linea__producto__categoria")
+        .filter(pk__in=ids_desp)
         .order_by("id")
     }
-    if set(rows) != set(ids):
+    if set(rows) != set(ids_desp):
         raise FacturaError("Esa línea no está despachada a este punto.")
+
+    from bodega.models import Existencia
+
+    pos_rows = {
+        ex.id: ex
+        for ex in Existencia.objects.select_for_update()
+        .select_related("ubicacion", "producto__categoria")
+        .filter(pk__in=ids_pos, ubicacion__punto_venta=punto)
+        .order_by("id")
+    }
+    if set(pos_rows) != set(ids_pos):
+        raise FacturaError("Esa existencia no pertenece a este punto de venta.")
 
     preparadas = []
     total = Decimal("0.00")
     for item in lineas:
-        row = rows[item["despacho_linea_id"]]
-        if row.despacho.punto_id != punto.id:
-            raise FacturaError("Esa línea no está despachada a este punto.")
         cantidad = cantidad_de(item["cantidad"])
         if cantidad <= 0:
             raise FacturaError("La cantidad tiene que ser mayor que cero.")
-        pendiente = row.cantidad - _facturado(row)
-        if cantidad > pendiente:
-            raise FacturaError("Esa cantidad ya no está pendiente de facturar.")
-        precio = row.linea.producto.precio_para(cliente_bloqueado)
+        if item.get("despacho_linea_id"):
+            row = rows[item["despacho_linea_id"]]
+            if row.despacho.punto_id != punto.id:
+                raise FacturaError("Esa línea no está despachada a este punto.")
+            pendiente = row.cantidad - _facturado(row)
+            if cantidad > pendiente:
+                raise FacturaError("Esa cantidad ya no está pendiente de facturar.")
+            producto = row.linea.producto
+            ex_pos = None
+        else:
+            ex_pos = pos_rows[item["existencia_id"]]
+            if cantidad > ex_pos.cantidad:
+                raise FacturaError(
+                    f"Stock insuficiente en {punto.name} para {ex_pos.producto.nombre} "
+                    f"(disponible: {ex_pos.cantidad})."
+                )
+            ex_pos.cantidad -= cantidad
+            ex_pos.save(update_fields=["cantidad"])
+            producto = ex_pos.producto
+            row = None
+
+        precio = producto.precio_para(cliente_bloqueado)
         if precio <= 0:
             raise FacturaError("Ese producto no tiene precio para este cliente.")
-        importe = dinero(cantidad * precio)
+        tasa, base, imp, importe = _calcular_impuesto_linea(producto, cantidad, precio)
+        snap = _snapshot_linea(producto, cantidad, item)
+        snap.update({"tasa_impuesto": tasa, "base_imponible": base, "impuesto_monto": imp})
         total += importe
-        preparadas.append((row, cantidad, precio, importe))
+        preparadas.append((row, ex_pos, cantidad, precio, importe, snap))
     if total <= 0:
         raise FacturaError("La factura tiene que ser mayor que cero.")
 
@@ -238,6 +381,9 @@ def facturar(punto, cliente, fecha, lineas, pagos, usuario, nota=""):
         cliente=cliente_bloqueado,
         fecha=fecha,
         nota=(nota or "")[:200],
+        lleva_cai=bool(lleva_cai),
+        es_documento_fiscal=bool(lleva_cai),
+        tipo_fiscal="" if lleva_cai else "COMPROBANTE_INTERNO",
         creado_por=usuario,
     )
     FacturaLinea.objects.bulk_create(
@@ -245,14 +391,16 @@ def facturar(punto, cliente, fecha, lineas, pagos, usuario, nota=""):
             FacturaLinea(
                 factura=factura,
                 despacho_linea=row,
+                existencia_pos=ex_pos,
                 cantidad=cantidad,
                 precio=precio,
                 importe=importe,
+                **snap,
             )
-            for row, cantidad, precio, importe in preparadas
+            for row, ex_pos, cantidad, precio, importe, snap in preparadas
         ]
     )
-    Pago.objects.bulk_create(
+    pagos_creados = Pago.objects.bulk_create(
         [
             Pago(
                 factura=factura,
@@ -264,13 +412,31 @@ def facturar(punto, cliente, fecha, lineas, pagos, usuario, nota=""):
             for (forma, monto), pago in zip(limpios, pagos, strict=True)
         ]
     )
-    asignar_rango(factura)
+    if lleva_cai:
+        asignar_rango(factura, exigir_rango=True)
     cerrar_documento(factura)
+    _registrar_en_caja_abierta(factura, pagos_creados, "ingreso_venta", usuario)
+    registrar_trazabilidad(
+        usuario=usuario,
+        modulo="facturacion",
+        accion="factura_emitida",
+        referencia=factura.codigo,
+        detalle=f"Factura {factura.codigo} emitida en {punto.name} para {cliente_bloqueado.nombre} por L {factura.total_documento:.2f}.",
+        datos_nuevos={"factura_id": factura.id, "fecha": factura.fecha.isoformat(), "total": f"{factura.total_documento:.2f}"},
+    )
     return factura
 
 
-@transaction.atomic
 def abonar(factura, forma, monto, usuario, referencia=""):
+    try:
+        verificar_periodo_abierto(factura.fecha, usuario, "facturacion", factura.codigo, "registrar_abono")
+    except PeriodoCerradoError as exc:
+        raise FacturaError(exc.message) from exc
+    return _abonar_atomic(factura, forma, monto, usuario, referencia)
+
+
+@transaction.atomic
+def _abonar_atomic(factura, forma, monto, usuario, referencia=""):
     factura = Factura.objects.select_for_update().get(pk=factura.pk)
     if factura.estado != EstadoFactura.VIGENTE:
         raise FacturaError("Esta factura está anulada.")
@@ -289,11 +455,28 @@ def abonar(factura, forma, monto, usuario, referencia=""):
         creado_por=usuario,
     )
     cerrar_documento(factura)
+    _registrar_en_caja_abierta(factura, [pago], "abono_cxc", usuario)
+    registrar_trazabilidad(
+        usuario=usuario,
+        modulo="facturacion",
+        accion="abono_registrado",
+        referencia=factura.codigo,
+        detalle=f"Abono de L {monto:.2f} ({forma}) registrado en factura {factura.codigo}.",
+        datos_nuevos={"pago_id": pago.id, "monto": f"{monto:.2f}", "forma": forma},
+    )
     return pago
 
 
-@transaction.atomic
 def anular(factura, usuario, motivo):
+    try:
+        verificar_periodo_abierto(factura.fecha, usuario, "facturacion", factura.codigo, "anular_factura")
+    except PeriodoCerradoError as exc:
+        raise FacturaError(exc.message) from exc
+    return _anular_atomic(factura, usuario, motivo)
+
+
+@transaction.atomic
+def _anular_atomic(factura, usuario, motivo):
     factura = Factura.objects.select_for_update().get(pk=factura.pk)
     motivo = (motivo or "").strip()
     if len(motivo) < 5:
@@ -309,12 +492,25 @@ def anular(factura, usuario, motivo):
     factura.anulado_por = usuario
     factura.anulado_en = timezone.now()
     factura.save(update_fields=["estado", "motivo_anulacion", "anulado_por", "anulado_en"])
+    registrar_trazabilidad(
+        usuario=usuario,
+        modulo="facturacion",
+        accion="factura_anulada",
+        referencia=factura.codigo,
+        detalle=f"Factura {factura.codigo} anulada. Motivo: {factura.motivo_anulacion}",
+        datos_anteriores={"estado": "vigente"},
+        datos_nuevos={"estado": "anulada", "motivo": factura.motivo_anulacion},
+    )
     return factura
 
 
 @transaction.atomic
 def emitir_nota(factura, lineas, motivo, usuario, fecha):
     factura = Factura.objects.select_for_update().get(pk=factura.pk)
+    try:
+        verificar_periodo_abierto(factura.fecha, usuario, "facturacion", factura.codigo, "emitir_nota_credito")
+    except PeriodoCerradoError as exc:
+        raise FacturaError(exc.message) from exc
     if factura.estado != EstadoFactura.VIGENTE:
         raise FacturaError("Esta factura está anulada.")
     if factura.canal == CanalFactura.RUTA and Retorno.objects.filter(carga__lineas__facturas_ruta__factura=factura).exists():
@@ -368,7 +564,7 @@ def emitir_nota(factura, lineas, motivo, usuario, fecha):
 
 
 @transaction.atomic
-def facturar_ruta(cliente, fecha, lineas, pagos, usuario):
+def facturar_ruta(cliente, fecha, lineas, pagos, usuario, lleva_cai=False):
     cliente_bloqueado = cliente.__class__.objects.select_for_update().get(pk=cliente.pk)
     if not cliente_bloqueado.activo:
         raise FacturaError("Ese cliente no está activo.")
@@ -380,7 +576,7 @@ def facturar_ruta(cliente, fecha, lineas, pagos, usuario):
     rows = {
         row.id: row
         for row in CargaLinea.objects.select_for_update()
-        .select_related("carga__vehiculo", "producto")
+        .select_related("carga__vehiculo", "producto__categoria")
         .filter(pk__in=ids)
         .order_by("id")
     }
@@ -413,12 +609,15 @@ def facturar_ruta(cliente, fecha, lineas, pagos, usuario):
         _despachado, _vendido, pendiente = en_camion(row)
         if cantidad > pendiente:
             raise FacturaError("Esa cantidad ya no está en el vehículo.")
-        precio = row.producto.precio_para(cliente_bloqueado)
+        producto = row.producto
+        precio = producto.precio_para(cliente_bloqueado)
         if precio <= 0:
             raise FacturaError("Ese producto no tiene precio para este cliente.")
-        importe = dinero(cantidad * precio)
+        tasa, base, imp, importe = _calcular_impuesto_linea(producto, cantidad, precio)
+        snap = _snapshot_linea(producto, cantidad, item)
+        snap.update({"tasa_impuesto": tasa, "base_imponible": base, "impuesto_monto": imp})
         total += importe
-        preparadas.append((row, cantidad, precio, importe))
+        preparadas.append((row, cantidad, precio, importe, snap))
     if total <= 0:
         raise FacturaError("La factura tiene que ser mayor que cero.")
     limpios = _preparar_pagos(cliente_bloqueado, total, pagos)
@@ -428,15 +627,25 @@ def facturar_ruta(cliente, fecha, lineas, pagos, usuario):
         canal=CanalFactura.RUTA,
         fecha=fecha,
         nota="",
+        lleva_cai=bool(lleva_cai),
+        es_documento_fiscal=bool(lleva_cai),
+        tipo_fiscal="" if lleva_cai else "COMPROBANTE_INTERNO",
         creado_por=usuario,
     )
     FacturaLinea.objects.bulk_create(
         [
-            FacturaLinea(factura=factura, carga_linea=row, cantidad=cantidad, precio=precio, importe=importe)
-            for row, cantidad, precio, importe in preparadas
+            FacturaLinea(
+                factura=factura,
+                carga_linea=row,
+                cantidad=cantidad,
+                precio=precio,
+                importe=importe,
+                **snap,
+            )
+            for row, cantidad, precio, importe, snap in preparadas
         ]
     )
-    Pago.objects.bulk_create(
+    pagos_creados = Pago.objects.bulk_create(
         [
             Pago(
                 factura=factura,
@@ -448,6 +657,8 @@ def facturar_ruta(cliente, fecha, lineas, pagos, usuario):
             for (forma, monto), pago in zip(limpios, pagos, strict=True)
         ]
     )
-    asignar_rango(factura)
+    if lleva_cai:
+        asignar_rango(factura, exigir_rango=True)
     cerrar_documento(factura)
+    _registrar_en_caja_abierta(factura, pagos_creados, "ingreso_venta", usuario)
     return factura

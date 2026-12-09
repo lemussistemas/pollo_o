@@ -1,9 +1,32 @@
 from django.urls import path
 
-from .views import BodegaOpcionesView, ExistenciaListView, MovimientoListCreateView
+from .compras_views import (
+    CompraListCreateView,
+    CxPAbonoCreateView,
+    CxPListView,
+    ProveedorDetailView,
+    ProveedorListCreateView,
+    SolicitudAjusteCreateView,
+    SolicitudAjusteDecidirView,
+    TrasladoAPuntoView,
+    TrasladoUbicacionView,
+    UbicacionListView,
+)
+from .views import BodegaOpcionesView, ExistenciaDetailView, ExistenciaListView, MovimientoListCreateView
 
 urlpatterns = [
     path("bodega/opciones/", BodegaOpcionesView.as_view(), name="bodega-opciones"),
     path("bodega/existencias/", ExistenciaListView.as_view(), name="bodega-existencias"),
+    path("bodega/existencias/<int:pk>/", ExistenciaDetailView.as_view(), name="bodega-existencia-detail"),
     path("bodega/movimientos/", MovimientoListCreateView.as_view(), name="bodega-movimientos"),
+    path("ubicaciones/", UbicacionListView.as_view(), name="ubicaciones"),
+    path("bodega/traslados/", TrasladoUbicacionView.as_view(), name="bodega-traslados"),
+    path("bodega/traslado-punto/", TrasladoAPuntoView.as_view(), name="bodega-traslado-punto"),
+    path("bodega/ajustes-solicitud/", SolicitudAjusteCreateView.as_view(), name="bodega-ajuste-solicitud"),
+    path("bodega/ajustes-solicitud/<int:pk>/decidir/", SolicitudAjusteDecidirView.as_view(), name="bodega-ajuste-decidir"),
+    path("proveedores/", ProveedorListCreateView.as_view(), name="proveedores"),
+    path("proveedores/<int:pk>/", ProveedorDetailView.as_view(), name="proveedor-detail"),
+    path("compras/", CompraListCreateView.as_view(), name="compras"),
+    path("cxp/", CxPListView.as_view(), name="cxp-list"),
+    path("cxp/<int:compra_id>/abonos/", CxPAbonoCreateView.as_view(), name="cxp-abono"),
 ]

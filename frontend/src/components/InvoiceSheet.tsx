@@ -4,6 +4,16 @@ import type { FormEvent } from "react"
 export type Documento = {
   id: number
   codigo: string
+  origen?: string
+  estado_sincronizacion?: string
+  es_documento_fiscal?: boolean
+  lleva_cai?: boolean
+  mobile_uuid?: string | null
+  emitida_local_en?: string | null
+  secuencia_local?: number | null
+  vehiculo_nombre?: string
+  vendedor_nombre?: string
+  ruta_label?: string
   fecha: string
   estado: string
   rtn: string
@@ -30,10 +40,15 @@ export type Documento = {
   saldo: string
   lineas: {
     id: number
+    codigo_articulo?: string
     producto_nombre: string
+    categoria_nombre?: string
     lote: string
     unidad: string
+    unidad_medida?: string
     cantidad: string
+    unidades?: string
+    libras?: string
     acreditado: string
     precio: string
     importe: string
@@ -149,6 +164,13 @@ export function InvoiceSheet({
           Imprimir
         </button>
       </p>
+      <div className="invoice-brand-bar">
+        <img src="/logos/deposito-olanchito.jpg" alt="Depósito Olanchito" className="invoice-logo-main" />
+        <div className="invoice-brand-partners">
+          <img src="/logos/pollo-rey.jpg" alt="Pollo Rey" />
+          <img src="/logos/toledo.jpg" alt="Toledo" />
+        </div>
+      </div>
       <header className="invoice-top">
         <div>
           <p className="invoice-brand">{empresa}</p>
@@ -167,41 +189,74 @@ export function InvoiceSheet({
           <p>{factura.estado === "anulada" ? "Anulada" : "Vigente"}</p>
         </div>
       </header>
-      {factura.serie ? (
+      {factura.origen === "android" ? (
+        <div className="actions" style={{ marginBottom: "0.6rem" }}>
+          <span className="badge-pill badge-info">Origen: Android (Ruta)</span>
+          <span
+            className={
+              factura.estado_sincronizacion === "sincronizada"
+                ? "badge-pill badge-ok"
+                : "badge-pill badge-warn"
+            }
+          >
+            Sync: {factura.estado_sincronizacion || "sincronizada"}
+          </span>
+          {factura.vehiculo_nombre ? <span className="badge-pill badge-muted">{factura.vehiculo_nombre}</span> : null}
+          {factura.vendedor_nombre ? <span className="badge-pill badge-muted">Vendedor: {factura.vendedor_nombre}</span> : null}
+          {factura.ruta_label ? <span className="badge-pill badge-muted">Ruta: {factura.ruta_label}</span> : null}
+          {factura.secuencia_local ? <span className="badge-pill badge-muted">Seq #{factura.secuencia_local}</span> : null}
+        </div>
+      ) : null}
+      {factura.serie || factura.lleva_cai ? (
         <p className="perm-help">
-          {factura.tipo_fiscal || "Documento"} · CAI {factura.cai} · emitir hasta {fecha(factura.fecha_limite)} · control interno{" "}
+          <span className="badge-pill badge-ok" style={{ marginRight: "0.4rem" }}>Factura fiscal con CAI</span>
+          {factura.tipo_fiscal || "FACTURA"} · CAI {factura.cai} · emitir hasta {fecha(factura.fecha_limite)} · control interno{" "}
           {factura.codigo}
         </p>
       ) : (
         <p className="perm-help">
-          Documento operativo {factura.codigo}. Este punto no tiene un CAI cargado, así que esta hoja todavía no es la factura fiscal.
+          <span className="badge-pill badge-muted" style={{ marginRight: "0.4rem" }}>Comprobante interno (sin CAI)</span>
+          Documento operativo {factura.codigo}. Emitido sin correlativo fiscal CAI.
         </p>
       )}
       <div className="table-wrap">
         <table>
           <thead>
             <tr>
-              <th>Producto</th>
+              <th>Código</th>
               <th className="money">Cantidad</th>
-              <th className="money">Precio</th>
+              <th>UM</th>
+              <th className="money">Libras</th>
+              <th>Descripción</th>
+              <th className="money">Precio unit.</th>
               <th className="money">Importe</th>
             </tr>
           </thead>
           <tbody>
-            {factura.lineas.map((line) => (
-              <tr key={line.id}>
-                <td>
-                  {line.producto_nombre}
-                  {line.lote ? <span className="perm-help">{line.lote}</span> : null}
-                  {Number(line.acreditado) > 0 ? (
-                    <span className="perm-help">Acreditado {cantidad(line.acreditado, line.unidad)}</span>
-                  ) : null}
-                </td>
-                <td className="money">{cantidad(line.cantidad, line.unidad)}</td>
-                <td className="money">{lempiras(line.precio)}</td>
-                <td className="money">{lempiras(line.importe)}</td>
-              </tr>
-            ))}
+            {factura.lineas.map((line) => {
+              const um = line.unidad_medida || (line.unidad === "libra" ? "LB" : "UN")
+              const librasNum = Number(line.libras ?? (line.unidad === "libra" ? line.cantidad : 0))
+              return (
+                <tr key={line.id}>
+                  <td className="code-mono">{line.codigo_articulo || ""}</td>
+                  <td className="money">{Number(line.cantidad).toLocaleString("es-HN", { maximumFractionDigits: 3 })}</td>
+                  <td>{um}</td>
+                  <td className="money">
+                    {librasNum > 0 ? librasNum.toLocaleString("es-HN", { maximumFractionDigits: 3 }) : ""}
+                  </td>
+                  <td>
+                    {line.producto_nombre}
+                    {line.categoria_nombre ? <span className="perm-help"> · {line.categoria_nombre}</span> : null}
+                    {line.lote ? <span className="perm-help"> · Lote {line.lote}</span> : null}
+                    {Number(line.acreditado) > 0 ? (
+                      <span className="perm-help">Acreditado {cantidad(line.acreditado, line.unidad)}</span>
+                    ) : null}
+                  </td>
+                  <td className="money">{lempiras(line.precio)}</td>
+                  <td className="money">{lempiras(line.importe)}</td>
+                </tr>
+              )
+            })}
           </tbody>
         </table>
       </div>

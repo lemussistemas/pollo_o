@@ -3,6 +3,7 @@ import { Navigate } from "react-router-dom"
 
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import { CategorySalesReport } from "../components/CategorySalesReport.tsx"
 import { CompanyBoard, fechaCorta, type Reporte } from "../components/CompanyBoard.tsx"
 import { EquipmentBoard } from "./EquipmentPage.tsx"
 
@@ -12,7 +13,7 @@ export function ReportsPage() {
   const [anio, setAnio] = useState("")
   const [reporte, setReporte] = useState<Reporte | null>(null)
   const [error, setError] = useState("")
-  const [section, setSection] = useState<"empresa" | "equipo">("empresa")
+  const [section, setSection] = useState<"categorias" | "empresa" | "equipo">("categorias")
   const seesEquipment = can("clientes.ver") || can("inventario.ingreso")
 
   useEffect(() => {
@@ -37,17 +38,26 @@ export function ReportsPage() {
 
   return (
     <div className="page report-page">
-      {seesEquipment ? (
-        <nav className="account-tabs" aria-label="Reportes">
-          <button type="button" className={section === "empresa" ? "active" : ""} onClick={() => setSection("empresa")}>
-            Empresa
-          </button>
+      <nav className="account-tabs" aria-label="Reportes">
+        <button
+          type="button"
+          className={section === "categorias" ? "active" : ""}
+          onClick={() => setSection("categorias")}
+        >
+          Ventas por categoría
+        </button>
+        <button type="button" className={section === "empresa" ? "active" : ""} onClick={() => setSection("empresa")}>
+          Empresa
+        </button>
+        {seesEquipment ? (
           <button type="button" className={section === "equipo" ? "active" : ""} onClick={() => setSection("equipo")}>
             Equipo
           </button>
-        </nav>
-      ) : null}
-      {section === "equipo" && seesEquipment ? (
+        ) : null}
+      </nav>
+      {section === "categorias" ? (
+        <CategorySalesReport />
+      ) : section === "equipo" && seesEquipment ? (
         <EquipmentBoard />
       ) : (
         <>

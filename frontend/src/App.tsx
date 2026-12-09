@@ -3,6 +3,8 @@ import { Navigate, Route, Routes } from "react-router-dom"
 import { useAuth } from "./auth/useAuth.ts"
 import { Shell } from "./components/Shell.tsx"
 import { BooksPage } from "./pages/BooksPage.tsx"
+import { CashPage } from "./pages/CashPage.tsx"
+import { PurchasesPage } from "./pages/PurchasesPage.tsx"
 import { WarehousePage } from "./pages/WarehousePage.tsx"
 import { ClientsPage } from "./pages/ClientsPage.tsx"
 import { DispatchPage } from "./pages/DispatchPage.tsx"
@@ -46,6 +48,8 @@ export function App() {
           <Route path="/reportes" element={<ReportsPage />} />
         <Route path="/productos" element={<ProductsPage />} />
         <Route path="/bodega" element={<WarehousePage />} />
+        <Route path="/compras" element={<PurchasesPage />} />
+        <Route path="/caja" element={<CashPage />} />
         <Route path="/carga" element={<LoadsPage />} />
         <Route path="/despacho" element={<DispatchPage />} />
         <Route path="/regreso" element={<ReturnPage />} />

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react"
 import { NavLink, Outlet, useLocation } from "react-router-dom"
 
 import { useAuth } from "../auth/useAuth.ts"
+import { GerenciaApprovalGate } from "./GerenciaApprovalGate.tsx"
 
 export function Shell() {
   const { user, logout, can } = useAuth()
@@ -28,16 +29,12 @@ export function Shell() {
     <div className="shell">
       <aside className={menuOpen ? "sidebar nav-open" : "sidebar"}>
         <div className="brand">
-          <span className="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 32 24">
-              <path fill="currentColor" d="M2 16h4l3-8 4 7 3-9 3 9 4-7 3 8h4v3H2v-3zm1 5h26v3H3z" />
-            </svg>
-          </span>
-          <div className="brand-copy">
-            <p className="brand-kicker">Depósito Olanchito</p>
-            <p className="brand-name">
-              <span className="brand-pollo">Pollo</span> <span className="brand-rey">Rey</span>
-            </p>
+          <div className="brand-logo-wrap">
+            <img
+              src="/logos/deposito-olanchito.jpg"
+              alt="Depósito Olanchito"
+              className="brand-logo-main"
+            />
           </div>
           <button
             type="button"
@@ -48,6 +45,14 @@ export function Shell() {
           >
             {menuOpen ? "Cerrar" : "Menú"}
           </button>
+        </div>
+        <div className="brand-partners" aria-label="Marcas distribuidas">
+          <span className="partner-chip">
+            <img src="/logos/pollo-rey.jpg" alt="Pollo Rey" />
+          </span>
+          <span className="partner-chip">
+            <img src="/logos/toledo.jpg" alt="Toledo" />
+          </span>
         </div>
         <nav id="modulos" className="nav" aria-label="Módulos">
           <div className="nav-group">
@@ -81,8 +86,18 @@ export function Shell() {
               </NavLink>
             ) : null}
             {seesWarehouse ? (
-              <NavLink to="/bodega" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
-                Bodega
+              <>
+                <NavLink to="/bodega" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
+                  Bodega
+                </NavLink>
+                <NavLink to="/compras" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
+                  Compras y CxP
+                </NavLink>
+              </>
+            ) : null}
+            {seesInvoices || seesBooks ? (
+              <NavLink to="/caja" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
+                Caja y CxC
               </NavLink>
             ) : null}
           </div>
@@ -144,6 +159,7 @@ export function Shell() {
       <main className="content">
         <Outlet />
       </main>
+      <GerenciaApprovalGate />
     </div>
   )
 }

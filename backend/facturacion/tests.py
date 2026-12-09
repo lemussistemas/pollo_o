@@ -39,13 +39,25 @@ class FacturaTests(TestCase):
         otro = PuntoVenta.objects.get(code="bodegas")
         cliente = facturacion.post(
             "/api/clientes/",
-            {"nombre": "Pulpería El Parque", "punto_id": punto.id},
+            {
+                "nombre": "Pulpería El Parque",
+                "telefono": "99001122",
+                "zona": "24_de_mayo",
+                "ruta": "olanchito",
+                "punto_id": punto.id,
+            },
             format="json",
         )
         self.assertEqual(cliente.status_code, 201, cliente.content)
         ajeno = facturacion.post(
             "/api/clientes/",
-            {"nombre": "Bodega Ajena", "punto_id": otro.id},
+            {
+                "nombre": "Bodega Ajena",
+                "telefono": "99003344",
+                "zona": "tierra_blanca",
+                "ruta": "valle_arriba",
+                "punto_id": otro.id,
+            },
             format="json",
         )
         self.assertEqual(ajeno.status_code, 201, ajeno.content)
@@ -259,7 +271,17 @@ class FacturaTests(TestCase):
         product = Producto.objects.create(nombre="Pierna factura", unidad="libra", precio_base="40.00", controla_lote=True)
         tomorrow = (timezone.localdate() + timedelta(days=6)).isoformat()
         punto = PuntoVenta.objects.get(code="sala_de_ventas")
-        cliente = facturacion.post("/api/clientes/", {"nombre": "Sala Central", "punto_id": punto.id}, format="json")
+        cliente = facturacion.post(
+            "/api/clientes/",
+            {
+                "nombre": "Sala Central",
+                "telefono": "99005566",
+                "zona": "24_de_mayo",
+                "ruta": "olanchito",
+                "punto_id": punto.id,
+            },
+            format="json",
+        )
         self.assertEqual(cliente.status_code, 201, cliente.content)
         entered = inventario.post(
             "/api/bodega/movimientos/",
@@ -303,6 +325,7 @@ class FacturaTests(TestCase):
                 "punto_id": punto.id,
                 "cliente_id": cliente.data["id"],
                 "fecha": today,
+                "lleva_cai": True,
                 "lineas": [{"despacho_linea_id": despacho_id, "cantidad": "2"}],
                 "pagos": [{"forma": "efectivo", "monto": "40.00", "referencia": "caja-1"}],
             },
@@ -350,6 +373,7 @@ class FacturaTests(TestCase):
             {
                 "punto_id": punto.id,
                 "cliente_id": cliente.data["id"],
+                "lleva_cai": True,
                 "lineas": [{"despacho_linea_id": despacho_id, "cantidad": "1"}],
                 "pagos": [{"forma": "transferencia", "monto": "40.00"}],
             },
@@ -363,6 +387,7 @@ class FacturaTests(TestCase):
             {
                 "punto_id": punto.id,
                 "cliente_id": cliente.data["id"],
+                "lleva_cai": True,
                 "lineas": [{"despacho_linea_id": despacho_id, "cantidad": "1"}],
                 "pagos": [{"forma": "efectivo", "monto": "40.00"}],
             },
@@ -400,13 +425,26 @@ class RutaFacturaTests(TestCase):
         punto = PuntoVenta.objects.get(code="ruta_foranea")
         propio = facturacion.post(
             "/api/clientes/",
-            {"nombre": "Cliente de ruta", "punto_id": punto.id, "vendedor_id": seller.id},
+            {
+                "nombre": "Cliente de ruta",
+                "telefono": "99112233",
+                "zona": "24_de_mayo",
+                "ruta": "olanchito",
+                "punto_id": punto.id,
+                "vendedor_id": seller.id,
+            },
             format="json",
         )
         self.assertEqual(propio.status_code, 201, propio.content)
         ajeno = facturacion.post(
             "/api/clientes/",
-            {"nombre": "Cliente de otro", "punto_id": punto.id},
+            {
+                "nombre": "Cliente de otro",
+                "telefono": "99114455",
+                "zona": "tierra_blanca",
+                "ruta": "valle_arriba",
+                "punto_id": punto.id,
+            },
             format="json",
         )
         self.assertEqual(ajeno.status_code, 201, ajeno.content)

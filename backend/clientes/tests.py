@@ -40,6 +40,8 @@ class ClienteTests(TestCase):
             "nombre": "Pulpería El Parque",
             "rtn": "08011990123456",
             "telefono": "99990000",
+            "zona": "24_de_mayo",
+            "ruta": "olanchito",
             "direccion": "Suyapa",
             "punto_id": self.punto.pk,
             "dia_ruta": "lunes",
@@ -66,7 +68,7 @@ class ClienteTests(TestCase):
 
     def test_facturacion_creates_client_without_credit(self):
         client = self.login("facturacion")
-        missing = client.post("/api/clientes/", self.payload(), format="json")
+        missing = client.post("/api/clientes/", self.payload(telefono=""), format="json")
         self.assertEqual(missing.status_code, 400, missing.content)
 
         created = client.post("/api/clientes/", self.client_form(), format="multipart")

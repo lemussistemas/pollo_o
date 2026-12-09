@@ -8,11 +8,23 @@ User = get_user_model()
 
 class VehiculoSerializer(serializers.ModelSerializer):
     tipo_label = serializers.CharField(source="get_tipo_display", read_only=True)
+    ruta_predeterminada_label = serializers.CharField(source="get_ruta_predeterminada_display", read_only=True)
     vendedor_nombre = serializers.SerializerMethodField()
 
     class Meta:
         model = Vehiculo
-        fields = ["id", "codigo", "nombre", "tipo", "tipo_label", "vendedor", "vendedor_nombre", "activo"]
+        fields = [
+            "id",
+            "codigo",
+            "nombre",
+            "tipo",
+            "tipo_label",
+            "ruta_predeterminada",
+            "ruta_predeterminada_label",
+            "vendedor",
+            "vendedor_nombre",
+            "activo",
+        ]
 
     def get_vendedor_nombre(self, vehiculo):
         seller = vehiculo.vendedor
@@ -26,11 +38,12 @@ class VehiculoAssignSerializer(serializers.ModelSerializer):
         source="vendedor",
         queryset=User.objects.filter(role__code="vendedor", is_active=True),
         allow_null=True,
+        required=False,
     )
 
     class Meta:
         model = Vehiculo
-        fields = ["vendedor_id"]
+        fields = ["vendedor_id", "ruta_predeterminada"]
 
 
 class CargaLineaSerializer(serializers.ModelSerializer):

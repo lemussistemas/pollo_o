@@ -12,8 +12,26 @@ from rest_framework.views import APIView
 
 from accounts.permissions import require_access
 
-from .models import AsignacionEquipo, Cliente, DiaRuta, Equipo, PuntoVenta, TomaFisica
-from .serializers import ClienteSerializer, ClienteWriteSerializer, EquipoSerializer, EquipoWriteSerializer
+from .models import (
+    AsignacionEquipo,
+    Cliente,
+    DiaRuta,
+    Equipo,
+    EstadoSolicitudCredito,
+    PuntoVenta,
+    RutaCliente,
+    SolicitudCredito,
+    TomaFisica,
+    ZonaCliente,
+)
+from .serializers import (
+    ClienteSerializer,
+    ClienteWriteSerializer,
+    EquipoSerializer,
+    EquipoWriteSerializer,
+    SolicitudCreditoCreateSerializer,
+    SolicitudCreditoSerializer,
+)
 
 
 class ClientePagination(PageNumberPagination):
@@ -21,7 +39,9 @@ class ClientePagination(PageNumberPagination):
 
 
 def clientes_para(user):
-    queryset = Cliente.objects.select_related("punto", "vendedor", "credito_autorizado_por").prefetch_related("equipos")
+    queryset = Cliente.objects.select_related(
+        "punto", "vendedor", "creado_por", "actualizado_por", "credito_autorizado_por"
+    ).prefetch_related("equipos")
     level = user.access_map().get("clientes.ver", "none")
     if level == "own":
         return queryset.filter(vendedor=user)
@@ -43,12 +63,21 @@ class ClienteOpcionesView(APIView):
                 for point in PuntoVenta.objects.all()
             ],
             "dias": [{"code": code, "name": label} for code, label in DiaRuta.choices],
+            "zonas": [{"code": code, "name": label} for code, label in ZonaCliente.choices],
+            "rutas": [{"code": code, "name": label} for code, label in RutaCliente.choices],
             "nuevos": clientes_para(request.user).filter(
                 activo=True,
                 creado_en__gte=timezone.now() - timedelta(days=7),
             ).count(),
+            "solicitudes_pendientes": SolicitudCredito.objects.filter(
+                estado=EstadoSolicitudCredito.PENDIENTE
+            ).count()
+            if request.user.has_access("clientes.credito", "operate")
+            else SolicitudCredito.objects.filter(
+                estado=EstadoSolicitudCredito.PENDIENTE, solicitado_por=request.user
+            ).count(),
         }
-        if request.user.has_access("clientes.gestionar", "operate"):
+        if request.user.has_access("clientes.gestionar", "own"):
             payload["modelos"] = list(
                 AsignacionEquipo.objects.exclude(nombre="").values_list("nombre", flat=True).distinct().order_by("nombre")
             )
@@ -59,6 +88,21 @@ class ClienteOpcionesView(APIView):
         return Response(payload)
 
 
+class ClienteVerificarTelefonoView(APIView):
+    permission_classes = [IsAuthenticated, require_access("clientes.ver", "view")]
+
+    def get(self, request):
+        telefono = (request.query_params.get("telefono") or "").strip()
+        excluir = request.query_params.get("excluir")
+        if not telefono:
+            return Response({"duplicado": False, "coincidencias": []})
+        qs = Cliente.objects.filter(telefono__iexact=telefono)
+        if excluir and str(excluir).isdigit():
+            qs = qs.exclude(pk=int(excluir))
+        matches = list(qs.values("id", "codigo", "nombre", "telefono")[:5])
+        return Response({"duplicado": bool(matches), "coincidencias": matches})
+
+
 class ClienteAvisosView(APIView):
     permission_classes = [IsAuthenticated, require_access("clientes.ver", "view")]
 
@@ -67,7 +111,12 @@ class ClienteAvisosView(APIView):
             activo=True,
             creado_en__gte=timezone.now() - timedelta(days=7),
         ).count()
-        return Response({"nuevos": nuevos, "dias": 7})
+        solicitudes = (
+            SolicitudCredito.objects.filter(estado=EstadoSolicitudCredito.PENDIENTE).count()
+            if request.user.has_access("clientes.credito", "operate")
+            else 0
+        )
+        return Response({"nuevos": nuevos, "dias": 7, "solicitudes_credito": solicitudes})
 
 
 class ClienteListCreateView(generics.ListCreateAPIView):
@@ -75,7 +124,7 @@ class ClienteListCreateView(generics.ListCreateAPIView):
 
     def get_permissions(self):
         if self.request.method == "POST":
-            permission = require_access("clientes.gestionar", "operate")
+            permission = require_access("clientes.gestionar", "own")
         else:
             permission = require_access("clientes.ver", "view")
         return [IsAuthenticated(), permission()]
@@ -93,6 +142,10 @@ class ClienteListCreateView(generics.ListCreateAPIView):
             )
         if params.get("punto"):
             queryset = queryset.filter(punto_id=params.get("punto"))
+        if params.get("zona"):
+            queryset = queryset.filter(zona=params.get("zona"))
+        if params.get("ruta"):
+            queryset = queryset.filter(ruta=params.get("ruta"))
         if params.get("dia"):
             queryset = queryset.filter(dia_ruta=params.get("dia"))
         if params.get("credito") == "si":
@@ -110,30 +163,51 @@ class ClienteListCreateView(generics.ListCreateAPIView):
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
-        equipo = EquipoWriteSerializer(
-            data={
-                "modelo": request.data.get("equipo_modelo", ""),
-                "placa": request.data.get("equipo_placa", ""),
-                "foto": request.FILES.get("equipo_foto"),
-                "ubicacion": request.data.get("equipo_ubicacion", ""),
-                "latitud": request.data.get("equipo_latitud") or None,
-                "longitud": request.data.get("equipo_longitud") or None,
-            }
+        has_equipment = any(
+            [
+                (request.data.get("equipo_modelo") or "").strip(),
+                (request.data.get("equipo_placa") or "").strip(),
+                request.FILES.get("equipo_foto") is not None,
+            ]
         )
+        equipo = None
         cliente_ok = serializer.is_valid()
-        equipo_ok = equipo.is_valid()
+        equipo_ok = True
+        if has_equipment:
+            equipo = EquipoWriteSerializer(
+                data={
+                    "modelo": request.data.get("equipo_modelo", ""),
+                    "placa": request.data.get("equipo_placa", ""),
+                    "foto": request.FILES.get("equipo_foto"),
+                    "ubicacion": request.data.get("equipo_ubicacion", ""),
+                    "latitud": request.data.get("equipo_latitud") or None,
+                    "longitud": request.data.get("equipo_longitud") or None,
+                }
+            )
+            equipo_ok = equipo.is_valid()
         if not cliente_ok or not equipo_ok:
             errors = {}
             if not cliente_ok:
                 errors.update(serializer.errors)
-            if not equipo_ok:
+            if equipo is not None and not equipo_ok:
                 errors.update({f"equipo_{key}": value for key, value in equipo.errors.items()})
             raise ValidationError(errors)
+
+        telefono = (serializer.validated_data.get("telefono") or "").strip()
+        duplicados = list(
+            Cliente.objects.filter(telefono__iexact=telefono).values("id", "codigo", "nombre")[:5]
+        ) if telefono else []
+
         with transaction.atomic():
             cliente = serializer.save()
-            equipo.save(cliente=cliente)
+            if equipo is not None:
+                equipo.save(cliente=cliente)
         cliente = clientes_para(request.user).get(pk=cliente.pk)
-        return Response(ClienteSerializer(cliente, context={"request": request}).data, status=status.HTTP_201_CREATED)
+        data = ClienteSerializer(cliente, context={"request": request}).data
+        if duplicados:
+            nombres = ", ".join(d["nombre"] for d in duplicados)
+            data["advertencias"] = [f"Advertencia: ya existe otro cliente registrado con el mismo teléfono ({nombres})."]
+        return Response(data, status=status.HTTP_201_CREATED)
 
 
 class ClienteDetailView(generics.RetrieveUpdateAPIView):
@@ -141,7 +215,7 @@ class ClienteDetailView(generics.RetrieveUpdateAPIView):
 
     def get_permissions(self):
         if self.request.method == "PATCH":
-            permission = require_access("clientes.gestionar", "operate")
+            permission = require_access("clientes.gestionar", "own")
         else:
             permission = require_access("clientes.ver", "view")
         return [IsAuthenticated(), permission()]
@@ -160,7 +234,9 @@ class ClienteDetailView(generics.RetrieveUpdateAPIView):
         serializer = self.get_serializer(instance, data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
         cliente = serializer.save()
-        cliente = Cliente.objects.select_related("punto", "vendedor", "credito_autorizado_por").prefetch_related("equipos").get(pk=cliente.pk)
+        cliente = Cliente.objects.select_related(
+            "punto", "vendedor", "creado_por", "actualizado_por", "credito_autorizado_por"
+        ).prefetch_related("equipos").get(pk=cliente.pk)
         return Response(ClienteSerializer(cliente, context={"request": request}).data)
 
 
@@ -329,3 +405,90 @@ class AsignacionEquipoView(APIView):
                 "grupos": payload,
             }
         )
+
+
+class SolicitudCreditoListCreateView(APIView):
+    def get_permissions(self):
+        if self.request.method == "POST":
+            permission = require_access("clientes.gestionar", "own")
+        else:
+            permission = require_access("clientes.ver", "view")
+        return [IsAuthenticated(), permission()]
+
+    def get(self, request):
+        qs = SolicitudCredito.objects.select_related(
+            "cliente__punto", "solicitado_por", "resuelto_por"
+        )
+        if not request.user.has_access("clientes.credito", "operate"):
+            if request.user.access_map().get("clientes.ver") == "own":
+                qs = qs.filter(Q(solicitado_por=request.user) | Q(cliente__vendedor=request.user))
+        estado = (request.query_params.get("estado") or "").strip()
+        if estado in EstadoSolicitudCredito.values:
+            qs = qs.filter(estado=estado)
+        return Response(SolicitudCreditoSerializer(qs, many=True).data)
+
+    def post(self, request):
+        serializer = SolicitudCreditoCreateSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        solicitud = serializer.save(solicitado_por=request.user)
+        solicitud = SolicitudCredito.objects.select_related(
+            "cliente__punto", "solicitado_por", "resuelto_por"
+        ).get(pk=solicitud.pk)
+        return Response(SolicitudCreditoSerializer(solicitud).data, status=status.HTTP_201_CREATED)
+
+
+class SolicitudCreditoResolverView(APIView):
+    permission_classes = [IsAuthenticated, require_access("clientes.credito", "operate")]
+
+    def post(self, request, pk):
+        from decimal import Decimal, InvalidOperation
+
+        solicitud = generics.get_object_or_404(
+            SolicitudCredito.objects.select_related("cliente__punto"), pk=pk
+        )
+        if solicitud.estado != EstadoSolicitudCredito.PENDIENTE:
+            raise ValidationError({"detail": "Esta solicitud ya fue resuelta."})
+        decision = (request.data.get("decision") or "").strip().lower()
+        if decision not in (EstadoSolicitudCredito.APROBADA, EstadoSolicitudCredito.RECHAZADA):
+            raise ValidationError({"decision": "La decisión debe ser aprobada o rechazada."})
+        comentario = (request.data.get("comentario_gerencia") or "").strip()
+
+        with transaction.atomic():
+            if decision == EstadoSolicitudCredito.APROBADA:
+                if solicitud.cliente.punto.code == "ruta_foranea":
+                    raise ValidationError(
+                        {"detail": "Ruta foránea solo permite ventas de contado; no se puede aprobar crédito."}
+                    )
+                raw_monto = request.data.get("monto_aprobado", solicitud.monto_solicitado)
+                try:
+                    monto = Decimal(str(raw_monto))
+                except (InvalidOperation, TypeError):
+                    raise ValidationError({"monto_aprobado": "Indica un monto aprobado válido."})
+                if monto <= 0:
+                    raise ValidationError({"monto_aprobado": "El límite aprobado debe ser mayor que cero."})
+                cliente = solicitud.cliente
+                cliente.credito_habilitado = True
+                cliente.limite_credito = monto
+                cliente.credito_autorizado_por = request.user
+                cliente.credito_autorizado_en = timezone.now()
+                cliente.actualizado_por = request.user
+                cliente.save(
+                    update_fields=[
+                        "credito_habilitado",
+                        "limite_credito",
+                        "credito_autorizado_por",
+                        "credito_autorizado_en",
+                        "actualizado_por",
+                        "actualizado_en",
+                    ]
+                )
+            solicitud.estado = decision
+            solicitud.resuelto_por = request.user
+            solicitud.resuelto_en = timezone.now()
+            solicitud.comentario_gerencia = comentario
+            solicitud.save(update_fields=["estado", "resuelto_por", "resuelto_en", "comentario_gerencia"])
+
+        solicitud = SolicitudCredito.objects.select_related(
+            "cliente__punto", "solicitado_por", "resuelto_por"
+        ).get(pk=solicitud.pk)
+        return Response(SolicitudCreditoSerializer(solicitud).data)

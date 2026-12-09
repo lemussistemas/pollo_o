@@ -1,0 +1,389 @@
+import { useCallback, useEffect, useState } from "react"
+
+import { ApiError, api } from "../api.ts"
+import { useAuth } from "../auth/useAuth.ts"
+
+type PendingItem = {
+  tipo: "solicitud_carga" | "liquidacion_ruta" | "ajuste_inventario" | "solicitud_credito"
+  id: number
+  titulo: string
+  solicitante: string
+  fecha: string
+  creado_en: string
+  resumen: string
+  observaciones?: string
+  ruta_solicitada?: string
+  lineas?: {
+    producto_id: number
+    producto_nombre: string
+    unidad: string
+    cantidad_solicitada: string
+  }[]
+  efectivo_esperado?: string
+  transferencias_esperadas?: string
+  efectivo_entregado?: string
+  transferencias_reportadas?: string
+  diferencia_monetaria?: string
+  tiene_diferencia_fisica?: boolean
+  detalle_diferencia_fisica?: string
+  cantidad_propuesta?: string
+  monto_solicitado?: string
+}
+
+type PendientesResponse = {
+  is_gerencia: boolean
+  count: number
+  items: PendingItem[]
+}
+
+const TIPO_LABEL: Record<PendingItem["tipo"], string> = {
+  solicitud_carga: "Solicitud de carga de ruta",
+  liquidacion_ruta: "Cierre y liquidación de ruta",
+  ajuste_inventario: "Ajuste de inventario",
+  solicitud_credito: "Solicitud de crédito a cliente",
+}
+
+export function GerenciaApprovalGate() {
+  const { user } = useAuth()
+  const isGerencia = user?.role?.code === "gerencia"
+
+  const [items, setItems] = useState<PendingItem[]>([])
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState("")
+
+  // Editable fields for Reject / Modify mode
+  const [modifyMode, setModifyMode] = useState(false)
+  const [comentario, setComentario] = useState("")
+  const [rutaEdit, setRutaEdit] = useState("olanchito")
+  const [qtys, setQtys] = useState<Record<number, string>>({})
+  const [montoEdit, setMontoEdit] = useState("")
+
+  const poll = useCallback(async () => {
+    if (!isGerencia) return
+    try {
+      const res = await api<PendientesResponse>("/api/gerencia/pendientes/")
+      setItems(res.items || [])
+    } catch {
+      // Silencioso en polling para no interrumpir por micro-cortes de red
+    }
+  }, [isGerencia])
+
+  useEffect(() => {
+    if (!isGerencia) return
+    void poll()
+    const timer = window.setInterval(() => {
+      void poll()
+    }, 15000)
+    return () => window.clearInterval(timer)
+  }, [isGerencia, poll])
+
+  const current = items[0] ?? null
+
+  useEffect(() => {
+    if (!current) return
+    setModifyMode(false)
+    setComentario("")
+    setError("")
+    if (current.tipo === "solicitud_carga") {
+      setRutaEdit(current.ruta_solicitada || "olanchito")
+      const m: Record<number, string> = {}
+      for (const l of current.lineas ?? []) {
+        m[l.producto_id] = String(Number(l.cantidad_solicitada))
+      }
+      setQtys(m)
+    } else if (current.tipo === "solicitud_credito") {
+      setMontoEdit(current.monto_solicitado || "")
+    } else if (current.tipo === "ajuste_inventario") {
+      setMontoEdit(current.cantidad_propuesta || "")
+    }
+  }, [current?.tipo, current?.id])
+
+  if (!isGerencia || !current) return null
+
+  async function resolver(decision: "aprobar" | "rechazar") {
+    if (!current) return
+    setSaving(true)
+    setError("")
+    try {
+      if (current.tipo === "solicitud_carga") {
+        const lineasPayload = (current.lineas ?? []).map((l) => ({
+          producto_id: l.producto_id,
+          cantidad_aprobada: qtys[l.producto_id] ?? l.cantidad_solicitada,
+        }))
+        await api(`/api/distribucion/solicitudes/${current.id}/decidir/`, {
+          method: "POST",
+          body: JSON.stringify({
+            decision,
+            ruta_aprobada: rutaEdit,
+            instrucciones_gerencia: comentario,
+            lineas: decision === "aprobar" ? lineasPayload : undefined,
+          }),
+        })
+      } else if (current.tipo === "liquidacion_ruta") {
+        await api(`/api/distribucion/liquidaciones/${current.id}/decidir/`, {
+          method: "POST",
+          body: JSON.stringify({ decision, motivo: comentario }),
+        })
+      } else if (current.tipo === "ajuste_inventario") {
+        await api(`/api/bodega/ajustes-solicitud/${current.id}/decidir/`, {
+          method: "POST",
+          body: JSON.stringify({
+            decision,
+            comentario,
+            cantidad_aprobada: decision === "aprobar" && montoEdit ? montoEdit : undefined,
+          }),
+        })
+      } else if (current.tipo === "solicitud_credito") {
+        await api(`/api/clientes/solicitudes-credito/${current.id}/decidir/`, {
+          method: "POST",
+          body: JSON.stringify({
+            decision: decision === "aprobar" ? "aprobar" : "rechazar",
+            monto_aprobado: decision === "aprobar" && montoEdit ? montoEdit : current.monto_solicitado,
+            comentario_gerencia: comentario,
+          }),
+        })
+      }
+      await poll()
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo procesar la decisión.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="gerencia-gate-title"
+      style={{
+        position: "fixed",
+        inset: 0,
+        zIndex: 9999,
+        background: "rgba(10, 22, 40, 0.86)",
+        backdropFilter: "blur(5px)",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        padding: "1.25rem",
+        overflowY: "auto",
+      }}
+    >
+      <div
+        style={{
+          width: "100%",
+          maxWidth: 720,
+          background: "#ffffff",
+          borderRadius: "0.9rem",
+          border: "3px solid #b91c1c",
+          boxShadow: "0 28px 80px rgba(0,0,0,0.55)",
+          overflow: "hidden",
+        }}
+      >
+        <div
+          style={{
+            background: "#0a2540",
+            color: "#ffffff",
+            padding: "1.1rem 1.4rem",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: "1rem",
+          }}
+        >
+          <div>
+            <p style={{ margin: 0, fontSize: "0.78rem", letterSpacing: "0.08em", textTransform: "uppercase", color: "#fbbf24", fontWeight: 700 }}>
+              Aprobación obligatoria de Gerencia · {TIPO_LABEL[current.tipo]}
+            </p>
+            <h2 id="gerencia-gate-title" style={{ margin: "0.25rem 0 0", color: "#ffffff", fontSize: "1.25rem" }}>
+              {current.titulo}
+            </h2>
+          </div>
+          <span
+            style={{
+              background: "#dc2626",
+              color: "#ffffff",
+              padding: "0.35rem 0.75rem",
+              borderRadius: "999px",
+              fontWeight: 800,
+              fontSize: "0.85rem",
+              whiteSpace: "nowrap",
+            }}
+          >
+            Pendiente 1 de {items.length}
+          </span>
+        </div>
+
+        <div style={{ padding: "1.35rem 1.4rem", display: "grid", gap: "0.9rem" }}>
+          <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 8, padding: "0.85rem 1rem" }}>
+            <p style={{ margin: 0 }}>
+              <strong>Solicitante:</strong> {current.solicitante} · <strong>Fecha:</strong> {current.fecha}
+            </p>
+            <p style={{ margin: "0.35rem 0 0", fontSize: "1rem", fontWeight: 700, color: "#0f172a" }}>
+              {current.resumen}
+            </p>
+            {current.observaciones ? (
+              <p style={{ margin: "0.35rem 0 0", color: "#475569" }}>
+                <strong>Detalle / Observaciones:</strong> {current.observaciones}
+              </p>
+            ) : null}
+          </div>
+
+          {current.tipo === "liquidacion_ruta" ? (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "0.65rem" }}>
+              <div className="kpi-box">
+                <p className="kpi-label">Efectivo entregado</p>
+                <p className="kpi-value">L {Number(current.efectivo_entregado || 0).toFixed(2)}</p>
+                <p className="perm-help">Esp: L {Number(current.efectivo_esperado || 0).toFixed(2)}</p>
+              </div>
+              <div className="kpi-box kpi-gold">
+                <p className="kpi-label">Transferencias</p>
+                <p className="kpi-value">L {Number(current.transferencias_reportadas || 0).toFixed(2)}</p>
+                <p className="perm-help">Esp: L {Number(current.transferencias_esperadas || 0).toFixed(2)}</p>
+              </div>
+              <div className={Number(current.diferencia_monetaria || 0) !== 0 ? "kpi-box kpi-red" : "kpi-box"}>
+                <p className="kpi-label">Diferencia monetaria</p>
+                <p className="kpi-value">L {Number(current.diferencia_monetaria || 0).toFixed(2)}</p>
+              </div>
+            </div>
+          ) : null}
+
+          {current.tipo === "solicitud_carga" && current.lineas && current.lineas.length > 0 ? (
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Producto</th>
+                    <th className="num">Solicitado</th>
+                    {modifyMode ? <th className="num">Cantidad aprobada</th> : null}
+                  </tr>
+                </thead>
+                <tbody>
+                  {current.lineas.map((l, idx) => (
+                    <tr key={l.producto_id}>
+                      <td className="muted">{idx + 1}</td>
+                      <td><strong>{l.producto_nombre}</strong></td>
+                      <td className="num">
+                        {Number(l.cantidad_solicitada)} {l.unidad === "libra" ? "LB" : "UN"}
+                      </td>
+                      {modifyMode ? (
+                        <td className="num">
+                          <input
+                            type="number"
+                            step="0.001"
+                            min="0"
+                            style={{ width: 100, textAlign: "right" }}
+                            value={qtys[l.producto_id] ?? ""}
+                            onChange={(e) => setQtys((prev) => ({ ...prev, [l.producto_id]: e.target.value }))}
+                          />
+                        </td>
+                      ) : null}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
+
+          {modifyMode ? (
+            <div style={{ display: "grid", gap: "0.65rem", padding: "0.85rem", background: "#fffbeb", borderRadius: 8, border: "1px solid #f59e0b" }}>
+              {current.tipo === "solicitud_carga" ? (
+                <label>
+                  Ruta autorizada por Gerencia
+                  <select value={rutaEdit} onChange={(e) => setRutaEdit(e.target.value)}>
+                    <option value="olanchito">Olanchito</option>
+                    <option value="valle_arriba">Valle Arriba</option>
+                  </select>
+                </label>
+              ) : null}
+              {current.tipo === "solicitud_credito" ? (
+                <label>
+                  Monto de crédito aprobado (L)
+                  <input type="number" step="0.01" min="0" value={montoEdit} onChange={(e) => setMontoEdit(e.target.value)} />
+                </label>
+              ) : null}
+              {current.tipo === "ajuste_inventario" ? (
+                <label>
+                  Cantidad aprobada para inventario
+                  <input type="number" step="0.001" min="0" value={montoEdit} onChange={(e) => setMontoEdit(e.target.value)} />
+                </label>
+              ) : null}
+              <label>
+                Instrucciones o motivo de rechazo (opcional al aprobar, recomendado al rechazar)
+                <input
+                  value={comentario}
+                  onChange={(e) => setComentario(e.target.value)}
+                  placeholder="Escribe aquí el comentario de Gerencia…"
+                />
+              </label>
+            </div>
+          ) : null}
+
+          {error ? <p className="notice" role="alert">{error}</p> : null}
+
+          <p className="perm-help" style={{ margin: 0, textAlign: "center" }}>
+            Debes aprobar o rechazar esta solicitud para continuar operando en el sistema.
+          </p>
+
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.85rem", marginTop: "0.25rem" }}>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void resolver("aprobar")}
+              style={{
+                padding: "0.95rem 1.2rem",
+                fontSize: "1.05rem",
+                fontWeight: 800,
+                borderRadius: "0.5rem",
+                border: 0,
+                background: "#15803d",
+                color: "#ffffff",
+                cursor: "pointer",
+              }}
+            >
+              {saving ? "Procesando…" : modifyMode ? "Aprobar con modificaciones" : "Aprobar"}
+            </button>
+            {modifyMode ? (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void resolver("rechazar")}
+                style={{
+                  padding: "0.95rem 1.2rem",
+                  fontSize: "1.05rem",
+                  fontWeight: 800,
+                  borderRadius: "0.5rem",
+                  border: 0,
+                  background: "#b91c1c",
+                  color: "#ffffff",
+                  cursor: "pointer",
+                }}
+              >
+                {saving ? "Procesando…" : "Confirmar rechazo"}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setModifyMode(true)}
+                style={{
+                  padding: "0.95rem 1.2rem",
+                  fontSize: "1.05rem",
+                  fontWeight: 800,
+                  borderRadius: "0.5rem",
+                  border: "2px solid #b91c1c",
+                  background: "#fef2f2",
+                  color: "#b91c1c",
+                  cursor: "pointer",
+                }}
+              >
+                Rechazar / Modificar
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

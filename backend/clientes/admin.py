@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import AsignacionEquipo, Cliente, Equipo, PuntoVenta
+from .models import AsignacionEquipo, Cliente, Equipo, PuntoVenta, SolicitudCredito
 
 
 class EquipoInline(admin.TabularInline):

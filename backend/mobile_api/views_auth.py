@@ -1,0 +1,364 @@
+import uuid
+
+from django.contrib.auth import authenticate
+from django.db.models import Q
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
+from rest_framework import status
+from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.views import TokenRefreshView
+
+from clientes.models import Cliente, PuntoVenta, RutaCliente, ZonaCliente
+from distribucion.models import Vehiculo
+from productos.models import Categoria, Producto
+
+
+def _assigned_vehicle(user):
+    return Vehiculo.objects.filter(vendedor=user, activo=True).order_by("codigo").first()
+
+
+def _mobile_profile(user):
+    vehicle = _assigned_vehicle(user)
+    punto = PuntoVenta.objects.filter(code="ruta_foranea").first()
+    return {
+        "user": {
+            "id": user.id,
+            "username": user.username,
+            "full_name": user.get_full_name().strip() or user.username,
+            "email": user.email,
+            "phone": getattr(user, "phone", ""),
+            "is_active": user.is_active,
+        },
+        "vendedor": {
+            "id": user.id,
+            "nombre": user.get_full_name().strip() or user.username,
+        },
+        "rol": {
+            "code": user.role.code if user.role_id else "",
+            "name": user.role.name if user.role_id else "",
+        },
+        "vehiculo_asignado": (
+            {
+                "id": vehicle.id,
+                "codigo": vehicle.codigo,
+                "nombre": vehicle.nombre,
+                "tipo": vehicle.tipo,
+                "tipo_label": vehicle.get_tipo_display(),
+            }
+            if vehicle
+            else None
+        ),
+        "punto_venta": (
+            {"id": punto.id, "code": punto.code, "name": punto.name}
+            if punto
+            else None
+        ),
+        "permisos": user.access_map(),
+        "server_time": timezone.now().isoformat(),
+    }
+
+
+def _require_mobile_access(user):
+    if not user.is_active:
+        raise PermissionDenied("La cuenta del usuario está inactiva.")
+    if not (user.has_access("facturacion.ruta", "own") or user.has_access("usuarios.gestionar", "full")):
+        raise PermissionDenied("Tu rol no está autorizado para operar la aplicación móvil de ruta.")
+
+
+def _parse_updated_after(raw):
+    if not raw:
+        return None
+    dt = parse_datetime(raw.strip())
+    if dt is None:
+        raise ValidationError({"updated_after": "Formato ISO-8601 inválido (ej. 2026-11-26T12:00:00Z)."})
+    if timezone.is_naive(dt):
+        dt = timezone.make_aware(dt, timezone.get_current_timezone())
+    return dt
+
+
+class MobileLoginView(APIView):
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        username = (request.data.get("username") or "").strip()
+        password = request.data.get("password") or ""
+        if not username or not password:
+            return Response(
+                {"detail": "Indica usuario y contraseña."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        user = authenticate(request=request, username=username, password=password)
+        if user is None:
+            return Response(
+                {"detail": "Credenciales inválidas o cuenta inactiva."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+        try:
+            _require_mobile_access(user)
+        except PermissionDenied as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
+
+        refresh = RefreshToken.for_user(user)
+        return Response(
+            {
+                "access": str(refresh.access_token),
+                "refresh": str(refresh),
+                **_mobile_profile(user),
+            }
+        )
+
+
+class MobileRefreshView(TokenRefreshView):
+    permission_classes = [AllowAny]
+
+
+class MobileLogoutView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        return Response({"status": "logged_out", "server_time": timezone.now().isoformat()})
+
+
+class MobileMeView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        _require_mobile_access(request.user)
+        return Response(_mobile_profile(request.user))
+
+
+class MobileAssignedVehicleView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        _require_mobile_access(request.user)
+        vehicle = _assigned_vehicle(request.user)
+        if vehicle is None:
+            return Response(
+                {"detail": "No tienes un vehículo activo asignado.", "vehiculo": None},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        return Response(
+            {
+                "vehiculo": {
+                    "id": vehicle.id,
+                    "codigo": vehicle.codigo,
+                    "nombre": vehicle.nombre,
+                    "tipo": vehicle.tipo,
+                    "tipo_label": vehicle.get_tipo_display(),
+                    "vendedor_id": request.user.id,
+                    "vendedor_nombre": request.user.get_full_name().strip() or request.user.username,
+                },
+                "server_time": timezone.now().isoformat(),
+            }
+        )
+
+
+class MobileProductListView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        _require_mobile_access(request.user)
+        updated_after = _parse_updated_after(request.query_params.get("updated_after"))
+        # Por regla de negocio: Android no consulta productos inactivos para nuevas ventas.
+        qs = Producto.objects.filter(activo=True).select_related("categoria").order_by("nombre")
+        if updated_after is not None:
+            qs = qs.filter(actualizado_en__gt=updated_after)
+        q = (request.query_params.get("q") or "").strip()
+        if q:
+            qs = qs.filter(Q(nombre__icontains=q) | Q(codigo__icontains=q))
+        categoria_id = (request.query_params.get("categoria_id") or "").strip()
+        if categoria_id.isdigit():
+            qs = qs.filter(categoria_id=int(categoria_id))
+
+        items = [
+            {
+                "id": p.id,
+                "codigo": p.codigo,
+                "descripcion": p.nombre,
+                "categoria_id": p.categoria_id,
+                "categoria_nombre": p.categoria.nombre if p.categoria_id else "",
+                "categoria_confirmada": p.categoria_confirmada,
+                "unidad": p.unidad,
+                "unidad_medida": p.unidad_codigo,
+                "precio_vigente": f"{p.precio_base:.2f}",
+                "usa_decimales": p.usa_decimales,
+                "activo": p.activo,
+                "actualizado_en": p.actualizado_en.isoformat(),
+            }
+            for p in qs
+        ]
+        return Response(
+            {
+                "count": len(items),
+                "incremental": updated_after is not None,
+                "server_time": timezone.now().isoformat(),
+                "results": items,
+            }
+        )
+
+
+class MobileCategoryListView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        _require_mobile_access(request.user)
+        updated_after = _parse_updated_after(request.query_params.get("updated_after"))
+        qs = Categoria.objects.filter(activa=True).order_by("nombre")
+        if updated_after is not None:
+            qs = qs.filter(actualizado_en__gt=updated_after)
+        items = [
+            {
+                "id": c.id,
+                "nombre": c.nombre,
+                "activa": c.activa,
+                "pendiente_revision": c.pendiente_revision,
+                "actualizado_en": c.actualizado_en.isoformat(),
+            }
+            for c in qs
+        ]
+        return Response(
+            {
+                "count": len(items),
+                "incremental": updated_after is not None,
+                "server_time": timezone.now().isoformat(),
+                "results": items,
+            }
+        )
+
+
+def _serialize_mobile_customer(c):
+    return {
+        "id": c.id,
+        "codigo": c.codigo,
+        "mobile_uuid": str(c.mobile_uuid) if c.mobile_uuid else None,
+        "nombre": c.nombre,
+        "telefono": c.telefono,
+        "zona": c.zona,
+        "zona_label": c.get_zona_display(),
+        "ruta": c.ruta,
+        "ruta_label": c.get_ruta_display(),
+        "direccion": c.direccion,
+        "punto_id": c.punto_id,
+        "punto_code": c.punto.code,
+        "punto_nombre": c.punto.name,
+        "vendedor_id": c.vendedor_id,
+        "activo": c.activo,
+        "creado_en": c.creado_en.isoformat(),
+        "actualizado_en": c.actualizado_en.isoformat(),
+    }
+
+
+class MobileCustomerListCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        _require_mobile_access(request.user)
+        updated_after = _parse_updated_after(request.query_params.get("updated_after"))
+        qs = Cliente.objects.select_related("punto").filter(activo=True)
+        if request.user.access_map().get("clientes.ver") == "own":
+            qs = qs.filter(vendedor=request.user)
+        if updated_after is not None:
+            qs = qs.filter(actualizado_en__gt=updated_after)
+        q = (request.query_params.get("q") or "").strip()
+        if q:
+            qs = qs.filter(Q(nombre__icontains=q) | Q(telefono__icontains=q) | Q(codigo__icontains=q))
+        zona = (request.query_params.get("zona") or "").strip()
+        if zona:
+            qs = qs.filter(zona=zona)
+        ruta = (request.query_params.get("ruta") or "").strip()
+        if ruta:
+            qs = qs.filter(ruta=ruta)
+        items = [_serialize_mobile_customer(c) for c in qs.order_by("nombre")]
+        return Response(
+            {
+                "count": len(items),
+                "incremental": updated_after is not None,
+                "zonas": [{"code": code, "name": label} for code, label in ZonaCliente.choices],
+                "rutas": [{"code": code, "name": label} for code, label in RutaCliente.choices],
+                "server_time": timezone.now().isoformat(),
+                "results": items,
+            }
+        )
+
+    def post(self, request):
+        _require_mobile_access(request.user)
+        if not request.user.has_access("clientes.gestionar", "own"):
+            raise PermissionDenied("No tienes permiso para registrar clientes.")
+
+        raw_uuid = request.data.get("mobile_uuid")
+        parsed_uuid = None
+        if raw_uuid:
+            try:
+                parsed_uuid = uuid.UUID(str(raw_uuid))
+            except (ValueError, TypeError) as exc:
+                raise ValidationError({"mobile_uuid": "UUID inválido."}) from exc
+            existing = Cliente.objects.select_related("punto").filter(mobile_uuid=parsed_uuid).first()
+            if existing is not None:
+                if request.user.access_map().get("clientes.ver") == "own" and existing.vendedor_id != request.user.id:
+                    raise PermissionDenied("Ese UUID pertenece a otro vendedor.")
+                return Response(
+                    {
+                        "status": "already_synced",
+                        "cliente": _serialize_mobile_customer(existing),
+                    },
+                    status=status.HTTP_200_OK,
+                )
+
+        nombre = (request.data.get("nombre") or "").strip()
+        telefono = (request.data.get("telefono") or "").strip()
+        zona = (request.data.get("zona") or "").strip()
+        ruta = (request.data.get("ruta") or "").strip()
+        direccion = (request.data.get("direccion") or "").strip()
+
+        errors = {}
+        if not nombre:
+            errors["nombre"] = "El nombre del cliente es obligatorio."
+        if not telefono:
+            errors["telefono"] = "El número de teléfono es obligatorio."
+        if zona not in ZonaCliente.values:
+            errors["zona"] = "Zona inválida. Usa '24_de_mayo' o 'tierra_blanca'."
+        if ruta not in RutaCliente.values:
+            errors["ruta"] = "Ruta inválida. Usa 'olanchito' o 'valle_arriba'."
+        if errors:
+            raise ValidationError(errors)
+
+        # Reject obvious duplicate: exact same phone + same name (case-insensitive)
+        exact_dup = Cliente.objects.filter(telefono__iexact=telefono, nombre__iexact=nombre).first()
+        if exact_dup is not None:
+            return Response(
+                {
+                    "detail": "Ya existe un cliente registrado con el mismo nombre y teléfono.",
+                    "duplicado": _serialize_mobile_customer(exact_dup),
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        same_phone = list(Cliente.objects.filter(telefono__iexact=telefono).values("id", "codigo", "nombre")[:5])
+        punto = PuntoVenta.objects.filter(code="ruta_foranea").first() or PuntoVenta.objects.first()
+        cliente = Cliente.objects.create(
+            mobile_uuid=parsed_uuid,
+            nombre=nombre,
+            telefono=telefono,
+            zona=zona,
+            ruta=ruta,
+            direccion=direccion,
+            punto=punto,
+            vendedor=request.user,
+            creado_por=request.user,
+            actualizado_por=request.user,
+        )
+        cliente = Cliente.objects.select_related("punto").get(pk=cliente.pk)
+        payload = {
+            "status": "created",
+            "cliente": _serialize_mobile_customer(cliente),
+        }
+        if same_phone:
+            payload["advertencias"] = [
+                f"Existe otro cliente con el mismo teléfono ({', '.join(d['nombre'] for d in same_phone)})."
+            ]
+        return Response(payload, status=status.HTTP_201_CREATED)

@@ -23,7 +23,9 @@ from .services import FacturaError, _facturado, abonar, anular, emitir_nota, en_
 def _origen(line):
     if line.despacho_linea_id:
         return line.despacho_linea.linea
-    return line.carga_linea
+    if line.carga_linea_id:
+        return line.carga_linea
+    return line.existencia_pos
 
 
 def _rango(rango):
@@ -51,6 +53,20 @@ def _factura(factura):
         "id": factura.id,
         "codigo": factura.codigo,
         "canal": factura.canal,
+        "origen": factura.origen,
+        "estado_sincronizacion": factura.estado_sincronizacion,
+        "es_documento_fiscal": factura.es_documento_fiscal,
+        "lleva_cai": factura.lleva_cai,
+        "mobile_uuid": str(factura.mobile_uuid) if factura.mobile_uuid else None,
+        "emitida_local_en": factura.emitida_local_en.isoformat() if factura.emitida_local_en else None,
+        "secuencia_local": factura.secuencia_local,
+        "vehiculo_nombre": factura.vehiculo.nombre if factura.vehiculo_id else "",
+        "vendedor_nombre": (
+            (factura.creado_por.get_full_name().strip() or factura.creado_por.username)
+            if factura.creado_por_id
+            else ""
+        ),
+        "ruta_label": factura.cliente.get_ruta_display() if factura.cliente_id else "",
         "fecha": factura.fecha,
         "estado": factura.estado,
         "rtn": factura.rtn,
@@ -83,10 +99,15 @@ def _factura(factura):
         "lineas": [
             {
                 "id": line.id,
-                "producto_nombre": _origen(line).producto.nombre,
+                "codigo_articulo": line.codigo_articulo,
+                "producto_nombre": line.descripcion or _origen(line).producto.nombre,
+                "categoria_nombre": line.categoria_nombre,
                 "lote": _origen(line).lote,
                 "unidad": _origen(line).producto.unidad,
+                "unidad_medida": line.unidad_medida or ("LB" if _origen(line).producto.unidad == "libra" else "UN"),
                 "cantidad": line.cantidad,
+                "unidades": line.unidades,
+                "libras": line.libras,
                 "acreditado": acreditado.get(line.id, Decimal("0")),
                 "precio": line.precio,
                 "importe": line.importe,
@@ -128,6 +149,7 @@ def _facturas_de(punto):
         .prefetch_related(
             "lineas__despacho_linea__linea__producto",
             "lineas__carga_linea__producto",
+            "lineas__existencia_pos__producto",
             "pagos",
             "notas__lineas",
         )
@@ -152,8 +174,17 @@ def _pendientes(punto, cliente):
         pendientes.append(
             {
                 "id": row.id,
+                "key": f"desp-{row.id}",
+                "origen_tipo": "despacho",
+                "despacho_linea_id": row.id,
+                "existencia_id": None,
+                "punto_id": punto.id,
+                "punto_name": punto.name,
+                "codigo_articulo": row.linea.producto.codigo or "",
                 "producto_nombre": row.linea.producto.nombre,
+                "categoria_nombre": row.linea.producto.categoria.nombre if row.linea.producto.categoria_id else "",
                 "unidad": row.linea.producto.unidad,
+                "unidad_medida": "LB" if row.linea.producto.unidad == "libra" else "UN",
                 "lote": row.linea.lote,
                 "fecha_vencimiento": row.linea.fecha_vencimiento,
                 "vehiculo_nombre": row.despacho.carga.vehiculo.nombre,
@@ -161,6 +192,40 @@ def _pendientes(punto, cliente):
                 "despachado": row.cantidad,
                 "facturado": usado,
                 "pendiente": queda,
+                "precio": precio,
+            }
+        )
+
+    from bodega.models import Existencia
+
+    pos_stock = (
+        Existencia.objects.filter(ubicacion__punto_venta=punto, cantidad__gt=0)
+        .select_related("producto__categoria", "ubicacion")
+        .order_by("producto__nombre", "fecha_vencimiento")
+    )
+    for ex in pos_stock:
+        precio = ex.producto.precio_para(cliente) if cliente is not None else None
+        pendientes.append(
+            {
+                "id": ex.id,
+                "key": f"pos-{ex.id}",
+                "origen_tipo": "pos",
+                "despacho_linea_id": None,
+                "existencia_id": ex.id,
+                "punto_id": punto.id,
+                "punto_name": punto.name,
+                "codigo_articulo": ex.producto.codigo or "",
+                "producto_nombre": ex.producto.nombre,
+                "categoria_nombre": ex.producto.categoria.nombre if ex.producto.categoria_id else "",
+                "unidad": ex.producto.unidad,
+                "unidad_medida": "LB" if ex.producto.unidad == "libra" else "UN",
+                "lote": ex.lote,
+                "fecha_vencimiento": ex.fecha_vencimiento,
+                "vehiculo_nombre": "Traslado directo desde Bodega",
+                "fecha": timezone.localdate(),
+                "despachado": ex.cantidad,
+                "facturado": Decimal("0"),
+                "pendiente": ex.cantidad,
                 "precio": precio,
             }
         )
@@ -243,14 +308,27 @@ class FacturaListCreateView(APIView):
         for item in crudas:
             if not isinstance(item, dict):
                 raise ValidationError({"lineas": "Indica los productos y los pagos."})
-            try:
-                linea_id = int(item.get("despacho_linea_id"))
-            except (TypeError, ValueError) as exc:
-                raise ValidationError({"despacho_linea_id": "Indica el producto despachado."}) from exc
+            desp_id = item.get("despacho_linea_id")
+            ex_id = item.get("existencia_id")
+            if desp_id is not None:
+                try:
+                    desp_id = int(desp_id)
+                except (TypeError, ValueError) as exc:
+                    raise ValidationError({"despacho_linea_id": "Indica el producto despachado."}) from exc
+            elif ex_id is not None:
+                try:
+                    ex_id = int(ex_id)
+                except (TypeError, ValueError) as exc:
+                    raise ValidationError({"existencia_id": "Indica la existencia del punto."}) from exc
+            else:
+                raise ValidationError({"lineas": "Cada línea debe indicar despacho_linea_id o existencia_id."})
             lineas.append(
                 {
-                    "despacho_linea_id": linea_id,
+                    "despacho_linea_id": desp_id,
+                    "existencia_id": ex_id,
                     "cantidad": _decimal(item.get("cantidad"), "cantidad", "Indica una cantidad."),
+                    "unidades": item.get("unidades"),
+                    "libras": item.get("libras"),
                 }
             )
         limpios = []
@@ -273,6 +351,7 @@ class FacturaListCreateView(APIView):
                 limpios,
                 request.user,
                 request.data.get("nota") or "",
+                lleva_cai=bool(request.data.get("lleva_cai", False)),
             )
         except FacturaError as exc:
             raise ValidationError({"detail": exc.message}) from exc
@@ -335,12 +414,45 @@ def _ruta(user, vehiculo_id, fecha, cliente_id):
         "clientes": [],
         "carga": None,
         "facturas": [],
+        "facturas_recientes": [],
+        "cargas_recientes": [],
         "regreso": False,
         "empresa": "",
     }
     company = EmpresaFiscal.objects.order_by("id").first()
-    payload["empresa"] = company.razon_social if company and company.razon_social else "Distribuidora Pollo Rey"
-    if not vehiculo_id or not fecha:
+    payload["empresa"] = company.razon_social if company and company.razon_social else "Depósito Olanchito"
+
+    recientes_qs = (
+        Factura.objects.filter(canal=CanalFactura.RUTA)
+        .select_related("cliente", "punto", "vehiculo", "creado_por")
+        .prefetch_related(
+            "lineas__carga_linea__producto",
+            "lineas__despacho_linea__linea__producto",
+            "pagos",
+            "notas__lineas",
+        )
+        .order_by("-fecha", "-id")
+    )
+    if vehiculo_id:
+        recientes_qs = recientes_qs.filter(lineas__carga_linea__carga__vehiculo_id=vehiculo_id).distinct()
+    if fecha:
+        recientes_qs = recientes_qs.filter(fecha=fecha)
+    payload["facturas_recientes"] = [_factura(f) for f in recientes_qs[:30]]
+
+    cargas_qs = Carga.objects.filter(vehiculo__in=vehicles).select_related("vehiculo", "retorno").order_by("-fecha", "-id")[:15]
+    payload["cargas_recientes"] = [
+        {
+            "id": c.id,
+            "vehiculo_id": c.vehiculo_id,
+            "vehiculo_nombre": c.vehiculo.nombre,
+            "fecha": c.fecha.isoformat(),
+            "estado": c.estado,
+            "tiene_retorno": getattr(c, "retorno", None) is not None,
+        }
+        for c in cargas_qs
+    ]
+
+    if not vehiculo_id:
         return payload
     vehicle = get_object_or_404(vehicles, pk=vehiculo_id)
     if vehicle.vendedor_id:
@@ -357,12 +469,15 @@ def _ruta(user, vehiculo_id, fecha, cliente_id):
         }
         for item in clientes
     ]
-    carga = (
-        Carga.objects.filter(vehiculo=vehicle, fecha=fecha)
+    carga_query = (
+        Carga.objects.filter(vehiculo=vehicle)
         .select_related("retorno")
         .prefetch_related("lineas__producto", "lineas__repartos")
-        .first()
     )
+    if fecha:
+        carga = carga_query.filter(fecha=fecha).first()
+    else:
+        carga = carga_query.order_by("-fecha", "-id").first()
     if carga is None:
         return payload
     cliente = clientes.filter(pk=cliente_id).first() if cliente_id else None
@@ -429,7 +544,14 @@ class RutaFacturaView(APIView):
                 linea_id = int(item.get("carga_linea_id"))
             except (TypeError, ValueError) as exc:
                 raise ValidationError({"carga_linea_id": "Indica el producto del vehículo."}) from exc
-            lineas.append({"carga_linea_id": linea_id, "cantidad": _decimal(item.get("cantidad"), "cantidad", "Indica una cantidad.")})
+            lineas.append(
+                {
+                    "carga_linea_id": linea_id,
+                    "cantidad": _decimal(item.get("cantidad"), "cantidad", "Indica una cantidad."),
+                    "unidades": item.get("unidades"),
+                    "libras": item.get("libras"),
+                }
+            )
         limpios = []
         for pago in pagos:
             if not isinstance(pago, dict):
@@ -442,7 +564,14 @@ class RutaFacturaView(APIView):
                 }
             )
         try:
-            factura = facturar_ruta(cliente, _fecha(request.data.get("fecha")), lineas, limpios, request.user)
+            factura = facturar_ruta(
+                cliente,
+                _fecha(request.data.get("fecha")),
+                lineas,
+                limpios,
+                request.user,
+                lleva_cai=bool(request.data.get("lleva_cai", False)),
+            )
         except FacturaError as exc:
             raise ValidationError({"detail": exc.message}) from exc
         carga = factura.lineas.select_related("carga_linea__carga").first().carga_linea.carga
@@ -548,3 +677,65 @@ class RangoFiscalView(APIView):
         except FacturaError as exc:
             raise ValidationError({"detail": exc.message}) from exc
         return Response(_dia(punto.id, request.data.get("cliente_id")), status=status.HTTP_201_CREATED)
+
+
+class FacturaHistoricoView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from django.db.models import Q
+
+        user = request.user
+        if not (user.has_access("facturacion.pdv") or user.has_access("facturacion.ruta") or user.has_access("contabilidad.libros")):
+            raise PermissionDenied("No tienes permiso para ver el histórico de facturas.")
+
+        qs = (
+            Factura.objects.select_related("cliente", "punto", "vehiculo", "creado_por")
+            .prefetch_related(
+                "lineas__despacho_linea__linea__producto",
+                "lineas__carga_linea__producto",
+                "lineas__existencia_pos__producto",
+                "pagos",
+                "notas__lineas",
+            )
+            .order_by("-id")
+        )
+        if user.access_map().get("facturacion.ruta") == "own" and not user.has_access("facturacion.pdv"):
+            qs = qs.filter(Q(creado_por=user) | Q(cliente__vendedor=user))
+
+        params = request.query_params
+        if params.get("punto"):
+            qs = qs.filter(punto_id=params["punto"])
+        if params.get("canal"):
+            qs = qs.filter(canal=params["canal"])
+        if params.get("estado"):
+            qs = qs.filter(estado=params["estado"])
+        if params.get("desde"):
+            qs = qs.filter(fecha__gte=params["desde"])
+        if params.get("hasta"):
+            qs = qs.filter(fecha__lte=params["hasta"])
+        q = (params.get("q") or "").strip()
+        if q:
+            qs = qs.filter(
+                Q(codigo__icontains=q)
+                | Q(numero__icontains=q)
+                | Q(cliente__nombre__icontains=q)
+                | Q(punto__name__icontains=q)
+            )
+
+        orden = (params.get("orden") or "fecha_desc").strip()
+        if orden == "fecha_asc":
+            qs = qs.order_by("fecha", "id")
+        else:
+            qs = qs.order_by("-fecha", "-id")
+
+        company = EmpresaFiscal.objects.order_by("id").first()
+        empresa = company.razon_social if company and company.razon_social else "Depósito Olanchito"
+        return Response(
+            {
+                "empresa": empresa,
+                "puntos": [{"id": p.id, "code": p.code, "name": p.name} for p in PuntoVenta.objects.all()],
+                "total_count": qs.count(),
+                "facturas": [_factura(f) for f in qs[:50]],
+            }
+        )

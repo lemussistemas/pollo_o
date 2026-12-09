@@ -305,6 +305,7 @@ GRANTS = {
         "cierre.vendedor": AccessLevel.OWN,
         "reportes.operacion": AccessLevel.OWN,
         "clientes.ver": AccessLevel.OWN,
+        "clientes.gestionar": AccessLevel.OWN,
         "productos.ver": AccessLevel.OWN,
     },
     RoleCode.INVENTARIO: {

@@ -27,11 +27,23 @@ class DiaRuta(models.TextChoices):
     DOMINGO = "domingo", "Domingo"
 
 
+class ZonaCliente(models.TextChoices):
+    VEINTICUATRO_DE_MAYO = "24_de_mayo", "24 de Mayo"
+    TIERRA_BLANCA = "tierra_blanca", "Tierra Blanca"
+
+
+class RutaCliente(models.TextChoices):
+    OLANCHITO = "olanchito", "Olanchito"
+    VALLE_ARRIBA = "valle_arriba", "Valle Arriba"
+
+
 class Cliente(models.Model):
     codigo = models.CharField("código", max_length=20, unique=True, blank=True)
     nombre = models.CharField("nombre", max_length=160)
     rtn = models.CharField("RTN", max_length=20, blank=True)
     telefono = models.CharField("teléfono", max_length=32, blank=True)
+    zona = models.CharField("zona", max_length=32, blank=True, choices=ZonaCliente.choices)
+    ruta = models.CharField("ruta", max_length=32, blank=True, choices=RutaCliente.choices)
     direccion = models.CharField("dirección", max_length=255, blank=True)
     punto = models.ForeignKey(PuntoVenta, verbose_name="punto de venta", on_delete=models.PROTECT, related_name="clientes")
     dia_ruta = models.CharField("día de ruta", max_length=16, blank=True, choices=DiaRuta.choices)
@@ -47,6 +59,7 @@ class Cliente(models.Model):
     longitud = models.DecimalField("longitud", max_digits=9, decimal_places=6, null=True, blank=True)
     credito_habilitado = models.BooleanField("crédito autorizado", default=False)
     limite_credito = models.DecimalField("límite de crédito", max_digits=12, decimal_places=2, null=True, blank=True)
+    dias_credito = models.PositiveSmallIntegerField("días de crédito", default=15)
     credito_autorizado_por = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         verbose_name="crédito autorizado por",
@@ -58,6 +71,7 @@ class Cliente(models.Model):
     credito_autorizado_en = models.DateTimeField("crédito autorizado en", null=True, blank=True)
     notas = models.TextField("notas", blank=True)
     activo = models.BooleanField("activo", default=True)
+    mobile_uuid = models.UUIDField("UUID móvil", null=True, blank=True, unique=True)
     creado_por = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         verbose_name="creado por",
@@ -65,6 +79,14 @@ class Cliente(models.Model):
         blank=True,
         on_delete=models.SET_NULL,
         related_name="clientes_creados",
+    )
+    actualizado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        verbose_name="actualizado por",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="clientes_actualizados",
     )
     creado_en = models.DateTimeField("creado en", auto_now_add=True)
     actualizado_en = models.DateTimeField("actualizado en", auto_now=True)
@@ -159,3 +181,46 @@ class AsignacionEquipo(models.Model):
 
     def __str__(self):
         return f"{self.nombre} · {self.cliente_final or self.sku}"
+
+
+class EstadoSolicitudCredito(models.TextChoices):
+    PENDIENTE = "pendiente", "Pendiente"
+    APROBADA = "aprobada", "Aprobada"
+    RECHAZADA = "rechazada", "Rechazada"
+
+
+class SolicitudCredito(models.Model):
+    cliente = models.ForeignKey(Cliente, related_name="solicitudes_credito", on_delete=models.CASCADE)
+    solicitado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        verbose_name="solicitado por",
+        related_name="solicitudes_credito_creadas",
+        on_delete=models.PROTECT,
+    )
+    monto_solicitado = models.DecimalField("monto solicitado", max_digits=12, decimal_places=2)
+    motivo = models.TextField("motivo", blank=True)
+    estado = models.CharField(
+        "estado",
+        max_length=16,
+        choices=EstadoSolicitudCredito.choices,
+        default=EstadoSolicitudCredito.PENDIENTE,
+    )
+    resuelto_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        verbose_name="resuelto por",
+        null=True,
+        blank=True,
+        related_name="solicitudes_credito_resueltas",
+        on_delete=models.SET_NULL,
+    )
+    resuelto_en = models.DateTimeField("resuelto en", null=True, blank=True)
+    comentario_gerencia = models.TextField("comentario de gerencia", blank=True)
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+
+    class Meta:
+        ordering = ["-creado_en", "-id"]
+        verbose_name = "solicitud de crédito"
+        verbose_name_plural = "solicitudes de crédito"
+
+    def __str__(self):
+        return f"{self.cliente} · L {self.monto_solicitado} ({self.get_estado_display()})"

@@ -34,16 +34,24 @@ export function LoginPage() {
   return (
     <div className="login">
       <section className="login-story">
-        <p className="brand-name login-lockup">
-          <span className="brand-pollo">Pollo</span> <span className="brand-rey">Rey</span>
-        </p>
-        <p className="eyebrow">Depósito Olanchito</p>
-        <h1>Distribución y contabilidad del depósito.</h1>
+        <div className="login-brand-banner">
+          <img src="/logos/deposito-olanchito.jpg" alt="Depósito Olanchito" className="login-logo-main" />
+        </div>
+        <p className="eyebrow">Sistema Empresarial de Gestión</p>
+        <h1>Bodega, distribución, facturación e informes del depósito.</h1>
         <ol className="story-list">
           {STEPS.map((step) => (
             <li key={step}>{step}</li>
           ))}
         </ol>
+        <div className="login-partners">
+          <span className="login-partner-card">
+            <img src="/logos/pollo-rey.jpg" alt="Pollo Rey" />
+          </span>
+          <span className="login-partner-card">
+            <img src="/logos/toledo.jpg" alt="Toledo" />
+          </span>
+        </div>
       </section>
       <section className="login-panel">
         <form className="login-card" onSubmit={onSubmit}>

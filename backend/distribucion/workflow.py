@@ -1,0 +1,798 @@
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+import uuid
+
+from django.db import transaction
+from django.utils import timezone
+
+from bodega.models import Existencia
+from bodega.services import StockError
+from productos.models import Producto
+
+from .models import (
+    Carga,
+    EncargoGerencia,
+    EncargoLinea,
+    EstadoCarga,
+    EstadoEncargo,
+    EstadoSolicitudCarga,
+    HistorialTransicion,
+    ModalidadJornada,
+    MovimientoVehiculo,
+    Retorno,
+    SolicitudCarga,
+    SolicitudCargaLinea,
+    TipoMovimientoVehiculo,
+)
+from .services import agregar_linea
+
+
+class WorkflowError(StockError):
+    """Error controlado en la máquina de estados operativa de distribución."""
+
+
+RUTAS_VALIDAS = {"olanchito", "valle_arriba"}
+
+TRANSICIONES_ENCARGO = {
+    EstadoEncargo.PENDIENTE: {
+        EstadoEncargo.RECIBIDO,
+        EstadoEncargo.EN_EJECUCION,
+        EstadoEncargo.COMPLETADO,
+        EstadoEncargo.NO_COMPLETADO,
+        EstadoEncargo.CANCELADO,
+    },
+    EstadoEncargo.RECIBIDO: {
+        EstadoEncargo.EN_EJECUCION,
+        EstadoEncargo.COMPLETADO,
+        EstadoEncargo.NO_COMPLETADO,
+        EstadoEncargo.CANCELADO,
+    },
+    EstadoEncargo.EN_EJECUCION: {
+        EstadoEncargo.COMPLETADO,
+        EstadoEncargo.NO_COMPLETADO,
+        EstadoEncargo.CANCELADO,
+    },
+    EstadoEncargo.COMPLETADO: set(),
+    EstadoEncargo.NO_COMPLETADO: set(),
+    EstadoEncargo.CANCELADO: set(),
+}
+
+
+def _to_decimal(valor, campo="cantidad"):
+    try:
+        dec = Decimal(str(valor)).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+    except (InvalidOperation, TypeError, ValueError):
+        raise WorkflowError(f"Valor numérico inválido para {campo}.")
+    return dec
+
+
+def _parse_uuid(raw):
+    if raw in (None, ""):
+        return None
+    if isinstance(raw, uuid.UUID):
+        return raw
+    try:
+        return uuid.UUID(str(raw))
+    except (ValueError, TypeError):
+        raise WorkflowError("UUID de operación inválido.")
+
+
+def registrar_transicion(
+    entidad,
+    entidad_id,
+    estado_anterior,
+    estado_nuevo,
+    usuario=None,
+    origen="web",
+    operacion_uuid="",
+    observaciones="",
+):
+    return HistorialTransicion.objects.create(
+        entidad=entidad,
+        entidad_id=entidad_id,
+        estado_anterior=estado_anterior or "",
+        estado_nuevo=estado_nuevo,
+        usuario=usuario,
+        origen=origen or "web",
+        operacion_uuid=str(operacion_uuid or ""),
+        observaciones=observaciones or "",
+    )
+
+
+@transaction.atomic
+def crear_solicitud_carga(
+    *,
+    vendedor,
+    vehiculo,
+    ruta_solicitada=None,
+    modalidad_jornada=ModalidadJornada.RUTA_COMERCIAL,
+    fecha_solicitada=None,
+    items=None,
+    observaciones="",
+    mobile_uuid=None,
+    origen="web",
+):
+    parsed_uuid = _parse_uuid(mobile_uuid)
+    if parsed_uuid:
+        existente = (
+            SolicitudCarga.objects.select_related("vehiculo", "vendedor")
+            .prefetch_related("lineas__producto")
+            .filter(mobile_uuid=parsed_uuid)
+            .first()
+        )
+        if existente is not None:
+            return existente, False
+
+    if not vehiculo.activo:
+        raise WorkflowError("El vehículo seleccionado está inactivo.")
+
+    ruta = (ruta_solicitada or vehiculo.ruta_predeterminada or "olanchito").strip()
+    if ruta not in RUTAS_VALIDAS:
+        raise WorkflowError("Ruta solicitada inválida. Debe ser Olanchito o Valle Arriba.")
+
+    if modalidad_jornada not in ModalidadJornada.values:
+        raise WorkflowError("Modalidad de jornada inválida.")
+
+    fecha = fecha_solicitada or timezone.localdate()
+    items = list(items or [])
+    if not items and modalidad_jornada != ModalidadJornada.ENCARGO_GERENCIA:
+        raise WorkflowError("Debes solicitar al menos un producto para una ruta comercial o mixta.")
+
+    lineas_validadas = []
+    productos_vistos = set()
+    for item in items:
+        prod_id = item.get("producto_id") or item.get("producto")
+        if not prod_id:
+            raise WorkflowError("Cada línea debe indicar un producto.")
+        producto = Producto.objects.filter(pk=prod_id, activo=True).first()
+        if producto is None:
+            raise WorkflowError(f"El producto #{prod_id} no existe o está inactivo.")
+        cantidad = _to_decimal(item.get("cantidad") or item.get("cantidad_solicitada"), "cantidad")
+        if cantidad <= 0:
+            raise WorkflowError(f"La cantidad para {producto.nombre} debe ser mayor que cero.")
+        if producto.id in productos_vistos:
+            raise WorkflowError(f"El producto {producto.nombre} está repetido en la solicitud.")
+        productos_vistos.add(producto.id)
+        lineas_validadas.append((producto, cantidad, (item.get("observacion") or "").strip()))
+
+    solicitud = SolicitudCarga.objects.create(
+        mobile_uuid=parsed_uuid,
+        vendedor=vendedor,
+        vehiculo=vehiculo,
+        ruta_solicitada=ruta,
+        modalidad_jornada=modalidad_jornada,
+        fecha_solicitada=fecha,
+        observaciones=(observaciones or "").strip(),
+        estado=EstadoSolicitudCarga.PENDIENTE_APROBACION,
+    )
+    for producto, cantidad, obs in lineas_validadas:
+        SolicitudCargaLinea.objects.create(
+            solicitud=solicitud,
+            producto=producto,
+            cantidad_solicitada=cantidad,
+            observacion=obs,
+        )
+
+    registrar_transicion(
+        entidad="solicitud_carga",
+        entidad_id=solicitud.id,
+        estado_anterior="",
+        estado_nuevo=EstadoSolicitudCarga.PENDIENTE_APROBACION,
+        usuario=vendedor,
+        origen=origen,
+        operacion_uuid=str(parsed_uuid or ""),
+        observaciones=f"Solicitud creada para {vehiculo.nombre} ({ruta}, {modalidad_jornada}).",
+    )
+    return solicitud, True
+
+
+@transaction.atomic
+def revisar_solicitud_gerencia(
+    *,
+    solicitud,
+    decision,
+    usuario,
+    ruta_aprobada=None,
+    modalidad_jornada=None,
+    instrucciones="",
+    items_modificados=None,
+    origen="web",
+):
+    solicitud = SolicitudCarga.objects.select_for_update().get(pk=solicitud.pk)
+    if solicitud.estado not in {
+        EstadoSolicitudCarga.BORRADOR,
+        EstadoSolicitudCarga.PENDIENTE_APROBACION,
+    }:
+        raise WorkflowError(
+            f"La solicitud {solicitud.codigo} ya fue procesada (estado actual: {solicitud.get_estado_display()})."
+        )
+
+    decision = (decision or "").strip().lower()
+    if decision not in {"aprobar", "rechazar"}:
+        raise WorkflowError("La decisión debe ser 'aprobar' o 'rechazar'.")
+
+    estado_anterior = solicitud.estado
+    ahora = timezone.now()
+    solicitud.aprobado_por = usuario
+    solicitud.aprobado_en = ahora
+    solicitud.instrucciones_gerencia = (instrucciones or "").strip()
+
+    if decision == "rechazar":
+        solicitud.estado = EstadoSolicitudCarga.RECHAZADA
+        solicitud.save(
+            update_fields=[
+                "estado",
+                "aprobado_por",
+                "aprobado_en",
+                "instrucciones_gerencia",
+                "actualizado_en",
+            ]
+        )
+        registrar_transicion(
+            entidad="solicitud_carga",
+            entidad_id=solicitud.id,
+            estado_anterior=estado_anterior,
+            estado_nuevo=EstadoSolicitudCarga.RECHAZADA,
+            usuario=usuario,
+            origen=origen,
+            observaciones=solicitud.instrucciones_gerencia or "Rechazada por gerencia.",
+        )
+        return solicitud
+
+    ruta_final = (ruta_aprobada or solicitud.ruta_solicitada or solicitud.vehiculo.ruta_predeterminada).strip()
+    if ruta_final not in RUTAS_VALIDAS:
+        raise WorkflowError("Ruta aprobada inválida.")
+    solicitud.ruta_aprobada = ruta_final
+
+    if modalidad_jornada:
+        if modalidad_jornada not in ModalidadJornada.values:
+            raise WorkflowError("Modalidad de jornada inválida.")
+        solicitud.modalidad_jornada = modalidad_jornada
+
+    if items_modificados is not None:
+        # Gerencia puede ajustar cantidades, eliminar (cantidad 0) o agregar nuevos productos
+        lineas_existentes = {l.producto_id: l for l in solicitud.lineas.all()}
+        productos_nuevos_ids = set()
+        for item in items_modificados:
+            prod_id = int(item.get("producto_id") or item.get("producto"))
+            cant = _to_decimal(item.get("cantidad_aprobada", item.get("cantidad", 0)), "cantidad_aprobada")
+            if cant < 0:
+                raise WorkflowError("La cantidad aprobada no puede ser negativa.")
+            obs = (item.get("observacion") or "").strip()
+            productos_nuevos_ids.add(prod_id)
+            if prod_id in lineas_existentes:
+                linea = lineas_existentes[prod_id]
+                linea.cantidad_aprobada = cant
+                if obs:
+                    linea.observacion = obs
+                linea.save(update_fields=["cantidad_aprobada", "observacion"])
+            elif cant > 0:
+                producto = Producto.objects.filter(pk=prod_id, activo=True).first()
+                if producto is None:
+                    raise WorkflowError(f"El producto #{prod_id} no existe o está inactivo.")
+                SolicitudCargaLinea.objects.create(
+                    solicitud=solicitud,
+                    producto=producto,
+                    cantidad_solicitada=Decimal("0"),
+                    cantidad_aprobada=cant,
+                    observacion=obs or "Agregado por gerencia",
+                )
+        # Cualquier línea existente omitida en items_modificados queda con 0 aprobada
+        for prod_id, linea in lineas_existentes.items():
+            if prod_id not in productos_nuevos_ids:
+                linea.cantidad_aprobada = Decimal("0")
+                linea.save(update_fields=["cantidad_aprobada"])
+    else:
+        for linea in solicitud.lineas.all():
+            linea.cantidad_aprobada = linea.cantidad_solicitada
+            linea.save(update_fields=["cantidad_aprobada"])
+
+    tiene_productos = solicitud.lineas.filter(cantidad_aprobada__gt=0).exists()
+    if not tiene_productos and solicitud.modalidad_jornada != ModalidadJornada.ENCARGO_GERENCIA:
+        raise WorkflowError("Debe quedar al menos un producto aprobado con cantidad mayor que cero.")
+
+    solicitud.estado = EstadoSolicitudCarga.APROBADA
+    solicitud.save(
+        update_fields=[
+            "estado",
+            "ruta_aprobada",
+            "modalidad_jornada",
+            "aprobado_por",
+            "aprobado_en",
+            "instrucciones_gerencia",
+            "actualizado_en",
+        ]
+    )
+    registrar_transicion(
+        entidad="solicitud_carga",
+        entidad_id=solicitud.id,
+        estado_anterior=estado_anterior,
+        estado_nuevo=EstadoSolicitudCarga.APROBADA,
+        usuario=usuario,
+        origen=origen,
+        observaciones=solicitud.instrucciones_gerencia or f"Aprobada para ruta {ruta_final}.",
+    )
+    return solicitud
+
+
+@transaction.atomic
+def chequear_y_despachar_solicitud(
+    *,
+    solicitud,
+    usuario,
+    items_preparados=None,
+    notas_bodega="",
+    origen="web",
+):
+    solicitud = SolicitudCarga.objects.select_for_update().select_related("vehiculo", "vendedor").get(pk=solicitud.pk)
+    if solicitud.estado not in {
+        EstadoSolicitudCarga.APROBADA,
+        EstadoSolicitudCarga.EN_PREPARACION,
+        EstadoSolicitudCarga.PENDIENTE_CHEQUEO_BODEGA,
+        EstadoSolicitudCarga.LISTA_PARA_SALIDA,
+    }:
+        raise WorkflowError(
+            f"La solicitud {solicitud.codigo} debe estar aprobada por Gerencia antes del chequeo de bodega "
+            f"(estado actual: {solicitud.get_estado_display()})."
+        )
+
+    # Verificar que el vehículo no tenga otra carga abierta en otra fecha
+    otra_abierta = (
+        Carga.objects.filter(vehiculo=solicitud.vehiculo, retorno__isnull=True)
+        .exclude(estado__in=[EstadoCarga.CERRADA, EstadoCarga.CANCELADA])
+        .exclude(fecha=solicitud.fecha_solicitada)
+        .first()
+    )
+    if otra_abierta is not None:
+        raise WorkflowError(
+            f"{solicitud.vehiculo.nombre} tiene una carga abierta del {otra_abierta.fecha.strftime('%d/%m/%Y')} "
+            f"({otra_abierta.get_estado_display()}). Cierra su regreso antes de despachar una nueva carga."
+        )
+
+    mapa_preparado = {}
+    if items_preparados:
+        for item in items_preparados:
+            key = item.get("linea_id") or item.get("producto_id")
+            if key is not None:
+                mapa_preparado[int(key)] = _to_decimal(
+                    item.get("cantidad_preparada", item.get("cantidad", 0)),
+                    "cantidad_preparada",
+                )
+
+    carga, created = Carga.objects.get_or_create(
+        vehiculo=solicitud.vehiculo,
+        fecha=solicitud.fecha_solicitada,
+        defaults={
+            "creado_por": usuario,
+            "nota": f"{solicitud.codigo} · {solicitud.observaciones[:150]}".strip(" ·"),
+            "estado": EstadoCarga.PENDIENTE_CHEQUEO_SALIDA,
+            "modalidad_jornada": solicitud.modalidad_jornada,
+            "ruta_autorizada": solicitud.ruta_aprobada or solicitud.ruta_solicitada,
+            "origen": origen,
+        },
+    )
+    if not created and Retorno.objects.filter(carga=carga).exists():
+        raise WorkflowError(
+            f"Ya existe una carga cerrada para {solicitud.vehiculo.nombre} el {solicitud.fecha_solicitada}."
+        )
+
+    estado_carga_anterior = carga.estado
+    lineas_solicitud = list(solicitud.lineas.select_related("producto").all())
+    ahora = timezone.now()
+
+    for linea in lineas_solicitud:
+        base_cant = linea.cantidad_aprobada if linea.cantidad_aprobada is not None else linea.cantidad_solicitada
+        cant_prep = mapa_preparado.get(linea.id, mapa_preparado.get(linea.producto_id, base_cant))
+        if cant_prep < 0:
+            raise WorkflowError(f"La cantidad preparada para {linea.producto.nombre} no puede ser negativa.")
+        linea.cantidad_preparada = cant_prep
+        linea.save(update_fields=["cantidad_preparada"])
+
+        if cant_prep <= 0:
+            continue
+
+        # Descontar de bodega en orden FEFO (lote que vence primero)
+        restante = cant_prep
+        existencias = list(
+            Existencia.objects.select_for_update()
+            .filter(producto=linea.producto, cantidad__gt=0)
+            .order_by("fecha_vencimiento", "id")
+        )
+        disponible_total = sum((e.cantidad for e in existencias), Decimal("0"))
+        if disponible_total < restante:
+            raise WorkflowError(
+                f"Stock insuficiente en bodega para {linea.producto.nombre}: "
+                f"disponible {disponible_total}, solicitado para salida {restante}."
+            )
+        for ex in existencias:
+            if restante <= 0:
+                break
+            tomar = min(ex.cantidad, restante)
+            agregar_linea(carga, ex.id, tomar, usuario)
+            restante -= tomar
+
+        MovimientoVehiculo.objects.create(
+            vehiculo=solicitud.vehiculo,
+            carga=carga,
+            producto=linea.producto,
+            cantidad=cant_prep,
+            unidad=linea.producto.unidad,
+            tipo=TipoMovimientoVehiculo.CARGA_BODEGA,
+            vendedor=solicitud.vendedor,
+            fecha=ahora,
+        )
+
+    # Aprobar salida y pasar a EN_RUTA
+    carga.estado = EstadoCarga.EN_RUTA
+    carga.modalidad_jornada = solicitud.modalidad_jornada
+    carga.ruta_autorizada = solicitud.ruta_aprobada or solicitud.ruta_solicitada
+    carga.chequeo_salida_aprobado = True
+    carga.chequeo_salida_por = usuario
+    carga.chequeo_salida_en = ahora
+    if not carga.confirmada_en:
+        carga.confirmada_por = usuario
+        carga.confirmada_en = ahora
+    carga.save(
+        update_fields=[
+            "estado",
+            "modalidad_jornada",
+            "ruta_autorizada",
+            "chequeo_salida_aprobado",
+            "chequeo_salida_por",
+            "chequeo_salida_en",
+            "confirmada_por",
+            "confirmada_en",
+        ]
+    )
+
+    estado_sol_anterior = solicitud.estado
+    solicitud.estado = EstadoSolicitudCarga.DESPACHADA
+    solicitud.chequeado_por = usuario
+    solicitud.chequeado_en = ahora
+    solicitud.notas_bodega = (notas_bodega or "").strip()
+    solicitud.carga = carga
+    solicitud.save(
+        update_fields=[
+            "estado",
+            "chequeado_por",
+            "chequeado_en",
+            "notas_bodega",
+            "carga",
+            "actualizado_en",
+        ]
+    )
+
+    registrar_transicion(
+        entidad="solicitud_carga",
+        entidad_id=solicitud.id,
+        estado_anterior=estado_sol_anterior,
+        estado_nuevo=EstadoSolicitudCarga.DESPACHADA,
+        usuario=usuario,
+        origen=origen,
+        observaciones=solicitud.notas_bodega or f"Despachada como Carga #{carga.id}.",
+    )
+    registrar_transicion(
+        entidad="carga",
+        entidad_id=carga.id,
+        estado_anterior=estado_carga_anterior,
+        estado_nuevo=EstadoCarga.EN_RUTA,
+        usuario=usuario,
+        origen=origen,
+        observaciones=f"Chequeo de salida aprobado desde {solicitud.codigo}. Ruta: {carga.ruta_autorizada}.",
+    )
+    return solicitud, carga
+
+
+@transaction.atomic
+def finalizar_ruta_vendedor(
+    *,
+    carga,
+    usuario,
+    finish_uuid=None,
+    declaracion=None,
+    origen="android",
+):
+    """
+    Declara el fin de ruta del vendedor de forma idempotente.
+    Pasa la carga a `regreso_pendiente_chequeo` para que Bodega verifique el regreso físico.
+    NUNCA cierra la carga ni libera el camión a Disponible.
+    """
+    parsed_uuid = _parse_uuid(finish_uuid)
+    if parsed_uuid:
+        ya_procesada = Carga.objects.select_for_update().filter(finish_uuid=parsed_uuid).first()
+        if ya_procesada is not None:
+            return ya_procesada, False
+
+    carga = Carga.objects.select_for_update().select_related("vehiculo").get(pk=carga.pk)
+
+    if Retorno.objects.filter(carga=carga).exists() or carga.estado == EstadoCarga.CERRADA:
+        raise WorkflowError("Esta carga ya fue cerrada por bodega.")
+    if carga.estado == EstadoCarga.CANCELADA:
+        raise WorkflowError("Esta carga está cancelada.")
+    if carga.estado == EstadoCarga.REGRESO_PENDIENTE_CHEQUEO:
+        return carga, False
+
+    estado_anterior = carga.estado
+    carga.estado = EstadoCarga.REGRESO_PENDIENTE_CHEQUEO
+    if parsed_uuid:
+        carga.finish_uuid = parsed_uuid
+    carga.regreso_declarado_por = usuario
+    carga.regreso_declarado_en = timezone.now()
+    carga.declaracion_regreso = declaracion if isinstance(declaracion, dict) else {}
+    carga.save(
+        update_fields=[
+            "estado",
+            "finish_uuid",
+            "regreso_declarado_por",
+            "regreso_declarado_en",
+            "declaracion_regreso",
+        ]
+    )
+
+    obs = ""
+    if isinstance(declaracion, dict):
+        obs = str(declaracion.get("observaciones") or "").strip()
+    registrar_transicion(
+        entidad="carga",
+        entidad_id=carga.id,
+        estado_anterior=estado_anterior,
+        estado_nuevo=EstadoCarga.REGRESO_PENDIENTE_CHEQUEO,
+        usuario=usuario,
+        origen=origen,
+        operacion_uuid=str(parsed_uuid or ""),
+        observaciones=obs or "Vendedor finalizó ruta; pendiente chequeo físico de bodega.",
+    )
+    return carga, True
+
+
+@transaction.atomic
+def crear_encargo_gerencia(
+    *,
+    asunto,
+    vendedor,
+    fecha_prevista,
+    usuario,
+    vehiculo=None,
+    ruta_destino="",
+    descripcion="",
+    instrucciones="",
+    observaciones="",
+    items=None,
+    origen="web",
+):
+    asunto = (asunto or "").strip()
+    if not asunto:
+        raise WorkflowError("El asunto del encargo es obligatorio.")
+    encargo = EncargoGerencia.objects.create(
+        asunto=asunto,
+        descripcion=(descripcion or "").strip(),
+        vendedor=vendedor,
+        vehiculo=vehiculo,
+        ruta_destino=(ruta_destino or "").strip(),
+        fecha_prevista=fecha_prevista or timezone.localdate(),
+        instrucciones=(instrucciones or "").strip(),
+        observaciones=(observaciones or "").strip(),
+        estado=EstadoEncargo.PENDIENTE,
+        asignado_por=usuario,
+    )
+    for item in items or []:
+        prod_id = item.get("producto_id") or item.get("producto")
+        if not prod_id:
+            continue
+        producto = Producto.objects.filter(pk=prod_id, activo=True).first()
+        if producto is None:
+            raise WorkflowError(f"El producto #{prod_id} no existe o está inactivo.")
+        cant = _to_decimal(item.get("cantidad", 0), "cantidad")
+        if cant <= 0:
+            raise WorkflowError(f"La cantidad para {producto.nombre} debe ser mayor que cero.")
+        EncargoLinea.objects.create(encargo=encargo, producto=producto, cantidad=cant)
+
+    registrar_transicion(
+        entidad="encargo",
+        entidad_id=encargo.id,
+        estado_anterior="",
+        estado_nuevo=EstadoEncargo.PENDIENTE,
+        usuario=usuario,
+        origen=origen,
+        observaciones=f"Encargo asignado a {vendedor.get_full_name() or vendedor.username}: {asunto}",
+    )
+    return encargo
+
+
+@transaction.atomic
+def actualizar_estado_encargo(
+    *,
+    encargo,
+    nuevo_estado,
+    usuario,
+    resultado="",
+    origen="web",
+):
+    encargo = EncargoGerencia.objects.select_for_update().get(pk=encargo.pk)
+    if nuevo_estado not in EstadoEncargo.values:
+        raise WorkflowError("Estado de encargo inválido.")
+    if nuevo_estado == encargo.estado:
+        return encargo
+    permitidos = TRANSICIONES_ENCARGO.get(encargo.estado, set())
+    if nuevo_estado not in permitidos:
+        raise WorkflowError(
+            f"No se puede pasar un encargo de '{encargo.get_estado_display()}' a '{nuevo_estado}'."
+        )
+
+    estado_anterior = encargo.estado
+    ahora = timezone.now()
+    encargo.estado = nuevo_estado
+    if resultado:
+        encargo.resultado_vendedor = resultado.strip()
+    if nuevo_estado == EstadoEncargo.RECIBIDO and not encargo.recibido_en:
+        encargo.recibido_en = ahora
+    if nuevo_estado in {EstadoEncargo.COMPLETADO, EstadoEncargo.NO_COMPLETADO}:
+        if not encargo.recibido_en:
+            encargo.recibido_en = ahora
+        encargo.completado_en = ahora
+    encargo.save(
+        update_fields=[
+            "estado",
+            "resultado_vendedor",
+            "recibido_en",
+            "completado_en",
+            "actualizado_en",
+        ]
+    )
+    registrar_transicion(
+        entidad="encargo",
+        entidad_id=encargo.id,
+        estado_anterior=estado_anterior,
+        estado_nuevo=nuevo_estado,
+        usuario=usuario,
+        origen=origen,
+        observaciones=resultado.strip() or f"Cambio de estado a {nuevo_estado}.",
+    )
+    return encargo
+
+
+def estado_unico_vehiculo(vehiculo):
+    """
+    Devuelve un único estado operativo no contradictorio para el vehículo,
+    priorizando: carga abierta > solicitud activa > encargo en ejecución > disponible.
+    """
+    carga_abierta = (
+        Carga.objects.filter(vehiculo=vehiculo)
+        .exclude(estado__in=[EstadoCarga.CERRADA, EstadoCarga.CANCELADA])
+        .order_by("-fecha", "-id")
+        .first()
+    )
+    if carga_abierta is not None:
+        ruta = carga_abierta.ruta_autorizada or vehiculo.ruta_predeterminada
+        hora_salida = (
+            (carga_abierta.chequeo_salida_en or carga_abierta.confirmada_en).isoformat()
+            if (carga_abierta.chequeo_salida_en or carga_abierta.confirmada_en)
+            else None
+        )
+        hora_regreso = (
+            carga_abierta.regreso_declarado_en.isoformat()
+            if carga_abierta.regreso_declarado_en
+            else None
+        )
+        if carga_abierta.estado == EstadoCarga.PENDIENTE_AUTORIZACION_CIERRE:
+            return {
+                "codigo": "pendiente_autorizacion_cierre",
+                "etiqueta": "Pendiente autorización Gerencia",
+                "color": "purple",
+                "carga_id": carga_abierta.id,
+                "solicitud_id": None,
+                "ruta_autorizada": ruta,
+                "modalidad_jornada": carga_abierta.modalidad_jornada,
+                "hora_salida": hora_salida,
+                "hora_regreso": hora_regreso,
+            }
+        if carga_abierta.estado == EstadoCarga.REGRESO_PENDIENTE_CHEQUEO:
+            return {
+                "codigo": "regreso_pendiente_chequeo",
+                "etiqueta": "Pendiente chequeo regreso",
+                "color": "amber",
+                "carga_id": carga_abierta.id,
+                "solicitud_id": None,
+                "ruta_autorizada": ruta,
+                "modalidad_jornada": carga_abierta.modalidad_jornada,
+                "hora_salida": hora_salida,
+                "hora_regreso": hora_regreso,
+            }
+        if not carga_abierta.chequeo_salida_aprobado and carga_abierta.estado in {
+            EstadoCarga.CONFIRMADA,
+            EstadoCarga.PENDIENTE_CHEQUEO_SALIDA,
+            EstadoCarga.APROBADA,
+        }:
+            return {
+                "codigo": "pendiente_chequeo_salida",
+                "etiqueta": "Pendiente chequeo salida",
+                "color": "yellow",
+                "carga_id": carga_abierta.id,
+                "solicitud_id": None,
+                "ruta_autorizada": ruta,
+                "modalidad_jornada": carga_abierta.modalidad_jornada,
+                "hora_salida": hora_salida,
+                "hora_regreso": None,
+            }
+        return {
+            "codigo": "en_ruta",
+            "etiqueta": "En ruta",
+            "color": "blue",
+            "carga_id": carga_abierta.id,
+            "solicitud_id": None,
+            "ruta_autorizada": ruta,
+            "modalidad_jornada": carga_abierta.modalidad_jornada,
+            "hora_salida": hora_salida,
+            "hora_regreso": hora_regreso,
+        }
+
+    solicitud_activa = (
+        SolicitudCarga.objects.filter(
+            vehiculo=vehiculo,
+            estado__in=[
+                EstadoSolicitudCarga.PENDIENTE_APROBACION,
+                EstadoSolicitudCarga.APROBADA,
+                EstadoSolicitudCarga.EN_PREPARACION,
+                EstadoSolicitudCarga.PENDIENTE_CHEQUEO_BODEGA,
+                EstadoSolicitudCarga.LISTA_PARA_SALIDA,
+            ],
+        )
+        .order_by("-fecha_solicitada", "-id")
+        .first()
+    )
+    if solicitud_activa is not None:
+        if solicitud_activa.estado == EstadoSolicitudCarga.PENDIENTE_APROBACION:
+            return {
+                "codigo": "pendiente_aprobacion",
+                "etiqueta": "Solicitud pendiente Gerencia",
+                "color": "purple",
+                "carga_id": None,
+                "solicitud_id": solicitud_activa.id,
+                "ruta_autorizada": solicitud_activa.ruta_solicitada,
+                "modalidad_jornada": solicitud_activa.modalidad_jornada,
+                "hora_salida": None,
+                "hora_regreso": None,
+            }
+        return {
+            "codigo": "aprobada_pendiente_bodega",
+            "etiqueta": "Aprobada · Pendiente bodega",
+            "color": "yellow",
+            "carga_id": None,
+            "solicitud_id": solicitud_activa.id,
+            "ruta_autorizada": solicitud_activa.ruta_aprobada or solicitud_activa.ruta_solicitada,
+            "modalidad_jornada": solicitud_activa.modalidad_jornada,
+            "hora_salida": None,
+            "hora_regreso": None,
+        }
+
+    encargo_activo = (
+        EncargoGerencia.objects.filter(
+            vehiculo=vehiculo,
+            estado__in=[EstadoEncargo.RECIBIDO, EstadoEncargo.EN_EJECUCION],
+        )
+        .order_by("-fecha_prevista", "-id")
+        .first()
+    )
+    if encargo_activo is not None:
+        return {
+            "codigo": "en_encargo_gerencia",
+            "etiqueta": "En encargo de gerencia",
+            "color": "indigo",
+            "carga_id": None,
+            "solicitud_id": None,
+            "ruta_autorizada": encargo_activo.ruta_destino or vehiculo.ruta_predeterminada,
+            "modalidad_jornada": ModalidadJornada.ENCARGO_GERENCIA,
+            "hora_salida": encargo_activo.recibido_en.isoformat() if encargo_activo.recibido_en else None,
+            "hora_regreso": None,
+        }
+
+    return {
+        "codigo": "disponible",
+        "etiqueta": "Disponible",
+        "color": "green",
+        "carga_id": None,
+        "solicitud_id": None,
+        "ruta_autorizada": vehiculo.ruta_predeterminada,
+        "modalidad_jornada": ModalidadJornada.RUTA_COMERCIAL,
+        "hora_salida": None,
+        "hora_regreso": None,
+    }

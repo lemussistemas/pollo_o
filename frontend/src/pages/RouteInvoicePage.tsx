@@ -32,6 +32,15 @@ type Dia = {
   }[]
   carga: { id: number; vehiculo_nombre: string; fecha: string; lineas: Linea[] } | null
   facturas: Documento[]
+  facturas_recientes?: Documento[]
+  cargas_recientes?: {
+    id: number
+    vehiculo_id: number
+    vehiculo_nombre: string
+    fecha: string
+    estado: string
+    tiene_retorno: boolean
+  }[]
   regreso: boolean
   empresa: string
   factura_id?: number
@@ -65,13 +74,15 @@ function cantidad(value: string, unidad: string) {
 export function RouteInvoicePage() {
   const { can } = useAuth()
   const canSell = can("facturacion.ruta", "own")
-  const [day, setDay] = useState(hoy)
+  // Por defecto vacío para mostrar siempre la última carga y facturas recientes sin bloquear por fecha
+  const [day, setDay] = useState("")
   const [vehicleId, setVehicleId] = useState("")
   const [clienteId, setClienteId] = useState("")
   const [dia, setDia] = useState<Dia | null>(null)
   const [amounts, setAmounts] = useState<Record<string, string>>({})
   const [efectivo, setEfectivo] = useState("")
   const [transferencia, setTransferencia] = useState("")
+  const [llevaCai, setLlevaCai] = useState(false)
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
   const [revision, setRevision] = useState(0)
@@ -131,12 +142,19 @@ export function RouteInvoicePage() {
     try {
       const saved = await api<Dia>("/api/facturacion/ruta/", {
         method: "POST",
-        body: JSON.stringify({ cliente_id: Number(clienteId), fecha: day, lineas: elegidas, pagos }),
+        body: JSON.stringify({
+          cliente_id: Number(clienteId),
+          fecha: day || dia?.carga?.fecha || hoy(),
+          lleva_cai: llevaCai,
+          lineas: elegidas,
+          pagos,
+        }),
       })
       setDia(saved)
       setAmounts({})
       setEfectivo("")
       setTransferencia("")
+      setLlevaCai(false)
       const issued = saved.facturas.find((item) => item.id === saved.factura_id)
       setNotice(issued ? `Quedó ${issued.codigo} por ${lempiras(issued.total)}.` : "La factura quedó registrada.")
       setRevision((current) => current + 1)
@@ -230,8 +248,15 @@ export function RouteInvoicePage() {
           </select>
         </label>
         <label>
-          Fecha
-          <input type="date" value={day} onChange={(event) => setDay(event.target.value)} />
+          Fecha (opcional · vacío = más reciente)
+          <div style={{ display: "flex", gap: "0.35rem", alignItems: "center" }}>
+            <input type="date" value={day} onChange={(event) => setDay(event.target.value)} />
+            {day ? (
+              <button type="button" className="button button-quiet" onClick={() => setDay("")}>
+                Todas
+              </button>
+            ) : null}
+          </div>
         </label>
         <label>
           Cliente
@@ -249,9 +274,14 @@ export function RouteInvoicePage() {
         <section>
           <div className="table-wrap">
             <table>
-              <caption>{dia?.carga ? dia.carga.vehiculo_nombre : "Sin carga"}</caption>
+              <caption>
+                {dia?.carga
+                  ? `${dia.carga.vehiculo_nombre} · Carga del ${fecha(dia.carga.fecha)}`
+                  : "Sin carga activa"}
+              </caption>
               <thead>
                 <tr>
+                  <th>#</th>
                   <th>Producto</th>
                   <th className="money">En el vehículo</th>
                   <th className="money">Precio</th>
@@ -259,8 +289,9 @@ export function RouteInvoicePage() {
                 </tr>
               </thead>
               <tbody>
-                {lineas.map((line) => (
+                {lineas.map((line, idx) => (
                   <tr key={line.id}>
+                    <td className="muted">{idx + 1}</td>
                     <td>
                       {line.producto_nombre}
                       <span className="perm-help">
@@ -303,7 +334,7 @@ export function RouteInvoicePage() {
               </tbody>
             </table>
           </div>
-          {(dia?.facturas ?? []).map((factura) => (
+          {(day ? (dia?.facturas ?? []) : (dia?.facturas_recientes ?? dia?.facturas ?? [])).map((factura) => (
             <InvoiceSheet
               key={factura.id}
               factura={factura}
@@ -318,6 +349,17 @@ export function RouteInvoicePage() {
         {canSell && dia?.carga && !dia.regreso ? (
           <form className="user-form" onSubmit={save}>
             <h2>Cobrar en ruta</h2>
+            <div style={{ padding: "0.6rem 0.75rem", borderRadius: 6, border: "1px solid var(--border)", marginBottom: "0.5rem" }}>
+              <p style={{ fontWeight: 700, fontSize: "0.88rem", marginBottom: "0.3rem" }}>¿La factura llevará CAI?</p>
+              <label style={{ display: "flex", alignItems: "center", gap: "0.4rem", marginBottom: "0.25rem" }}>
+                <input type="radio" name="lleva_cai_ruta" checked={!llevaCai} onChange={() => setLlevaCai(false)} />
+                <span>NO – Comprobante interno (por defecto)</span>
+              </label>
+              <label style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
+                <input type="radio" name="lleva_cai_ruta" checked={llevaCai} onChange={() => setLlevaCai(true)} />
+                <span>SÍ – Factura fiscal con CAI</span>
+              </label>
+            </div>
             <p className="perm-help">
               Total {lempiras(total)}. Pago {lempiras(pagado)}. Saldo {lempiras(saldo)}.
               {cliente?.credito_habilitado

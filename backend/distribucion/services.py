@@ -78,7 +78,7 @@ def _movimiento(tipo, linea, cantidad, nota, usuario):
 
 
 @transaction.atomic
-def regresar(carga, conteo, usuario):
+def regresar(carga, conteo, usuario, dejar_pendiente_gerencia=False):
     carga = _exigir_abierta(carga)
     lineas = list(CargaLinea.objects.select_for_update().filter(carga=carga).order_by("id"))
     if set(conteo) != {linea.id for linea in lineas}:
@@ -91,12 +91,13 @@ def regresar(carga, conteo, usuario):
         from facturacion.services import en_camion
 
         _despachado, _vendido, pendiente = en_camion(linea)
-        if regresado > pendiente:
+        pendiente_fisico = max(pendiente, Decimal("0"))
+        if regresado > pendiente_fisico:
             raise StockError("No puede regresar más de lo que sigue en el vehículo.")
-        danado = pendiente - regresado
+        danado = max(pendiente_fisico - regresado, Decimal("0"))
         RetornoLinea.objects.create(retorno=retorno, linea=linea, regresado=regresado, danado=danado)
-        if pendiente > 0:
-            _movimiento(TipoMovimiento.RETORNO, linea, pendiente, carga.vehiculo.nombre, usuario)
+        if pendiente_fisico > 0:
+            _movimiento(TipoMovimiento.RETORNO, linea, pendiente_fisico, carga.vehiculo.nombre, usuario)
         if danado > 0:
             _movimiento(
                 TipoMovimiento.SALIDA_DANADO,
@@ -105,4 +106,23 @@ def regresar(carga, conteo, usuario):
                 f"{carga.vehiculo.nombre} · dañado en ruta",
                 usuario,
             )
+    from .models import EstadoCarga, HistorialTransicion
+
+    estado_anterior = carga.estado
+    nuevo_estado = EstadoCarga.PENDIENTE_AUTORIZACION_CIERRE if dejar_pendiente_gerencia else EstadoCarga.CERRADA
+    carga.estado = nuevo_estado
+    carga.save(update_fields=["estado"])
+    HistorialTransicion.objects.create(
+        entidad="carga",
+        entidad_id=carga.id,
+        estado_anterior=estado_anterior or "",
+        estado_nuevo=nuevo_estado,
+        usuario=usuario,
+        origen="web",
+        observaciones=(
+            f"Retorno físico registrado (Retorno #{retorno.id}); pendiente autorización de Gerencia."
+            if dejar_pendiente_gerencia
+            else f"Regreso físico aprobado por bodega (Retorno #{retorno.id}). Vehículo liberado."
+        ),
+    )
     return retorno

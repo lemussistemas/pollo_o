@@ -41,12 +41,44 @@ class EstadoNota(models.TextChoices):
     VIGENTE = "vigente", "Vigente"
 
 
+class OrigenFactura(models.TextChoices):
+    WEB = "web", "Web"
+    ANDROID = "android", "Android"
+
+
+class EstadoSincronizacion(models.TextChoices):
+    SINCRONIZADA = "sincronizada", "Sincronizada"
+    FUERA_DE_ORDEN = "fuera_de_orden", "Fuera de orden"
+    CONFLICTO_INVENTARIO = "conflicto_inventario", "Conflicto de inventario"
+
+
 class Factura(models.Model):
     codigo = models.CharField("código", max_length=20, unique=True, blank=True)
+    mobile_uuid = models.UUIDField("UUID móvil", null=True, blank=True, unique=True)
+    origen = models.CharField("origen", max_length=16, choices=OrigenFactura.choices, default=OrigenFactura.WEB)
+    estado_sincronizacion = models.CharField(
+        "estado de sincronización",
+        max_length=24,
+        choices=EstadoSincronizacion.choices,
+        default=EstadoSincronizacion.SINCRONIZADA,
+    )
+    es_documento_fiscal = models.BooleanField("es documento fiscal", default=False)
+    lleva_cai = models.BooleanField("lleva CAI", default=False)
+    emitida_local_en = models.DateTimeField("emitida localmente en", null=True, blank=True)
+    secuencia_local = models.PositiveIntegerField("secuencia local", null=True, blank=True)
+    dispositivo_id = models.CharField("dispositivo", max_length=80, blank=True, default="")
+    vehiculo = models.ForeignKey(
+        "distribucion.Vehiculo",
+        related_name="facturas",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
     punto = models.ForeignKey("clientes.PuntoVenta", related_name="facturas", on_delete=models.PROTECT)
     cliente = models.ForeignKey("clientes.Cliente", related_name="facturas", on_delete=models.PROTECT)
     canal = models.CharField("canal", max_length=8, choices=CanalFactura.choices, default=CanalFactura.PDV)
     fecha = models.DateField("fecha")
+    fecha_vencimiento = models.DateField("fecha de vencimiento", null=True, blank=True)
     estado = models.CharField(
         "estado",
         max_length=16,
@@ -150,8 +182,25 @@ class FacturaLinea(models.Model):
         blank=True,
         on_delete=models.PROTECT,
     )
+    existencia_pos = models.ForeignKey(
+        "bodega.Existencia",
+        related_name="facturas_pos",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+    )
     cantidad = models.DecimalField("cantidad", max_digits=14, decimal_places=3)
+    codigo_articulo = models.CharField("código del artículo", max_length=32, blank=True, default="")
+    descripcion = models.CharField("descripción", max_length=160, blank=True, default="")
+    categoria_nombre = models.CharField("categoría", max_length=100, blank=True, default="")
+    unidad_medida = models.CharField("unidad de medida", max_length=8, blank=True, default="")
+    unidades = models.DecimalField("unidades", max_digits=14, decimal_places=3, default=0)
+    libras = models.DecimalField("libras", max_digits=14, decimal_places=3, default=0)
     precio = models.DecimalField("precio", max_digits=12, decimal_places=2)
+    descuento = models.DecimalField("descuento", max_digits=14, decimal_places=2, default=0)
+    tasa_impuesto = models.DecimalField("tasa ISV (%)", max_digits=5, decimal_places=2, default=0)
+    base_imponible = models.DecimalField("base imponible", max_digits=14, decimal_places=2, default=0)
+    impuesto_monto = models.DecimalField("ISV", max_digits=14, decimal_places=2, default=0)
     importe = models.DecimalField("importe", max_digits=14, decimal_places=2)
 
     class Meta:
@@ -159,8 +208,9 @@ class FacturaLinea(models.Model):
         constraints = [
             models.CheckConstraint(
                 condition=(
-                    Q(despacho_linea__isnull=False, carga_linea__isnull=True)
-                    | Q(despacho_linea__isnull=True, carga_linea__isnull=False)
+                    Q(despacho_linea__isnull=False, carga_linea__isnull=True, existencia_pos__isnull=True)
+                    | Q(despacho_linea__isnull=True, carga_linea__isnull=False, existencia_pos__isnull=True)
+                    | Q(despacho_linea__isnull=True, carga_linea__isnull=True, existencia_pos__isnull=False)
                 ),
                 name="factura_linea_un_origen",
             )
@@ -250,3 +300,105 @@ class NotaCreditoLinea(models.Model):
         ordering = ["id"]
         verbose_name = "línea de nota de crédito"
         verbose_name_plural = "líneas de nota de crédito"
+
+
+class IncidenteSincronizacion(models.Model):
+    mobile_uuid = models.UUIDField("UUID móvil", db_index=True)
+    vendedor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="incidentes_sincronizacion",
+    )
+    vehiculo = models.ForeignKey(
+        "distribucion.Vehiculo",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="incidentes_sincronizacion",
+    )
+    dispositivo_id = models.CharField("dispositivo", max_length=80, blank=True, default="")
+    secuencia_local = models.PositiveIntegerField("secuencia local", null=True, blank=True)
+    tipo_conflicto = models.CharField("tipo de conflicto", max_length=40, default="conflicto_inventario")
+    mensaje = models.TextField("mensaje")
+    payload_json = models.JSONField("payload recibido", default=dict)
+    resuelto = models.BooleanField("resuelto", default=False)
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+
+    class Meta:
+        ordering = ["-creado_en", "-id"]
+        verbose_name = "incidente de sincronización"
+        verbose_name_plural = "incidentes de sincronización"
+
+    def __str__(self):
+        return f"{self.mobile_uuid} · {self.tipo_conflicto}"
+
+
+class EstadoTurnoCaja(models.TextChoices):
+    ABIERTA = "abierta", "Abierta"
+    CERRADA = "cerrada", "Cerrada"
+
+
+class TurnoCaja(models.Model):
+    punto = models.ForeignKey("clientes.PuntoVenta", related_name="turnos_caja", on_delete=models.PROTECT)
+    usuario_apertura = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="cajas_abiertas",
+        on_delete=models.PROTECT,
+    )
+    fecha_apertura = models.DateTimeField("fecha de apertura", auto_now_add=True)
+    monto_inicial = models.DecimalField("fondo inicial (efectivo)", max_digits=14, decimal_places=2, default=0)
+    estado = models.CharField("estado", max_length=16, choices=EstadoTurnoCaja.choices, default=EstadoTurnoCaja.ABIERTA)
+    usuario_cierre = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        related_name="cajas_cerradas",
+        on_delete=models.SET_NULL,
+    )
+    fecha_cierre = models.DateTimeField("fecha de cierre", null=True, blank=True)
+    efectivo_esperado = models.DecimalField("efectivo esperado", max_digits=14, decimal_places=2, default=0)
+    efectivo_contado = models.DecimalField("efectivo contado (arqueo)", max_digits=14, decimal_places=2, null=True, blank=True)
+    transferencias_verificadas = models.DecimalField("transferencias bancarias", max_digits=14, decimal_places=2, default=0)
+    diferencia_efectivo = models.DecimalField("diferencia de efectivo", max_digits=14, decimal_places=2, default=0)
+    notas_cierre = models.TextField("notas de cierre", blank=True, default="")
+
+    class Meta:
+        ordering = ["-fecha_apertura", "-id"]
+        verbose_name = "turno de caja"
+        verbose_name_plural = "turnos de caja"
+
+    def __str__(self):
+        return f"Caja {self.punto.name} #{self.pk} ({self.get_estado_display()})"
+
+
+class MovimientoCaja(models.Model):
+    turno = models.ForeignKey(TurnoCaja, related_name="movimientos", on_delete=models.CASCADE)
+    tipo = models.CharField(
+        "tipo",
+        max_length=24,
+        choices=[
+            ("ingreso_venta", "Ingreso por venta"),
+            ("abono_cxc", "Abono de cliente (CxC)"),
+            ("egreso", "Egreso de caja"),
+        ],
+    )
+    forma = models.CharField("forma", max_length=20, choices=FormaPago.choices)
+    monto = models.DecimalField("monto", max_digits=14, decimal_places=2)
+    factura = models.ForeignKey(Factura, null=True, blank=True, on_delete=models.SET_NULL, related_name="movimientos_caja")
+    referencia = models.CharField("referencia", max_length=80, blank=True, default="")
+    nota = models.CharField("nota", max_length=200, blank=True, default="")
+    creado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="movimientos_caja",
+    )
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+
+    class Meta:
+        ordering = ["-creado_en", "-id"]
+        verbose_name = "movimiento de caja"
+        verbose_name_plural = "movimientos de caja"

@@ -1,236 +1,940 @@
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import type { FormEvent } from "react"
-import { Navigate } from "react-router-dom"
+import { Link, Navigate, useSearchParams } from "react-router-dom"
 
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
-import type { Vehiculo } from "../types.ts"
+import {
+  EncargosGerenciaPanel,
+  HistorialTransicionesPanel,
+  SolicitudesCargaPanel,
+} from "../components/WorkflowPanels.tsx"
 
-type Linea = {
+type FlotaItem = {
   id: number
-  producto_nombre: string
-  unidad: string
-  lote: string
-  fecha_vencimiento: string | null
-  cantidad: string
-  despachado: string
-  pendiente: string
+  codigo: string
+  nombre: string
+  tipo_label: string
+  ruta_predeterminada: string
+  ruta_predeterminada_label: string
+  ruta_autorizada: string
+  ruta_autorizada_label: string
+  modalidad_jornada: string
+  vendedor_id: number | null
+  vendedor_nombre: string
+  disponible: boolean
+  estado_flota: string
+  estado_flota_label: string
+  estado_color: string
+  carga_activa_id: number | null
+  solicitud_activa_id: number | null
+  hora_salida: string | null
+  hora_regreso: string | null
 }
 
-type Dia = {
-  vehiculos: Vehiculo[]
-  puntos: { id: number; code: string; name: string }[]
-  carga: { id: number; vehiculo_nombre: string; fecha: string; lineas: Linea[] } | null
-  despachos: {
+type CargaResumen = {
+  id: number
+  vehiculo_id: number
+  vehiculo_nombre: string
+  ruta_label: string
+  modalidad_label?: string
+  vendedor_nombre: string
+  fecha: string
+  estado_operativo: string
+  estado_label: string
+  regreso_declarado_en?: string | null
+  regreso_declarado_por_nombre?: string
+  declaracion_regreso?: { observaciones?: string } | null
+  lineas_count: number
+  total_cargado: string
+  total_sobrante: string
+  lineas: {
     id: number
-    punto: { id: number; name: string }
-    lineas: { id: number; producto_nombre: string; lote: string; unidad: string; cantidad: string }[]
+    producto_nombre: string
+    unidad: string
+    lote: string
+    cargado: string
+    despachado: string
+    vendido: string
+    sobrante: string
   }[]
 }
 
-function hoy() {
-  const now = new Date()
-  const month = String(now.getMonth() + 1).padStart(2, "0")
-  const day = String(now.getDate()).padStart(2, "0")
-  return `${now.getFullYear()}-${month}-${day}`
+type ChequeosData = {
+  pendiente_salida: CargaResumen[]
+  en_ruta: CargaResumen[]
+  pendiente_regreso: CargaResumen[]
+  flota: FlotaItem[]
+  vendedores?: { id: number; nombre: string }[]
+  ultimos_movimientos: CargaResumen[]
 }
 
-function fecha(value: string | null) {
-  if (!value) return ""
-  const [year, month, day] = value.slice(0, 10).split("-")
-  return `${day}/${month}/${year}`
+type DespachoPayload = {
+  vehiculos: { id: number; nombre: string }[]
+  puntos: { id: number; name: string }[]
+  carga: {
+    id: number
+    vehiculo_nombre: string
+    fecha: string
+    lineas: {
+      id: number
+      producto_nombre: string
+      unidad: string
+      lote: string
+      fecha_vencimiento: string | null
+      cantidad?: string
+      cargado?: string
+      despachado: string
+      pendiente: string
+    }[]
+  } | null
+  despachos: {
+    id: number
+    punto: { id: number; name: string }
+    lineas: { id: number; producto_nombre: string; unidad: string; lote: string; cantidad: string }[]
+  }[]
 }
 
-function cantidad(value: string, unidad: string) {
-  const amount = Number(value)
-  if (Number.isNaN(amount)) return value
-  return `${amount.toLocaleString("es-HN", { maximumFractionDigits: 3 })} ${unidad === "libra" ? "lb" : "und"}`
+function fmtDate(val: string | null | undefined) {
+  if (!val) return "—"
+  const [y, m, d] = val.slice(0, 10).split("-")
+  return `${d}/${m}/${y}`
+}
+
+function fmtQty(val: string | number, unidad: string) {
+  const n = Number(val)
+  return `${n.toLocaleString("es-HN", { maximumFractionDigits: 3 })} ${unidad === "libra" ? "LB" : "UN"}`
+}
+
+function fmtDateTime(val: string | null | undefined) {
+  if (!val) return "—"
+  return new Date(val).toLocaleString("es-HN", { dateStyle: "short", timeStyle: "short" })
+}
+
+type TrasladoPuntoPayload = {
+  ubicacion_actual_id: number
+  origenes_bodega: { id: number; codigo: string; nombre: string; tipo: string }[]
+  puntos: { id: number; code: string; name: string }[]
+  existencias: {
+    id: number
+    producto_id: number
+    producto_codigo: string
+    producto_nombre: string
+    unidad: string
+    lote: string
+    fecha_vencimiento: string | null
+    cantidad: string
+  }[]
+  ultimos_traslados: {
+    id: number
+    fecha: string
+    origen_nombre: string
+    producto_nombre: string
+    unidad: string
+    lote: string
+    cantidad: string
+    usuario_nombre: string
+    nota: string
+  }[]
 }
 
 export function DispatchPage() {
-  const { can } = useAuth()
-  const canSend = can("distribucion.despacho", "operate")
-  const [day, setDay] = useState(hoy)
-  const [vehicleId, setVehicleId] = useState("")
-  const [dia, setDia] = useState<Dia | null>(null)
-  const [puntoId, setPuntoId] = useState("")
+  const { user, can } = useAuth()
+  const [searchParams] = useSearchParams()
+  const allowed = can("distribucion.despacho") || can("distribucion.carga") || can("inventario.ingreso")
+  const canOperate = can("distribucion.despacho", "operate")
+  const canDirectTransfer = canOperate || can("inventario.ingreso", "operate")
+  const canApproveExit = can("distribucion.carga", "operate")
+  const isGerencia = user?.role?.code === "gerencia"
+
+  const initialTab = searchParams.get("tab") === "puntos" ? "puntos" : "flota"
+  const [tab, setTab] = useState<"flota" | "solicitudes" | "encargos" | "puntos" | "historial">(initialTab)
+  const [chequeos, setChequeos] = useState<ChequeosData | null>(null)
+  const [despachoData, setDespachoData] = useState<DespachoPayload | null>(null)
+  const [trasladoData, setTrasladoData] = useState<TrasladoPuntoPayload | null>(null)
+  // Origen unificado: "ub-<id>" (Bodega Principal / Cuarto Frío) o "veh-<id>" (Camión)
+  const [origenSel, setOrigenSel] = useState("")
+  const [vehiculoId, setVehiculoId] = useState("")
+  const [fecha, setFecha] = useState(() => new Date().toISOString().slice(0, 10))
+
+  const [puntoId, setPuntoId] = useState(() => searchParams.get("punto") || "")
   const [lineaId, setLineaId] = useState("")
-  const [amount, setAmount] = useState("")
+  const [existenciaId, setExistenciaId] = useState("")
+  const [cantidad, setCantidad] = useState("")
+  const [notaTraslado, setNotaTraslado] = useState("")
+
   const [error, setError] = useState("")
-  const [notice, setNotice] = useState("")
-  const [revision, setRevision] = useState(0)
+  const [success, setSuccess] = useState("")
+  const [saving, setSaving] = useState(false)
+
+  const loadChequeos = useCallback(async () => {
+    const data = await api<ChequeosData>("/api/distribucion/chequeos/")
+    setChequeos(data)
+    if (!vehiculoId && data.flota.length > 0) {
+      setVehiculoId(String(data.flota[0].id))
+    }
+  }, [vehiculoId])
+
+  const loadDespacho = useCallback(async () => {
+    if (!vehiculoId) return
+    const params = new URLSearchParams({ vehiculo: vehiculoId, fecha })
+    const data = await api<DespachoPayload>(`/api/distribucion/despachos/?${params.toString()}`)
+    setDespachoData(data)
+  }, [vehiculoId, fecha])
+
+  const loadTrasladoBodega = useCallback(async (ubId?: string) => {
+    const qs = ubId ? `?ubicacion_id=${ubId}` : ""
+    const data = await api<TrasladoPuntoPayload>(`/api/bodega/traslado-punto/${qs}`)
+    setTrasladoData(data)
+    setOrigenSel((prev) => prev || `ub-${data.ubicacion_actual_id}`)
+  }, [])
 
   useEffect(() => {
-    if (!can("distribucion.despacho")) return
-    let cancel = false
-    const params = new URLSearchParams()
-    if (vehicleId) params.set("vehiculo", vehicleId)
-    if (day) params.set("fecha", day)
-    const query = params.toString()
-    api<Dia>(`/api/distribucion/despachos/${query ? `?${query}` : ""}`)
-      .then((data) => {
-        if (cancel) return
-        setDia(data)
-        setVehicleId((current) => current || (data.vehiculos[0] ? String(data.vehiculos[0].id) : ""))
-      })
-      .catch((cause: unknown) => {
-        if (!cancel) setError(cause instanceof ApiError ? cause.message : "No se pudo leer el despacho.")
-      })
-    return () => {
-      cancel = true
+    if (!allowed) return
+    void loadChequeos().catch((e: unknown) =>
+      setError(e instanceof ApiError ? e.message : "No se pudieron cargar los chequeos."),
+    )
+    void loadTrasladoBodega().catch(() => {})
+  }, [allowed, loadChequeos, loadTrasladoBodega])
+
+  useEffect(() => {
+    if (!allowed || !vehiculoId) return
+    void loadDespacho().catch((e: unknown) =>
+      setError(e instanceof ApiError ? e.message : "No se pudo cargar el despacho."),
+    )
+  }, [allowed, vehiculoId, loadDespacho])
+
+  useEffect(() => {
+    if (!allowed) return
+    if (origenSel.startsWith("ub-")) {
+      void loadTrasladoBodega(origenSel.slice(3)).catch(() => {})
+    } else if (origenSel.startsWith("veh-")) {
+      setVehiculoId(origenSel.slice(4))
     }
-  }, [can, vehicleId, day, revision])
+  }, [allowed, origenSel, loadTrasladoBodega])
 
-  if (!can("distribucion.despacho")) return <Navigate to="/" replace />
+  if (!allowed) return <Navigate to="/" replace />
 
-  const pendientes = (dia?.carga?.lineas ?? []).filter((line) => Number(line.pendiente) > 0)
-
-  async function send(event: FormEvent) {
-    event.preventDefault()
-    if (!dia?.carga) return
+  async function onFinalizarRutaWeb(cargaItem: CargaResumen) {
+    setSaving(true)
     setError("")
-    setNotice("")
+    setSuccess("")
     try {
-      const saved = await api<Dia>("/api/distribucion/despachos/", {
+      await api(`/api/distribucion/cargas/${cargaItem.id}/finalizar-ruta/`, {
         method: "POST",
         body: JSON.stringify({
-          carga_id: dia.carga.id,
-          punto_id: Number(puntoId),
-          linea_id: Number(lineaId),
-          cantidad: amount,
+          observaciones: "Finalización declarada desde panel web.",
+          origen: "web",
         }),
       })
-      setDia(saved)
-      setAmount("")
-      setNotice("El producto quedó despachado a ese punto.")
-      setRevision((current) => current + 1)
-    } catch (cause) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo despachar.")
+      setSuccess(
+        `Ruta finalizada para ${cargaItem.vehiculo_nombre}. Ahora aparece en "Pendiente de chequeo de carga al regresar" para validación física de bodega.`,
+      )
+      await Promise.all([loadChequeos(), loadDespacho()])
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo declarar la finalización de ruta.")
+    } finally {
+      setSaving(false)
     }
   }
+
+  async function onApproveSalida(carga: CargaResumen) {
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      await api(`/api/distribucion/cargas/${carga.id}/aprobar-salida/`, { method: "POST" })
+      setSuccess(`Chequeo de salida aprobado para ${carga.vehiculo_nombre} (${fmtDate(carga.fecha)}). El camión está en ruta.`)
+      await Promise.all([loadChequeos(), loadDespacho()])
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo aprobar el chequeo de salida.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function onChangeSeller(vehId: number, nuevoVendedorId: string) {
+    setError("")
+    setSuccess("")
+    try {
+      await api(`/api/distribucion/vehiculos/${vehId}/`, {
+        method: "PATCH",
+        body: JSON.stringify({ vendedor: nuevoVendedorId ? Number(nuevoVendedorId) : null }),
+      })
+      setSuccess("Vendedor asignado al camión actualizado por Gerencia.")
+      await loadChequeos()
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo cambiar el vendedor del camión.")
+    }
+  }
+
+  async function onChangeRoute(vehId: number, nuevaRuta: string) {
+    setError("")
+    setSuccess("")
+    try {
+      await api(`/api/distribucion/vehiculos/${vehId}/`, {
+        method: "PATCH",
+        body: JSON.stringify({ ruta_predeterminada: nuevaRuta }),
+      })
+      setSuccess("Ruta predeterminada del camión actualizada por Gerencia.")
+      await loadChequeos()
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo cambiar la ruta.")
+    }
+  }
+
+  async function onDirectTransfer(event: FormEvent) {
+    event.preventDefault()
+    if (!puntoId || !existenciaId || Number(cantidad) <= 0) return
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      const res = await api<{
+        punto_nombre: string
+        producto_nombre: string
+        cantidad_trasladada: string
+      }>("/api/bodega/traslado-punto/", {
+        method: "POST",
+        body: JSON.stringify({
+          existencia_id: Number(existenciaId),
+          punto_id: Number(puntoId),
+          cantidad,
+          nota: notaTraslado,
+        }),
+      })
+      setCantidad("")
+      setExistenciaId("")
+      setNotaTraslado("")
+      setSuccess(
+        `Traslado directo completado: ${res.producto_nombre} (${res.cantidad_trasladada}) enviado a ${res.punto_nombre}. Ya está listo para facturar.`,
+      )
+      await loadTrasladoBodega(origenSel.startsWith("ub-") ? origenSel.slice(3) : undefined)
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo realizar el traslado directo.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function onDispatch(event: FormEvent) {
+    event.preventDefault()
+    if (!despachoData?.carga) return
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      const updated = await api<DespachoPayload>("/api/distribucion/despachos/", {
+        method: "POST",
+        body: JSON.stringify({
+          carga_id: despachoData.carga.id,
+          punto_id: Number(puntoId),
+          linea_id: Number(lineaId),
+          cantidad,
+        }),
+      })
+      setDespachoData(updated)
+      setCantidad("")
+      setLineaId("")
+      setSuccess("Mercadería enviada al punto de venta correctamente.")
+      await loadChequeos()
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo registrar el despacho.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const carga = despachoData?.carga
+  const availableLines = carga?.lineas.filter((l) => Number(l.pendiente) > 0) ?? []
+  const selectedExistencia = trasladoData?.existencias.find((ex) => String(ex.id) === existenciaId) ?? null
 
   return (
     <div className="page">
       <header className="page-head">
         <div>
-          <p className="eyebrow">Distribución</p>
-          <h1>Despacho a puntos</h1>
+          <p className="eyebrow">Distribución y chequeo de camiones</p>
+          <h1>Despacho y control de cargas</h1>
           <p className="lede">
-            La carga del vehículo se reparte entre Ruta foránea, Pulperías, Bodegas, Sala de ventas y OPL. Solo se
-            puede enviar lo que todavía va en el vehículo.
+            Cada camión pasa por chequeo de bodega antes de salir y al regresar. El sobrante que no se entrega siempre se descarga en bodega y deja el camión disponible.
           </p>
         </div>
       </header>
+
       {error ? (
         <p className="notice" role="alert">
           {error}
         </p>
       ) : null}
-      {notice ? <p className="ok">{notice}</p> : null}
-      <form className="filters">
-        <label>
-          Vehículo
-          <select value={vehicleId} onChange={(event) => setVehicleId(event.target.value)}>
-            {(dia?.vehiculos ?? []).map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.nombre}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Fecha
-          <input type="date" value={day} onChange={(event) => setDay(event.target.value)} />
-        </label>
-      </form>
-      <div className={canSend && dia?.carga ? "users-layout" : "users-layout single"}>
-        <section>
-          <div className="table-wrap">
-            <table>
-              <caption>{dia?.carga ? dia.carga.vehiculo_nombre : "Sin carga"}</caption>
-              <thead>
-                <tr>
-                  <th>Producto</th>
-                  <th>Lote</th>
-                  <th className="money">Cargado</th>
-                  <th className="money">Pendiente</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(dia?.carga?.lineas ?? []).map((line) => (
-                  <tr key={line.id}>
-                    <td>
-                      {line.producto_nombre}
-                      <span className="perm-help">{line.lote || "Sin lote"}{line.fecha_vencimiento ? ` · vence ${fecha(line.fecha_vencimiento)}` : ""}</span>
-                    </td>
-                    <td>{line.lote || "—"}</td>
-                    <td className="money">{cantidad(line.cantidad, line.unidad)}</td>
-                    <td className="money">{cantidad(line.pendiente, line.unidad)}</td>
-                  </tr>
+      {success ? <p className="success-banner">{success}</p> : null}
+
+      <div className="tabs-bar" style={{ marginBottom: "1rem" }}>
+        <button
+          type="button"
+          className={tab === "flota" ? "tab-btn tab-active" : "tab-btn"}
+          onClick={() => setTab("flota")}
+        >
+          Flota y Chequeos ({(chequeos?.pendiente_salida.length ?? 0) + (chequeos?.pendiente_regreso.length ?? 0)})
+        </button>
+        <button
+          type="button"
+          className={tab === "solicitudes" ? "tab-btn tab-active" : "tab-btn"}
+          onClick={() => setTab("solicitudes")}
+        >
+          Solicitudes de carga
+        </button>
+        <button
+          type="button"
+          className={tab === "encargos" ? "tab-btn tab-active" : "tab-btn"}
+          onClick={() => setTab("encargos")}
+        >
+          Encargos de Gerencia
+        </button>
+        <button
+          type="button"
+          className={tab === "puntos" ? "tab-btn tab-active" : "tab-btn"}
+          onClick={() => setTab("puntos")}
+        >
+          Despacho a puntos
+        </button>
+        <button
+          type="button"
+          className={tab === "historial" ? "tab-btn tab-active" : "tab-btn"}
+          onClick={() => setTab("historial")}
+        >
+          Historial
+        </button>
+      </div>
+
+      {tab === "solicitudes" ? <SolicitudesCargaPanel onUpdated={loadChequeos} /> : null}
+      {tab === "encargos" ? <EncargosGerenciaPanel onUpdated={loadChequeos} /> : null}
+      {tab === "historial" ? <HistorialTransicionesPanel /> : null}
+
+      {tab === "flota" ? (
+        <>
+          {/* Estado único de toda la flota */}
+          {chequeos ? (
+            <section className="panel">
+              <h2>Estado actual de la flota y rutas autorizadas</h2>
+              <p className="perm-help" style={{ marginBottom: "0.75rem" }}>
+                Cada vehículo muestra un único estado operativo sin contradicciones. Al finalizar ruta desde Android o web pasa a chequeo físico de regreso y solo vuelve a Disponible cuando Bodega cierra su descarga.
+              </p>
+              <div className="kpi-strip">
+                {chequeos.flota.map((v) => (
+                  <div
+                    key={v.id}
+                    className={
+                      v.disponible
+                        ? "kpi-box"
+                        : v.estado_color === "amber" || v.estado_color === "yellow"
+                          ? "kpi-box kpi-gold"
+                          : "kpi-box kpi-red"
+                    }
+                  >
+                    <p className="kpi-label">{v.nombre}</p>
+                    <div style={{ margin: "0.35rem 0" }}>
+                      <span
+                        className={
+                          v.disponible
+                            ? "badge-pill badge-ok"
+                            : v.estado_color === "amber" || v.estado_color === "yellow"
+                              ? "badge-pill badge-warn"
+                              : "badge-pill badge-info"
+                        }
+                      >
+                        {v.estado_flota_label}
+                      </span>
+                    </div>
+                    <p className="perm-help">Ruta autorizada: <strong>{v.ruta_autorizada_label}</strong></p>
+                    {v.hora_salida ? <p className="perm-help">Salida: {fmtDateTime(v.hora_salida)}</p> : null}
+                    {v.hora_regreso ? <p className="perm-help">Regreso declarado: {fmtDateTime(v.hora_regreso)}</p> : null}
+                    {isGerencia ? (
+                      <>
+                        <label style={{ marginTop: "0.4rem", display: "block" }}>
+                          <span className="perm-help">Vendedor asignado</span>
+                          <select
+                            value={v.vendedor_id ? String(v.vendedor_id) : ""}
+                            onChange={(e) => void onChangeSeller(v.id, e.target.value)}
+                          >
+                            <option value="">Sin asignar</option>
+                            {(chequeos.vendedores ?? []).map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {s.nombre}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label style={{ marginTop: "0.35rem", display: "block" }}>
+                          <span className="perm-help">Ruta predeterminada</span>
+                          <select
+                            value={v.ruta_predeterminada}
+                            onChange={(e) => void onChangeRoute(v.id, e.target.value)}
+                          >
+                            <option value="olanchito">Olanchito</option>
+                            <option value="valle_arriba">Valle Arriba</option>
+                          </select>
+                        </label>
+                      </>
+                    ) : (
+                      <p className="perm-help">Vendedor: {v.vendedor_nombre}</p>
+                    )}
+                  </div>
                 ))}
-                {!dia?.carga ? (
-                  <tr>
-                    <td colSpan={4}>Este vehículo no tiene carga en esa fecha.</td>
-                  </tr>
-                ) : null}
-              </tbody>
-            </table>
-          </div>
-          {(dia?.despachos ?? []).map((item) => (
-            <div key={item.id} className="table-wrap stack-table">
+              </div>
+            </section>
+          ) : null}
+
+          {/* Tabla 1: Pendiente de chequeo de carga antes de salir */}
+          <section className="panel">
+            <h2>1. Pendiente de chequeo de carga antes de salir ({chequeos?.pendiente_salida.length ?? 0})</h2>
+            <p className="perm-help" style={{ marginBottom: "0.75rem" }}>
+              Personal de bodega verifica físicamente el producto cargado y aprueba la salida del camión.
+            </p>
+            <div className="table-scroll">
               <table>
-                <caption>{item.punto.name}</caption>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Fecha</th>
+                    <th>Camión</th>
+                    <th>Ruta</th>
+                    <th>Vendedor</th>
+                    <th>Productos cargados</th>
+                    <th>Acción</th>
+                  </tr>
+                </thead>
                 <tbody>
-                  {item.lineas.map((line) => (
-                    <tr key={line.id}>
+                  {!chequeos || chequeos.pendiente_salida.length === 0 ? (
+                    <tr>
+                      <td colSpan={7}>No hay camiones pendientes de chequeo antes de salir.</td>
+                    </tr>
+                  ) : (
+                    chequeos.pendiente_salida.map((c, idx) => (
+                      <tr key={c.id}>
+                        <td className="muted">{idx + 1}</td>
+                        <td>{fmtDate(c.fecha)}</td>
+                        <td>
+                          <strong>{c.vehiculo_nombre}</strong>
+                        </td>
+                        <td>{c.ruta_label}</td>
+                        <td>{c.vendedor_nombre}</td>
+                        <td>
+                          {c.lineas.map((l) => (
+                            <div key={l.id} className="perm-help">
+                              {l.producto_nombre} ({fmtQty(l.cargado, l.unidad)})
+                            </div>
+                          ))}
+                        </td>
+                        <td>
+                          {canApproveExit ? (
+                            <button
+                              type="button"
+                              className="button"
+                              disabled={saving}
+                              onClick={() => void onApproveSalida(c)}
+                            >
+                              Aprobar salida
+                            </button>
+                          ) : (
+                            <span className="badge-pill badge-warn">Esperando bodega</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          {/* Tabla 2: Vehículos actualmente en ruta */}
+          <section className="panel">
+            <h2>2. Vehículos en ruta ({chequeos?.en_ruta.length ?? 0})</h2>
+            <p className="perm-help" style={{ marginBottom: "0.75rem" }}>
+              Camiones despachados que aún están trabajando su ruta. Cuando el vendedor presiona "Finalizar ruta" en Android (o aquí), pasan a chequeo físico de regreso.
+            </p>
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Fecha</th>
+                    <th>Camión</th>
+                    <th>Ruta / Modalidad</th>
+                    <th>Vendedor</th>
+                    <th>Sobrante actual en camión</th>
+                    <th>Acción</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {!chequeos || chequeos.en_ruta.length === 0 ? (
+                    <tr>
+                      <td colSpan={7}>No hay camiones activos en ruta en este momento.</td>
+                    </tr>
+                  ) : (
+                    chequeos.en_ruta.map((c, idx) => (
+                      <tr key={c.id}>
+                        <td className="muted">{idx + 1}</td>
+                        <td>{fmtDate(c.fecha)}</td>
+                        <td><strong>{c.vehiculo_nombre}</strong></td>
+                        <td>
+                          <div>{c.ruta_label}</div>
+                          {c.modalidad_label ? <div className="perm-help">{c.modalidad_label}</div> : null}
+                        </td>
+                        <td>{c.vendedor_nombre}</td>
+                        <td>
+                          {c.lineas.map((l) => (
+                            <div key={l.id} className="perm-help">
+                              {l.producto_nombre}: <strong>{fmtQty(l.sobrante, l.unidad)}</strong> sobrante
+                            </div>
+                          ))}
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            className="button button-quiet"
+                            disabled={saving}
+                            onClick={() => void onFinalizarRutaWeb(c)}
+                          >
+                            Declarar fin de ruta
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          {/* Tabla 3: Pendiente de chequeo de carga al regresar */}
+          <section className="panel">
+            <h2>3. Pendiente de chequeo de carga al regresar ({chequeos?.pendiente_regreso.length ?? 0})</h2>
+            <p className="perm-help" style={{ marginBottom: "0.75rem" }}>
+              Rutas finalizadas por el vendedor (desde Android o web). Bodega debe verificar físicamente el sobrante/dañado para cerrar la carga y liberar el camión a Disponible.
+            </p>
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Fecha</th>
+                    <th>Camión</th>
+                    <th>Ruta / Regreso declarado</th>
+                    <th>Vendedor</th>
+                    <th>Sobrante esperado en camión</th>
+                    <th>Acción</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {!chequeos || chequeos.pendiente_regreso.length === 0 ? (
+                    <tr>
+                      <td colSpan={7}>No hay camiones esperando chequeo físico de regreso.</td>
+                    </tr>
+                  ) : (
+                    chequeos.pendiente_regreso.map((c, idx) => (
+                      <tr key={c.id}>
+                        <td className="muted">{idx + 1}</td>
+                        <td>{fmtDate(c.fecha)}</td>
+                        <td>
+                          <strong>{c.vehiculo_nombre}</strong>
+                        </td>
+                        <td>
+                          <div>{c.ruta_label}</div>
+                          {c.regreso_declarado_en ? (
+                            <div className="perm-help">Declarado: {fmtDateTime(c.regreso_declarado_en)}</div>
+                          ) : null}
+                          {c.declaracion_regreso?.observaciones ? (
+                            <div className="perm-help">Obs: {c.declaracion_regreso.observaciones}</div>
+                          ) : null}
+                        </td>
+                        <td>{c.vendedor_nombre}</td>
+                        <td>
+                          {c.lineas.map((l) => (
+                            <div key={l.id} className="perm-help">
+                              {l.producto_nombre}:{" "}
+                              <strong style={Number(l.sobrante) < 0 ? { color: "#b91c1c" } : undefined}>
+                                {Number(l.sobrante) < 0 ? "0 LB (desfase offline)" : `${fmtQty(l.sobrante, l.unidad)} sobrante`}
+                              </strong>
+                            </div>
+                          ))}
+                        </td>
+                        <td>
+                          <Link
+                            to={`/regreso?vehiculo=${c.vehiculo_id}&fecha=${c.fecha}`}
+                            className="button"
+                          >
+                            Chequear regreso
+                          </Link>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </>
+      ) : null}
+
+      {tab === "puntos" ? (
+      <section className="panel">
+        <h2>Despacho y traslado directo a Puntos de Venta</h2>
+        <p className="perm-help" style={{ marginBottom: "0.85rem" }}>
+          Elige <strong>Bodega Principal</strong> o <strong>Cuarto Frío</strong> para trasladar producto directamente a un Punto de Venta en un solo paso, o selecciona un <strong>Vehículo</strong> para despachar desde un camión.
+        </p>
+        <div className="filter-grid" style={{ marginBottom: "1rem" }}>
+          <label>
+            Origen (Bodega, Cuarto Frío o Vehículo) *
+            <select
+              value={origenSel}
+              onChange={(e) => {
+                setOrigenSel(e.target.value)
+                setExistenciaId("")
+                setLineaId("")
+                setCantidad("")
+              }}
+            >
+              <optgroup label="Ubicaciones de Bodega (Traslado directo)">
+                {(trasladoData?.origenes_bodega ?? []).map((u) => (
+                  <option key={`ub-${u.id}`} value={`ub-${u.id}`}>
+                    {u.nombre}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Vehículos en distribución">
+                {(chequeos?.flota ?? []).map((v) => (
+                  <option key={`veh-${v.id}`} value={`veh-${v.id}`}>
+                    {v.nombre} ({v.ruta_predeterminada_label})
+                  </option>
+                ))}
+              </optgroup>
+            </select>
+          </label>
+          {origenSel.startsWith("veh-") ? (
+            <label>
+              Fecha de la carga
+              <input type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} />
+            </label>
+          ) : null}
+        </div>
+
+        {origenSel.startsWith("ub-") ? (
+          <div className="stack">
+            {canDirectTransfer ? (
+              <form className="filter-grid" onSubmit={onDirectTransfer}>
+                <label>
+                  Punto de venta destino *
+                  <select value={puntoId} onChange={(e) => setPuntoId(e.target.value)} required>
+                    <option value="">Elige un punto de venta…</option>
+                    {(trasladoData?.puntos ?? []).map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Producto disponible en origen *
+                  <select value={existenciaId} onChange={(e) => setExistenciaId(e.target.value)} required>
+                    <option value="">Elige un producto…</option>
+                    {(trasladoData?.existencias ?? []).map((ex) => (
+                      <option key={ex.id} value={ex.id}>
+                        {ex.producto_codigo ? `[${ex.producto_codigo}] ` : ""}
+                        {ex.producto_nombre} {ex.lote ? `· Lote ${ex.lote}` : ""} (Disp: {fmtQty(ex.cantidad, ex.unidad)})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Cantidad a trasladar *
+                  <input
+                    type="number"
+                    step="0.001"
+                    min="0.001"
+                    max={selectedExistencia ? Number(selectedExistencia.cantidad) : undefined}
+                    value={cantidad}
+                    onChange={(e) => setCantidad(e.target.value)}
+                    placeholder="0"
+                    required
+                  />
+                </label>
+                <label>
+                  Observación (opcional)
+                  <input
+                    value={notaTraslado}
+                    onChange={(e) => setNotaTraslado(e.target.value)}
+                    placeholder="Ej. Reposición sala de ventas"
+                  />
+                </label>
+                <div style={{ display: "flex", alignItems: "flex-end" }}>
+                  <button
+                    type="submit"
+                    className="button"
+                    disabled={saving || !trasladoData || trasladoData.existencias.length === 0}
+                  >
+                    {saving ? "Trasladando…" : "Trasladar directo al punto"}
+                  </button>
+                </div>
+              </form>
+            ) : null}
+            {trasladoData && trasladoData.existencias.length === 0 ? (
+              <p className="perm-help">No hay existencias disponibles en la ubicación de bodega seleccionada.</p>
+            ) : null}
+
+            <div>
+              <h3 style={{ marginBottom: "0.5rem" }}>Últimos traslados directos registrados (Kárdex)</h3>
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>Fecha</th>
+                      <th>Origen</th>
+                      <th>Producto</th>
+                      <th>Lote</th>
+                      <th className="num">Cantidad</th>
+                      <th>Despachado por</th>
+                      <th>Detalle</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {!trasladoData || trasladoData.ultimos_traslados.length === 0 ? (
+                      <tr>
+                        <td colSpan={8}>Aún no hay traslados directos registrados.</td>
+                      </tr>
+                    ) : (
+                      trasladoData.ultimos_traslados.map((t, idx) => (
+                        <tr key={t.id}>
+                          <td className="muted">{idx + 1}</td>
+                          <td>{fmtDateTime(t.fecha)}</td>
+                          <td><span className="badge-pill badge-info">{t.origen_nombre}</span></td>
+                          <td><strong>{t.producto_nombre}</strong></td>
+                          <td>{t.lote || "—"}</td>
+                          <td className="num"><strong>{fmtQty(t.cantidad, t.unidad)}</strong></td>
+                          <td>{t.usuario_nombre || "—"}</td>
+                          <td>{t.nota || "—"}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        ) : carga ? (
+          <div className="stack">
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Producto</th>
+                    <th>Lote / Vence</th>
+                    <th className="num">Cargado</th>
+                    <th className="num">Despachado</th>
+                    <th className="num">Sobrante en camión</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {carga.lineas.map((l) => (
+                    <tr key={l.id}>
                       <td>
-                        {line.producto_nombre}
-                        {line.lote ? <span className="perm-help">{line.lote}</span> : null}
+                        <strong>{l.producto_nombre}</strong>
                       </td>
-                      <td className="money">{cantidad(line.cantidad, line.unidad)}</td>
+                      <td>
+                        {l.lote || "—"}
+                        {l.fecha_vencimiento ? <div className="perm-help">Vence {fmtDate(l.fecha_vencimiento)}</div> : null}
+                      </td>
+                      <td className="num">{fmtQty(l.cantidad ?? l.cargado ?? 0, l.unidad)}</td>
+                      <td className="num">{fmtQty(l.despachado, l.unidad)}</td>
+                      <td className="num">
+                        <strong>{fmtQty(l.pendiente, l.unidad)}</strong>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
-          ))}
-        </section>
-        {canSend && dia?.carga ? (
-          <form className="user-form" onSubmit={send}>
-            <h2>Enviar a un punto</h2>
-            <label>
-              Punto
-              <select required value={puntoId} onChange={(event) => setPuntoId(event.target.value)}>
-                <option value="">Elige un punto</option>
-                {(dia.puntos ?? []).map((point) => (
-                  <option key={point.id} value={point.id}>
-                    {point.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              En el vehículo
-              <select required value={lineaId} onChange={(event) => setLineaId(event.target.value)}>
-                <option value="">Elige un producto</option>
-                {pendientes.map((line) => (
-                  <option key={line.id} value={line.id}>
-                    {line.producto_nombre}
-                    {line.lote ? ` · ${line.lote}` : ""} · pendiente {cantidad(line.pendiente, line.unidad)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Cantidad
-              <input required inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="0" />
-            </label>
-            <button type="submit" className="button" disabled={pendientes.length === 0}>
-              Despachar
-            </button>
-          </form>
-        ) : null}
-      </div>
+
+            {canOperate && availableLines.length > 0 ? (
+              <form className="filter-grid" onSubmit={onDispatch}>
+                <label>
+                  Punto de venta destino *
+                  <select value={puntoId} onChange={(e) => setPuntoId(e.target.value)} required>
+                    <option value="">Elige un punto…</option>
+                    {despachoData?.puntos.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Producto sobrante en camión *
+                  <select value={lineaId} onChange={(e) => setLineaId(e.target.value)} required>
+                    <option value="">Elige un producto…</option>
+                    {availableLines.map((l) => (
+                      <option key={l.id} value={l.id}>
+                        {l.producto_nombre} (Sobrante: {fmtQty(l.pendiente, l.unidad)})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Cantidad a enviar *
+                  <input
+                    type="number"
+                    step="0.001"
+                    min="0.001"
+                    value={cantidad}
+                    onChange={(e) => setCantidad(e.target.value)}
+                    placeholder="0"
+                    required
+                  />
+                </label>
+                <button type="submit" className="button" disabled={saving}>
+                  {saving ? "Enviando…" : "Enviar al punto"}
+                </button>
+              </form>
+            ) : null}
+
+            {despachoData && despachoData.despachos.length > 0 ? (
+              <div>
+                <h3 style={{ marginBottom: "0.5rem" }}>Mercadería ya enviada a puntos en esta carga</h3>
+                <div className="table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Punto de venta</th>
+                        <th>Producto</th>
+                        <th>Lote</th>
+                        <th className="num">Cantidad enviada</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {despachoData.despachos.flatMap((d) =>
+                        d.lineas.map((l) => (
+                          <tr key={`${d.id}-${l.id}`}>
+                            <td>
+                              <strong>{d.punto.name}</strong>
+                            </td>
+                            <td>{l.producto_nombre}</td>
+                            <td>{l.lote || "—"}</td>
+                            <td className="num">{fmtQty(l.cantidad, l.unidad)}</td>
+                          </tr>
+                        )),
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        ) : (
+          <p className="perm-help">No hay carga registrada para este camión en la fecha seleccionada.</p>
+        )}
+      </section>
+      ) : null}
     </div>
   )
 }

@@ -5,7 +5,17 @@ from django.contrib.auth import get_user_model
 from django.utils import timezone
 from rest_framework import serializers
 
-from .models import Cliente, DiaRuta, Equipo, EstadoEquipo, PuntoVenta
+from .models import (
+    Cliente,
+    DiaRuta,
+    Equipo,
+    EstadoEquipo,
+    EstadoSolicitudCredito,
+    PuntoVenta,
+    RutaCliente,
+    SolicitudCredito,
+    ZonaCliente,
+)
 
 User = get_user_model()
 CREDIT_FIELDS = ("credito_habilitado", "limite_credito")
@@ -67,10 +77,14 @@ class EquipoSerializer(serializers.ModelSerializer):
 class ClienteSerializer(serializers.ModelSerializer):
     punto = PuntoSerializer(read_only=True)
     vendedor = VendedorBriefSerializer(read_only=True)
+    creado_por = VendedorBriefSerializer(read_only=True)
+    actualizado_por = VendedorBriefSerializer(read_only=True)
     credito_autorizado_por = VendedorBriefSerializer(read_only=True)
     equipos = EquipoSerializer(many=True, read_only=True)
     es_nuevo = serializers.SerializerMethodField()
     dia_ruta_label = serializers.CharField(source="get_dia_ruta_display", read_only=True)
+    zona_label = serializers.CharField(source="get_zona_display", read_only=True)
+    ruta_label = serializers.CharField(source="get_ruta_display", read_only=True)
 
     class Meta:
         model = Cliente
@@ -80,6 +94,10 @@ class ClienteSerializer(serializers.ModelSerializer):
             "nombre",
             "rtn",
             "telefono",
+            "zona",
+            "zona_label",
+            "ruta",
+            "ruta_label",
             "direccion",
             "punto",
             "dia_ruta",
@@ -94,7 +112,10 @@ class ClienteSerializer(serializers.ModelSerializer):
             "notas",
             "activo",
             "es_nuevo",
+            "creado_por",
+            "actualizado_por",
             "creado_en",
+            "actualizado_en",
             "equipos",
         )
 
@@ -120,6 +141,8 @@ class ClienteWriteSerializer(serializers.ModelSerializer):
             "nombre",
             "rtn",
             "telefono",
+            "zona",
+            "ruta",
             "direccion",
             "punto_id",
             "dia_ruta",
@@ -135,6 +158,8 @@ class ClienteWriteSerializer(serializers.ModelSerializer):
             "dia_ruta": {"required": False, "allow_blank": True},
             "rtn": {"required": False, "allow_blank": True},
             "telefono": {"required": False, "allow_blank": True},
+            "zona": {"required": False, "allow_blank": True},
+            "ruta": {"required": False, "allow_blank": True},
             "direccion": {"required": False, "allow_blank": True},
             "notas": {"required": False, "allow_blank": True},
             "credito_habilitado": {"required": False},
@@ -149,6 +174,21 @@ class ClienteWriteSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("El nombre es obligatorio.")
         return value
 
+    def validate_telefono(self, value):
+        return (value or "").strip()
+
+    def validate_zona(self, value):
+        cleaned = (value or "").strip()
+        if cleaned and cleaned not in ZonaCliente.values:
+            raise serializers.ValidationError("Selecciona una zona válida (24 de Mayo o Tierra Blanca).")
+        return cleaned
+
+    def validate_ruta(self, value):
+        cleaned = (value or "").strip()
+        if cleaned and cleaned not in RutaCliente.values:
+            raise serializers.ValidationError("Selecciona una ruta válida (Olanchito o Valle Arriba).")
+        return cleaned
+
     def validate_dia_ruta(self, value):
         if value and value not in DiaRuta.values:
             raise serializers.ValidationError("Ese día de ruta no existe.")
@@ -157,10 +197,27 @@ class ClienteWriteSerializer(serializers.ModelSerializer):
     def validate(self, attrs):
         user = self.context["request"].user
         instance = self.instance
+
+        telefono = attrs.get("telefono", instance.telefono if instance else "")
+        zona = attrs.get("zona", instance.zona if instance else "")
+        ruta = attrs.get("ruta", instance.ruta if instance else "")
+
+        if instance is None:
+            if not telefono:
+                raise serializers.ValidationError({"telefono": "El número de teléfono es obligatorio."})
+            if not zona:
+                raise serializers.ValidationError({"zona": "La zona es obligatoria."})
+            if not ruta:
+                raise serializers.ValidationError({"ruta": "La ruta es obligatoria."})
+        else:
+            if "telefono" in attrs and not telefono:
+                raise serializers.ValidationError({"telefono": "El número de teléfono es obligatorio."})
+
         latitud = attrs.get("latitud", instance.latitud if instance else None)
         longitud = attrs.get("longitud", instance.longitud if instance else None)
         pair_or_empty(latitud, longitud, "Ubicación del cliente")
 
+        punto = attrs.get("punto", instance.punto if instance else None)
         current_enabled = instance.credito_habilitado if instance else False
         current_limit = instance.limite_credito if instance else None
         next_enabled = attrs.get("credito_habilitado", current_enabled)
@@ -168,29 +225,41 @@ class ClienteWriteSerializer(serializers.ModelSerializer):
         credit_changed = next_enabled != current_enabled or next_limit != current_limit
         if credit_changed and not user.has_access("clientes.credito", "operate"):
             raise serializers.ValidationError("Solo gerencia puede autorizar o quitar el crédito.")
+        if next_enabled and punto is not None and punto.code == "ruta_foranea":
+            raise serializers.ValidationError(
+                "Ruta foránea solo permite ventas de contado; no se puede habilitar crédito."
+            )
         if next_enabled and (next_limit is None or next_limit <= 0):
             raise serializers.ValidationError({"limite_credito": "Indica un límite de crédito mayor que cero."})
         if not next_enabled:
             attrs["limite_credito"] = None
+
+        if user.access_map().get("clientes.gestionar") == "own":
+            attrs["vendedor"] = user
+
         attrs["_credit_changed"] = credit_changed
         return attrs
 
     def create(self, validated_data):
         credit_changed = validated_data.pop("_credit_changed", False)
+        user = self.context["request"].user
         cliente = Cliente(**validated_data)
-        cliente.creado_por = self.context["request"].user
+        cliente.creado_por = user
+        cliente.actualizado_por = user
         if credit_changed:
-            cliente.credito_autorizado_por = self.context["request"].user
+            cliente.credito_autorizado_por = user
             cliente.credito_autorizado_en = timezone.now()
         cliente.save()
         return cliente
 
     def update(self, instance, validated_data):
         credit_changed = validated_data.pop("_credit_changed", False)
+        user = self.context["request"].user
         for field, value in validated_data.items():
             setattr(instance, field, value)
+        instance.actualizado_por = user
         if credit_changed:
-            instance.credito_autorizado_por = self.context["request"].user
+            instance.credito_autorizado_por = user
             instance.credito_autorizado_en = timezone.now()
         instance.save()
         return instance
@@ -245,4 +314,61 @@ class EquipoWriteSerializer(serializers.ModelSerializer):
                     raise serializers.ValidationError(
                         "La ubicación quedó cerrada cuando se retiró el equipo."
                     )
+        return attrs
+
+
+class SolicitudCreditoSerializer(serializers.ModelSerializer):
+    cliente_id = serializers.IntegerField(read_only=True)
+    cliente_nombre = serializers.CharField(source="cliente.nombre", read_only=True)
+    cliente_codigo = serializers.CharField(source="cliente.codigo", read_only=True)
+    cliente_punto = serializers.CharField(source="cliente.punto.name", read_only=True)
+    solicitado_por = VendedorBriefSerializer(read_only=True)
+    resuelto_por = VendedorBriefSerializer(read_only=True)
+    estado_label = serializers.CharField(source="get_estado_display", read_only=True)
+
+    class Meta:
+        model = SolicitudCredito
+        fields = (
+            "id",
+            "cliente_id",
+            "cliente_nombre",
+            "cliente_codigo",
+            "cliente_punto",
+            "solicitado_por",
+            "monto_solicitado",
+            "motivo",
+            "estado",
+            "estado_label",
+            "resuelto_por",
+            "resuelto_en",
+            "comentario_gerencia",
+            "creado_en",
+        )
+
+
+class SolicitudCreditoCreateSerializer(serializers.ModelSerializer):
+    cliente_id = serializers.PrimaryKeyRelatedField(source="cliente", queryset=Cliente.objects.select_related("punto"))
+
+    class Meta:
+        model = SolicitudCredito
+        fields = ("cliente_id", "monto_solicitado", "motivo")
+
+    def validate_monto_solicitado(self, value):
+        if value <= Decimal("0"):
+            raise serializers.ValidationError("El monto solicitado debe ser mayor que cero.")
+        return value
+
+    def validate(self, attrs):
+        user = self.context["request"].user
+        cliente = attrs["cliente"]
+        if not cliente.activo:
+            raise serializers.ValidationError("El cliente no está activo.")
+        if cliente.punto.code == "ruta_foranea":
+            raise serializers.ValidationError(
+                "Ruta foránea solo permite ventas de contado; no se puede solicitar crédito."
+            )
+        if user.access_map().get("clientes.ver") == "own" and cliente.vendedor_id != user.id:
+            raise serializers.ValidationError("Solo puedes solicitar crédito para tus propios clientes.")
+        if SolicitudCredito.objects.filter(cliente=cliente, estado=EstadoSolicitudCredito.PENDIENTE).exists():
+            raise serializers.ValidationError("Este cliente ya tiene una solicitud de crédito pendiente.")
         return attrs

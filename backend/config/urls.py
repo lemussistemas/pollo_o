@@ -28,6 +28,7 @@ urlpatterns = [
     path("api/", include("bodega.urls")),
     path("api/", include("distribucion.urls")),
     path("api/", include("facturacion.urls")),
+    path("api/mobile/v1/", include("mobile_api.urls")),
 ]
 
 if settings.DEBUG:
