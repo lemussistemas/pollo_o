@@ -10,6 +10,16 @@ import {
   SolicitudesCargaPanel,
 } from "../components/WorkflowPanels.tsx"
 
+type RutaCatalogo = {
+  id: number
+  codigo: string
+  nombre: string
+  descripcion: string
+  activa: boolean
+  vehiculos_asignados: { id: number; nombre: string }[]
+  tiene_historial: boolean
+}
+
 type FlotaItem = {
   id: number
   codigo: string
@@ -167,6 +177,19 @@ export function DispatchPage() {
   const [success, setSuccess] = useState("")
   const [saving, setSaving] = useState(false)
 
+  // Gestión de rutas (solo Gerencia)
+  const [rutas, setRutas] = useState<RutaCatalogo[]>([])
+  const [showRutasModal, setShowRutasModal] = useState(false)
+  const [nuevaRutaNombre, setNuevaRutaNombre] = useState("")
+  const [nuevaRutaDesc, setNuevaRutaDesc] = useState("")
+  const [rutaModalError, setRutaModalError] = useState("")
+  const [rutaSaving, setRutaSaving] = useState(false)
+
+  const loadRutas = useCallback(async () => {
+    const data = await api<RutaCatalogo[]>("/api/distribucion/rutas/")
+    setRutas(data)
+  }, [])
+
   const loadChequeos = useCallback(async () => {
     const data = await api<ChequeosData>("/api/distribucion/chequeos/")
     setChequeos(data)
@@ -194,8 +217,9 @@ export function DispatchPage() {
     void loadChequeos().catch((e: unknown) =>
       setError(e instanceof ApiError ? e.message : "No se pudieron cargar los chequeos."),
     )
+    void loadRutas().catch(() => {})
     void loadTrasladoBodega().catch(() => {})
-  }, [allowed, loadChequeos, loadTrasladoBodega])
+  }, [allowed, loadChequeos, loadRutas, loadTrasladoBodega])
 
   useEffect(() => {
     if (!allowed || !vehiculoId) return
@@ -415,7 +439,22 @@ export function DispatchPage() {
           {/* Estado único de toda la flota */}
           {chequeos ? (
             <section className="panel">
-              <h2>Estado actual de la flota y rutas autorizadas</h2>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
+                <h2 style={{ margin: 0 }}>Estado actual de la flota y rutas autorizadas</h2>
+                {isGerencia ? (
+                  <button
+                    type="button"
+                    className="button button-quiet"
+                    onClick={() => {
+                      setRutaModalError("")
+                      setShowRutasModal(true)
+                      void loadRutas()
+                    }}
+                  >
+                    + Gestionar rutas
+                  </button>
+                ) : null}
+              </div>
               <p className="perm-help" style={{ marginBottom: "0.75rem" }}>
                 Cada vehículo muestra un único estado operativo sin contradicciones. Al finalizar ruta desde Android o web pasa a chequeo físico de regreso y solo vuelve a Disponible cuando Bodega cierra su descarga.
               </p>
@@ -470,8 +509,20 @@ export function DispatchPage() {
                             value={v.ruta_predeterminada}
                             onChange={(e) => void onChangeRoute(v.id, e.target.value)}
                           >
-                            <option value="olanchito">Olanchito</option>
-                            <option value="valle_arriba">Valle Arriba</option>
+                            {rutas.length === 0 ? (
+                              <option value={v.ruta_predeterminada}>{v.ruta_predeterminada_label || v.ruta_predeterminada}</option>
+                            ) : (
+                              <>
+                                {!rutas.some((r) => r.codigo === v.ruta_predeterminada) && v.ruta_predeterminada ? (
+                                  <option value={v.ruta_predeterminada}>{v.ruta_predeterminada_label || v.ruta_predeterminada}</option>
+                                ) : null}
+                                {rutas.map((r) => (
+                                  <option key={r.codigo} value={r.codigo}>
+                                    {r.nombre}
+                                  </option>
+                                ))}
+                              </>
+                            )}
                           </select>
                         </label>
                       </>
@@ -934,6 +985,145 @@ export function DispatchPage() {
           <p className="perm-help">No hay carga registrada para este camión en la fecha seleccionada.</p>
         )}
       </section>
+      ) : null}
+
+      {showRutasModal && isGerencia ? (
+        <div className="modal-backdrop-blocking" role="dialog" aria-modal="true" aria-labelledby="rutas-modal-title">
+          <div className="modal-window-blocking" style={{ maxWidth: 640 }}>
+            <div className="modal-header-blocking">
+              <div>
+                <p className="eyebrow">Gerencia · Catálogo de rutas</p>
+                <h2 id="rutas-modal-title">Gestionar rutas de distribución</h2>
+              </div>
+              <button type="button" className="button button-quiet" onClick={() => setShowRutasModal(false)}>
+                Cerrar
+              </button>
+            </div>
+            <div className="modal-body-blocking stack">
+              {rutaModalError ? (
+                <p className="notice" role="alert" style={{ margin: 0 }}>
+                  {rutaModalError}
+                </p>
+              ) : null}
+
+              <form
+                className="stack"
+                onSubmit={async (e) => {
+                  e.preventDefault()
+                  setRutaModalError("")
+                  if (nuevaRutaNombre.trim().length < 2) {
+                    setRutaModalError("Indica el nombre de la ruta.")
+                    return
+                  }
+                  setRutaSaving(true)
+                  try {
+                    await api("/api/distribucion/rutas/", {
+                      method: "POST",
+                      body: JSON.stringify({
+                        nombre: nuevaRutaNombre.trim(),
+                        descripcion: nuevaRutaDesc.trim(),
+                      }),
+                    })
+                    setNuevaRutaNombre("")
+                    setNuevaRutaDesc("")
+                    await Promise.all([loadRutas(), loadChequeos()])
+                  } catch (cause: unknown) {
+                    setRutaModalError(cause instanceof ApiError ? cause.message : "No se pudo agregar la ruta.")
+                  } finally {
+                    setRutaSaving(false)
+                  }
+                }}
+              >
+                <div className="filter-grid">
+                  <label>
+                    Nombre de la ruta *
+                    <input
+                      value={nuevaRutaNombre}
+                      onChange={(e) => setNuevaRutaNombre(e.target.value)}
+                      placeholder="Ej. Sabá, Tocoa, Coyoles Central"
+                      autoComplete="off"
+                      required
+                    />
+                  </label>
+                  <label>
+                    Zona / Descripción (opcional)
+                    <input
+                      value={nuevaRutaDesc}
+                      onChange={(e) => setNuevaRutaDesc(e.target.value)}
+                      placeholder="Ej. Valle Arriba / Sector Norte"
+                      autoComplete="off"
+                    />
+                  </label>
+                </div>
+                <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                  <button type="submit" className="button" disabled={rutaSaving}>
+                    {rutaSaving ? "Agregando…" : "Agregar ruta"}
+                  </button>
+                </div>
+              </form>
+
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Ruta</th>
+                      <th>Camiones asignados</th>
+                      <th className="num">Acción</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rutas.length === 0 ? (
+                      <tr>
+                        <td colSpan={3}>No hay rutas activas registradas.</td>
+                      </tr>
+                    ) : (
+                      rutas.map((r) => (
+                        <tr key={r.id}>
+                          <td>
+                            <strong>{r.nombre}</strong>
+                            {r.descripcion ? <div className="perm-help">{r.descripcion}</div> : null}
+                          </td>
+                          <td>
+                            {r.vehiculos_asignados.length > 0
+                              ? r.vehiculos_asignados.map((v) => v.nombre).join(", ")
+                              : "Ninguno"}
+                          </td>
+                          <td className="num">
+                            <button
+                              type="button"
+                              className="button button-quiet"
+                              disabled={rutaSaving}
+                              onClick={async () => {
+                                const msg = r.tiene_historial
+                                  ? `¿Desactivar la ruta "${r.nombre}"? Tiene camiones o historial asociado, por lo que dejará de aparecer en los selectores sin afectar registros anteriores.`
+                                  : `¿Eliminar definitivamente la ruta "${r.nombre}"?`
+                                if (!window.confirm(msg)) return
+                                setRutaModalError("")
+                                setRutaSaving(true)
+                                try {
+                                  await api(`/api/distribucion/rutas/${r.id}/`, { method: "DELETE" })
+                                  await Promise.all([loadRutas(), loadChequeos()])
+                                } catch (cause: unknown) {
+                                  setRutaModalError(
+                                    cause instanceof ApiError ? cause.message : "No se pudo eliminar la ruta.",
+                                  )
+                                } finally {
+                                  setRutaSaving(false)
+                                }
+                              }}
+                            >
+                              {r.tiene_historial ? "Desactivar" : "Eliminar"}
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
       ) : null}
     </div>
   )

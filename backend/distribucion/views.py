@@ -1,7 +1,8 @@
 from decimal import Decimal
 
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.shortcuts import get_object_or_404
+from django.utils.text import slugify
 from rest_framework import status
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
@@ -12,7 +13,7 @@ from accounts.permissions import require_access
 from bodega.services import StockError
 from clientes.models import PuntoVenta
 
-from .models import Carga, Vehiculo
+from .models import Carga, Ruta, SolicitudCarga, Vehiculo
 from .serializers import CargaSerializer, CargaWriteSerializer, LineaWriteSerializer, VehiculoAssignSerializer, VehiculoSerializer
 from .services import agregar_linea, despachar, regresar
 
@@ -420,6 +421,8 @@ class ChequeosResumenView(APIView):
         ]
 
         ruta_label_map = {"olanchito": "Olanchito", "valle_arriba": "Valle Arriba"}
+        ruta_db = {r.codigo: r.nombre for r in Ruta.objects.all()}
+        ruta_label_map = {"olanchito": "Olanchito", "valle_arriba": "Valle Arriba", **ruta_db}
         flota = []
         for v in vehiculos:
             st = estado_unico_vehiculo(v)
@@ -430,7 +433,7 @@ class ChequeosResumenView(APIView):
                     "nombre": v.nombre,
                     "tipo_label": v.get_tipo_display(),
                     "ruta_predeterminada": v.ruta_predeterminada,
-                    "ruta_predeterminada_label": v.get_ruta_predeterminada_display() or "Sin ruta",
+                    "ruta_predeterminada_label": ruta_label_map.get(v.ruta_predeterminada, v.ruta_predeterminada or "Sin ruta"),
                     "ruta_autorizada": st["ruta_autorizada"],
                     "ruta_autorizada_label": ruta_label_map.get(st["ruta_autorizada"], st["ruta_autorizada"] or "Sin ruta"),
                     "modalidad_jornada": st["modalidad_jornada"],
@@ -528,3 +531,96 @@ class AprobarChequeoSalidaView(APIView):
         )
         carga = Carga.objects.select_related("vehiculo__vendedor", "retorno", "regreso_declarado_por").prefetch_related("lineas__producto", "lineas__repartos").get(pk=carga.pk)
         return Response({"status": "aprobada", "carga": _resumen_carga(carga)})
+
+
+def _es_gerencia(user):
+    role_code = getattr(getattr(user, "role", None), "code", "")
+    return bool(user.is_superuser or role_code == "gerencia")
+
+
+def _serializar_ruta(ruta):
+    vehiculos_asignados = list(
+        Vehiculo.objects.filter(activo=True, ruta_predeterminada=ruta.codigo).values("id", "nombre")
+    )
+    tiene_historial = bool(
+        vehiculos_asignados
+        or Carga.objects.filter(ruta_autorizada=ruta.codigo).exists()
+        or SolicitudCarga.objects.filter(Q(ruta_solicitada=ruta.codigo) | Q(ruta_aprobada=ruta.codigo)).exists()
+    )
+    return {
+        "id": ruta.id,
+        "codigo": ruta.codigo,
+        "nombre": ruta.nombre,
+        "descripcion": ruta.descripcion,
+        "activa": ruta.activa,
+        "vehiculos_asignados": vehiculos_asignados,
+        "tiene_historial": tiene_historial,
+    }
+
+
+class RutaListCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        rutas = Ruta.objects.filter(activa=True).order_by("nombre")
+        return Response([_serializar_ruta(r) for r in rutas])
+
+    def post(self, request):
+        if not _es_gerencia(request.user):
+            raise PermissionDenied("Solo Gerencia puede crear o administrar rutas.")
+        nombre = (request.data.get("nombre") or "").strip()
+        descripcion = (request.data.get("descripcion") or "").strip()[:200]
+        if len(nombre) < 2:
+            raise ValidationError({"nombre": "Indica el nombre de la ruta."})
+
+        existente = Ruta.objects.filter(nombre__iexact=nombre).first()
+        if existente:
+            if existente.activa:
+                raise ValidationError({"nombre": f"Ya existe una ruta activa llamada '{existente.nombre}'."})
+            existente.activa = True
+            if descripcion:
+                existente.descripcion = descripcion
+            existente.save(update_fields=["activa", "descripcion"])
+            return Response(_serializar_ruta(existente), status=status.HTTP_201_CREATED)
+
+        base_slug = slugify(nombre).replace("-", "_")[:28] or "ruta"
+        codigo = base_slug
+        idx = 2
+        while Ruta.objects.filter(codigo=codigo).exists():
+            codigo = f"{base_slug[:26]}_{idx}"
+            idx += 1
+
+        ruta = Ruta.objects.create(
+            codigo=codigo,
+            nombre=nombre[:80],
+            descripcion=descripcion,
+            activa=True,
+        )
+        return Response(_serializar_ruta(ruta), status=status.HTTP_201_CREATED)
+
+
+class RutaDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def delete(self, request, pk):
+        if not _es_gerencia(request.user):
+            raise PermissionDenied("Solo Gerencia puede eliminar o desactivar rutas.")
+        ruta = get_object_or_404(Ruta, pk=pk)
+        info = _serializar_ruta(ruta)
+        if info["tiene_historial"]:
+            ruta.activa = False
+            ruta.save(update_fields=["activa"])
+            return Response(
+                {
+                    "action": "deactivated",
+                    "detail": f"La ruta '{ruta.nombre}' tiene vehículos o historial asociado y fue desactivada.",
+                }
+            )
+        nombre = ruta.nombre
+        ruta.delete()
+        return Response(
+            {
+                "action": "deleted",
+                "detail": f"La ruta '{nombre}' fue eliminada definitivamente.",
+            }
+        )

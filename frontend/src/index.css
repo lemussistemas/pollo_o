@@ -2325,3 +2325,292 @@ select {
   line-height: 1.1;
   font-variant-numeric: tabular-nums;
 }
+
+/* === Modal de Enfoque de Cobro (CheckoutModal) === */
+.checkout-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(15, 23, 42, 0.6);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  overflow-y: auto;
+}
+
+.checkout-window {
+  width: min(880px, 100%);
+  max-height: 94vh;
+  overflow-y: auto;
+  background: #ffffff;
+  border-radius: 16px;
+  border: 1px solid #cbd5e1;
+  box-shadow: 0 25px 50px -12px rgba(15, 23, 42, 0.35);
+  padding: 1.25rem 1.5rem 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.1rem;
+}
+
+.checkout-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 0.85rem;
+}
+
+.checkout-card {
+  padding: 1rem 1.2rem;
+  border-radius: 12px;
+  border: 1.5px solid #cbd5e1;
+  background: #f8fafc;
+}
+
+.checkout-card-change {
+  border-color: #16a34a;
+  background: linear-gradient(135deg, #f0fdf4 0%, #dcfce7 100%);
+  color: #14532d;
+}
+
+.checkout-card-pending {
+  border-color: #f59e0b;
+  background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+  color: #78350f;
+}
+
+.checkout-card-label {
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  opacity: 0.85;
+}
+
+.checkout-card-amount {
+  font-size: clamp(1.85rem, 3vw, 2.35rem);
+  font-weight: 800;
+  line-height: 1.1;
+  margin-top: 0.25rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.quick-bill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  align-items: center;
+}
+
+.quick-bill-btn {
+  padding: 0.45rem 0.75rem;
+  border-radius: 8px;
+  border: 1.5px solid #cbd5e1;
+  background: #ffffff;
+  color: #0a2540;
+  font-weight: 800;
+  font-size: 0.9rem;
+}
+
+.quick-bill-btn:hover {
+  border-color: var(--pine);
+  background: #eff6ff;
+}
+
+.drawer-suggest-box {
+  padding: 0.85rem 1rem;
+  border-radius: 10px;
+  border: 1px solid #86efac;
+  background: #f0fdf4;
+  color: #14532d;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+/* === Plantilla de Detalle e Impresión (Estilo Distribuidora Honduras) === */
+.doc-sheet-header {
+  display: grid;
+  grid-template-columns: 1.35fr 1fr;
+  gap: 1rem;
+  border: 1.5px solid #10284a;
+  border-radius: 10px;
+  padding: 0.9rem 1rem;
+  margin-bottom: 0.75rem;
+  background: #ffffff;
+}
+
+.doc-issuer-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.doc-issuer-top {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.doc-logo {
+  height: 52px;
+  width: auto;
+  object-fit: contain;
+  border-radius: 6px;
+}
+
+.doc-client-box {
+  margin-top: 0.35rem;
+  padding-top: 0.45rem;
+  border-top: 1px dashed #cbd5e1;
+  font-size: 0.86rem;
+  line-height: 1.35;
+}
+
+.doc-meta-box {
+  border: 1.5px solid #10284a;
+  border-radius: 8px;
+  padding: 0.75rem 0.9rem;
+  background: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 0.3rem;
+  font-size: 0.86rem;
+}
+
+.doc-title-badge {
+  font-size: 1.15rem;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  color: #10284a;
+  text-transform: uppercase;
+}
+
+.doc-correlativo {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 1rem;
+  font-weight: 800;
+  color: #c4121a;
+}
+
+.doc-sar-strip {
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 0.45rem 0.75rem;
+  margin-bottom: 0.75rem;
+  background: #f8fafc;
+  font-size: 0.8rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem 1.25rem;
+}
+
+.doc-detail-table th,
+.doc-detail-table td {
+  font-size: 0.82rem;
+  padding: 0.4rem 0.45rem;
+}
+
+.doc-bottom-grid {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr;
+  gap: 1rem;
+  margin-top: 0.85rem;
+  align-items: start;
+}
+
+.doc-left-zone {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  font-size: 0.84rem;
+}
+
+.doc-amount-words {
+  padding: 0.55rem 0.75rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #f8fafc;
+  font-weight: 700;
+  font-size: 0.82rem;
+}
+
+.doc-sar-boxes {
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 0.55rem 0.75rem;
+  display: grid;
+  gap: 0.3rem;
+  font-size: 0.78rem;
+}
+
+.doc-signature-line {
+  margin-top: 1.2rem;
+  padding-top: 0.35rem;
+  border-top: 1px solid #10284a;
+  width: 75%;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.doc-totals-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.84rem;
+  border: 1.5px solid #10284a;
+}
+
+.doc-totals-table td {
+  padding: 0.3rem 0.55rem;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.doc-totals-table tr.doc-grand-total td {
+  background: #10284a;
+  color: #ffffff;
+  font-weight: 800;
+  font-size: 0.95rem;
+  border-bottom: 0;
+}
+
+@media print {
+  @page {
+    size: letter;
+    margin: 10mm;
+  }
+
+  body.printing-invoice .sidebar,
+  body.printing-invoice nav,
+  body.printing-invoice header.page-head,
+  body.printing-invoice .account-tabs,
+  body.printing-invoice .invoice-print,
+  body.printing-invoice .invoice-actions,
+  body.printing-invoice .button {
+    display: none !important;
+  }
+
+  body.printing-invoice .shell {
+    display: block !important;
+  }
+
+  body.printing-invoice .invoice-sheet.is-printing {
+    position: static !important;
+    width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    font-size: 11px !important;
+  }
+
+  body.printing-invoice .doc-sheet-header,
+  body.printing-invoice .doc-meta-box,
+  body.printing-invoice .doc-sar-strip,
+  body.printing-invoice .doc-amount-words,
+  body.printing-invoice .doc-totals-table {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}

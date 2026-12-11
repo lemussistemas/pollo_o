@@ -2,6 +2,7 @@ import { useRef, useState } from "react"
 import type { FormEvent } from "react"
 
 import { useAuth } from "../auth/useAuth.ts"
+import { numeroALetrasLempiras } from "../money.ts"
 
 export type Documento = {
   id: number
@@ -17,6 +18,7 @@ export type Documento = {
   vendedor_nombre?: string
   ruta_label?: string
   fecha: string
+  fecha_vencimiento?: string | null
   estado: string
   rtn: string
   tipo_fiscal: string
@@ -24,6 +26,8 @@ export type Documento = {
   numero: string
   cai: string
   fecha_limite: string | null
+  rango_desde?: string
+  rango_hasta?: string
   condicion: string
   forma_pago: string
   exenta: string
@@ -35,7 +39,15 @@ export type Documento = {
   total_documento: string
   motivo_anulacion: string
   anulado_en: string | null
-  cliente: { id: number; nombre: string; rtn: string; codigo: string }
+  cliente: {
+    id: number
+    nombre: string
+    rtn: string
+    codigo: string
+    direccion?: string
+    telefono?: string
+    zona?: string
+  }
   punto: { id: number; name: string }
   total: string
   pagado: string
@@ -53,6 +65,10 @@ export type Documento = {
     libras?: string
     acreditado: string
     precio: string
+    descuento?: string
+    tasa_impuesto?: string
+    base_imponible?: string
+    impuesto_monto?: string
     importe: string
   }[]
   pagos: { id: number; forma: string; monto: string; referencia: string; creado_en: string }[]
@@ -78,16 +94,22 @@ const CONDICIONES: Record<string, string> = {
   credito: "Crédito",
 }
 
-function fecha(value: string | null) {
-  if (!value) return ""
+function fecha(value: string | null | undefined) {
+  if (!value) return "—"
   const [year, month, day] = value.slice(0, 10).split("-")
   return `${day}/${month}/${year}`
 }
 
-function lempiras(value: string | number) {
-  const amount = Number(value)
-  if (Number.isNaN(amount)) return String(value)
+function lempiras(value: string | number | null | undefined) {
+  const amount = Number(value ?? 0)
+  if (Number.isNaN(amount)) return String(value ?? "0.00")
   return amount.toLocaleString("es-HN", { style: "currency", currency: "HNL" })
+}
+
+function num2(value: string | number | null | undefined) {
+  const amount = Number(value ?? 0)
+  if (Number.isNaN(amount)) return "0.00"
+  return amount.toLocaleString("es-HN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
 function cantidad(value: string, unidad: string) {
@@ -119,10 +141,18 @@ export function InvoiceSheet({
   const [notaMotivo, setNotaMotivo] = useState("")
   const [notaQtys, setNotaQtys] = useState<Record<string, string>>({})
   const sheet = useRef<HTMLElement>(null)
+
   const abierta = canAct && factura.estado === "vigente"
   const roleCode = user?.role?.code || ""
   const canAnular = factura.estado === "vigente" && (roleCode === "gerencia" || roleCode === "contador")
   const saldo = Number(factura.saldo)
+
+  // Separación estricta entre Factura Fiscal (con CAI) y Comprobante Interno (sin CAI)
+  const esFiscal = Boolean(factura.lleva_cai || (factura.cai && factura.serie && factura.numero))
+  const tituloDocumento = esFiscal ? "FACTURA" : "NOTA DE VENTA / COMPROBANTE INTERNO"
+  const correlativoDocumento = esFiscal && factura.numero ? `${factura.serie}-${factura.numero}` : factura.codigo
+  const rtnCliente = (factura.rtn || factura.cliente.rtn || "").trim() || "00000000000000 (Consumidor Final)"
+  const emisorNombre = empresa || "Depósito Olanchito · Distribuidora Pollo Rey"
 
   function imprimir() {
     const node = sheet.current
@@ -166,149 +196,276 @@ export function InvoiceSheet({
     <article ref={sheet} className={factura.estado === "anulada" ? "invoice-sheet void" : "invoice-sheet"}>
       <p className="invoice-print">
         <button type="button" className="button button-quiet" onClick={imprimir}>
-          Imprimir
+          Imprimir ({esFiscal ? "Factura" : "Comprobante"})
         </button>
       </p>
-      <div className="invoice-brand-bar">
-        <img src="/logos/deposito-olanchito.jpg" alt="Depósito Olanchito" className="invoice-logo-main" />
-        <div className="invoice-brand-partners">
-          <img src="/logos/pollo-rey.jpg" alt="Pollo Rey" />
-          <img src="/logos/toledo.jpg" alt="Toledo" />
+
+      {/* Cabecera en 2 columnas */}
+      <header className="doc-sheet-header">
+        <div className="doc-issuer-box">
+          <div className="doc-issuer-top">
+            <img src="/logos/deposito-olanchito.jpg" alt="Depósito Olanchito" className="doc-logo" />
+            <div>
+              <strong style={{ fontSize: "1.05rem", color: "#10284a" }}>{emisorNombre}</strong>
+              {esFiscal ? (
+                <div style={{ fontSize: "0.8rem", color: "#475569" }}>
+                  <div>RTN Emisor: 0801-9000-000000 · Olanchito, Yoro, Honduras</div>
+                  <div>Tel: +504 2446-0000 · Correo: facturacion@depositoolanchito.hn</div>
+                </div>
+              ) : (
+                <div style={{ fontSize: "0.8rem", color: "#475569" }}>
+                  Punto de venta: {factura.punto.name} · Documento operativo interno
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="doc-client-box">
+            <div>
+              <strong>Cliente:</strong> {factura.cliente.codigo} · {factura.cliente.nombre}
+            </div>
+            <div>
+              <strong>RTN:</strong> {esFiscal ? rtnCliente : factura.cliente.rtn || "Consumidor Final"}
+            </div>
+            <div>
+              <strong>Dirección:</strong> {factura.cliente.direccion || "Olanchito, Yoro"}
+              {factura.cliente.zona ? ` (${factura.cliente.zona})` : ""}
+            </div>
+            <div>
+              <strong>Punto / Ruta:</strong> {factura.punto.name}
+              {factura.ruta_label ? ` · ${factura.ruta_label}` : ""}
+              {factura.cliente.telefono ? ` · Tel: ${factura.cliente.telefono}` : ""}
+            </div>
+          </div>
         </div>
-      </div>
-      <header className="invoice-top">
-        <div>
-          <p className="invoice-brand">{empresa}</p>
-          <p>{factura.punto.name}</p>
-          <p>
-            {factura.cliente.codigo} · {factura.cliente.nombre}
-          </p>
-          <p>RTN {factura.rtn || factura.cliente.rtn || "consumidor final"}</p>
-        </div>
-        <div className="invoice-meta">
-          <p className="invoice-code">{factura.numero ? `${factura.serie}-${factura.numero}` : factura.codigo}</p>
-          <p>{fecha(factura.fecha)}</p>
-          <p>
-            {CONDICIONES[factura.condicion] ?? factura.condicion} · {FORMAS[factura.forma_pago] ?? factura.forma_pago}
-          </p>
-          <p>{factura.estado === "anulada" ? "Anulada" : "Vigente"}</p>
+
+        <div className="doc-meta-box">
+          <div>
+            <div className="doc-title-badge">{tituloDocumento}</div>
+            <div className="doc-correlativo">N° {correlativoDocumento}</div>
+          </div>
+          {esFiscal ? (
+            <div style={{ fontSize: "0.78rem", wordBreak: "break-all" }}>
+              <strong>CAI:</strong> {factura.cai}
+            </div>
+          ) : null}
+          <div>
+            <div>
+              <strong>Fecha de emisión:</strong> {fecha(factura.fecha)}
+            </div>
+            {factura.condicion === "credito" && factura.fecha_vencimiento ? (
+              <div>
+                <strong>Fecha de vencimiento:</strong> {fecha(factura.fecha_vencimiento)}
+              </div>
+            ) : null}
+            <div>
+              <strong>Condición:</strong> {CONDICIONES[factura.condicion] ?? factura.condicion} ·{" "}
+              {FORMAS[factura.forma_pago] ?? factura.forma_pago}
+            </div>
+            <div>
+              <strong>Estado:</strong>{" "}
+              <span className={factura.estado === "anulada" ? "badge-pill badge-danger" : "badge-pill badge-ok"}>
+                {factura.estado === "anulada" ? "Anulada" : "Vigente"}
+              </span>
+            </div>
+          </div>
         </div>
       </header>
-      {factura.origen === "android" ? (
-        <div className="actions" style={{ marginBottom: "0.6rem" }}>
-          <span className="badge-pill badge-info">Origen: Android (Ruta)</span>
-          <span
-            className={
-              factura.estado_sincronizacion === "sincronizada"
-                ? "badge-pill badge-ok"
-                : "badge-pill badge-warn"
-            }
-          >
-            Sync: {factura.estado_sincronizacion || "sincronizada"}
+
+      {/* Franja normativa SAR únicamente si es Factura Fiscal con CAI */}
+      {esFiscal ? (
+        <div className="doc-sar-strip">
+          <span>
+            <strong>Punto de emisión:</strong> {factura.punto.name} ({factura.serie})
           </span>
-          {factura.vehiculo_nombre ? <span className="badge-pill badge-muted">{factura.vehiculo_nombre}</span> : null}
-          {factura.vendedor_nombre ? <span className="badge-pill badge-muted">Vendedor: {factura.vendedor_nombre}</span> : null}
-          {factura.ruta_label ? <span className="badge-pill badge-muted">Ruta: {factura.ruta_label}</span> : null}
-          {factura.secuencia_local ? <span className="badge-pill badge-muted">Seq #{factura.secuencia_local}</span> : null}
+          <span>
+            <strong>Fecha límite de emisión:</strong> {fecha(factura.fecha_limite)}
+          </span>
+          {factura.rango_desde && factura.rango_hasta ? (
+            <span>
+              <strong>Rango autorizado:</strong> Del {factura.rango_desde} al {factura.rango_hasta}
+            </span>
+          ) : null}
+          <span>
+            <strong>Ref. interna:</strong> {factura.codigo}
+          </span>
         </div>
       ) : null}
-      {factura.serie || factura.lleva_cai ? (
-        <p className="perm-help">
-          <span className="badge-pill badge-ok" style={{ marginRight: "0.4rem" }}>Factura fiscal con CAI</span>
-          {factura.tipo_fiscal || "FACTURA"} · CAI {factura.cai} · emitir hasta {fecha(factura.fecha_limite)} · control interno{" "}
-          {factura.codigo}
-        </p>
-      ) : (
-        <p className="perm-help">
-          <span className="badge-pill badge-muted" style={{ marginRight: "0.4rem" }}>Comprobante interno (sin CAI)</span>
-          Documento operativo {factura.codigo}. Emitido sin correlativo fiscal CAI.
-        </p>
-      )}
+
+      {factura.origen === "android" ? (
+        <div className="actions invoice-actions" style={{ marginBottom: "0.6rem" }}>
+          <span className="badge-pill badge-info">Origen: Android (Ruta)</span>
+          {factura.vehiculo_nombre ? <span className="badge-pill badge-muted">{factura.vehiculo_nombre}</span> : null}
+          {factura.vendedor_nombre ? <span className="badge-pill badge-muted">Vendedor: {factura.vendedor_nombre}</span> : null}
+        </div>
+      ) : null}
+
+      {/* Tabla de detalle con columnas netas */}
       <div className="table-wrap">
-        <table>
+        <table className="doc-detail-table">
           <thead>
             <tr>
               <th>Código</th>
-              <th className="money">Cantidad</th>
+              <th className="money">Cant.</th>
               <th>UM</th>
               <th className="money">Libras</th>
               <th>Descripción</th>
-              <th className="money">Precio unit.</th>
-              <th className="money">Importe</th>
+              <th className="money">P. Unit.</th>
+              <th className="money">V. Exentas</th>
+              <th className="money">Descuento</th>
+              <th className="money">V. Exonerada</th>
+              <th className="money">V. Gravadas</th>
             </tr>
           </thead>
           <tbody>
             {factura.lineas.map((line) => {
               const um = line.unidad_medida || (line.unidad === "libra" ? "LB" : "UN")
               const librasNum = Number(line.libras ?? (line.unidad === "libra" ? line.cantidad : 0))
+              const cantNum = Number(line.cantidad)
+              const precioNum = Number(line.precio)
+              const descNum = Number(line.descuento ?? 0)
+              const impTotal = Number(line.importe)
+              const brutoSinIsv = Math.round((cantNum * precioNum - descNum) * 100) / 100
+              const baseNeto =
+                line.base_imponible !== undefined && Number(line.base_imponible) > 0
+                  ? Number(line.base_imponible)
+                  : brutoSinIsv
+              const tasaNum =
+                line.tasa_impuesto !== undefined
+                  ? Number(line.tasa_impuesto)
+                  : Math.abs(impTotal - brutoSinIsv) < 0.02
+                    ? 0
+                    : 15
+              const esExenta = tasaNum === 0
+
               return (
                 <tr key={line.id}>
-                  <td className="code-mono">{line.codigo_articulo || ""}</td>
-                  <td className="money">{Number(line.cantidad).toLocaleString("es-HN", { maximumFractionDigits: 3 })}</td>
+                  <td className="code-mono">{line.codigo_articulo || "—"}</td>
+                  <td className="money">{cantNum.toLocaleString("es-HN", { maximumFractionDigits: 3 })}</td>
                   <td>{um}</td>
                   <td className="money">
-                    {librasNum > 0 ? librasNum.toLocaleString("es-HN", { maximumFractionDigits: 3 }) : ""}
+                    {librasNum > 0 ? librasNum.toLocaleString("es-HN", { maximumFractionDigits: 3 }) : "—"}
                   </td>
                   <td>
                     {line.producto_nombre}
-                    {line.categoria_nombre ? <span className="perm-help"> · {line.categoria_nombre}</span> : null}
                     {line.lote ? <span className="perm-help"> · Lote {line.lote}</span> : null}
                     {Number(line.acreditado) > 0 ? (
-                      <span className="perm-help">Acreditado {cantidad(line.acreditado, line.unidad)}</span>
+                      <div className="perm-help">Acreditado: {cantidad(line.acreditado, line.unidad)}</div>
                     ) : null}
                   </td>
-                  <td className="money">{lempiras(line.precio)}</td>
-                  <td className="money">{lempiras(line.importe)}</td>
+                  <td className="money">{num2(precioNum)}</td>
+                  <td className="money">{esExenta ? num2(baseNeto) : "0.00"}</td>
+                  <td className="money">{num2(descNum)}</td>
+                  <td className="money">0.00</td>
+                  <td className="money">{!esExenta ? num2(baseNeto) : "0.00"}</td>
                 </tr>
               )
             })}
           </tbody>
         </table>
       </div>
-      <dl className="tax-grid">
-        <div>
-          <dt>Exenta</dt>
-          <dd>{lempiras(factura.exenta)}</dd>
+
+      {/* Bloque inferior en 2 zonas */}
+      <div className="doc-bottom-grid">
+        <div className="doc-left-zone">
+          <div className="doc-amount-words">{numeroALetrasLempiras(Number(factura.total_documento))}</div>
+
+          {esFiscal ? (
+            <div className="doc-sar-boxes">
+              <div>
+                <strong>N° Correlativo Orden de Compra Exenta:</strong> ____________________________
+              </div>
+              <div>
+                <strong>N° Correlativo Constancia Registro de Exonerados:</strong> _______________________
+              </div>
+              <div>
+                <strong>N° Identificativo Registro SAG:</strong> ____________________________________
+              </div>
+            </div>
+          ) : null}
+
+          <div className="doc-signature-line">Recibido Conforme Cliente</div>
+
+          {esFiscal ? (
+            <div style={{ fontSize: "0.78rem", color: "#334155" }}>
+              <div>
+                <strong>Original:</strong> Cliente · <strong>Copia:</strong> Obligado Tributario Emisor
+              </div>
+              <div style={{ fontWeight: 800, marginTop: "0.15rem" }}>
+                LA FACTURA ES EN BENEFICIO DE TODOS EXÍJALA
+              </div>
+            </div>
+          ) : null}
         </div>
+
         <div>
-          <dt>Descuento</dt>
-          <dd>{lempiras(factura.descuento)}</dd>
+          <table className="doc-totals-table">
+            <tbody>
+              <tr>
+                <td>Sub Total Exento</td>
+                <td className="money">{lempiras(factura.exenta)}</td>
+              </tr>
+              <tr>
+                <td>Sub Total 15%</td>
+                <td className="money">{lempiras(factura.gravada_15)}</td>
+              </tr>
+              <tr>
+                <td>Sub Total 18%</td>
+                <td className="money">{lempiras(factura.gravada_18)}</td>
+              </tr>
+              <tr>
+                <td>Descuento</td>
+                <td className="money">{lempiras(factura.descuento)}</td>
+              </tr>
+              <tr>
+                <td>Rebajas</td>
+                <td className="money">{lempiras(0)}</td>
+              </tr>
+              <tr>
+                <td>Tasa 0%</td>
+                <td className="money">{lempiras(0)}</td>
+              </tr>
+              <tr>
+                <td>I.S.V. Tasa 15%</td>
+                <td className="money">{lempiras(factura.isv_15)}</td>
+              </tr>
+              <tr>
+                <td>I.S.V. Tasa 18%</td>
+                <td className="money">{lempiras(factura.isv_18)}</td>
+              </tr>
+              <tr className="doc-grand-total">
+                <td>{esFiscal ? "Total Factura" : "Total Comprobante"}</td>
+                <td className="money">{lempiras(factura.total_documento)}</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <div style={{ marginTop: "0.55rem", fontSize: "0.84rem" }}>
+            {factura.pagos.map((pago) => (
+              <div key={pago.id}>
+                {FORMAS[pago.forma] ?? pago.forma}: <strong>{lempiras(pago.monto)}</strong>
+                {pago.referencia ? ` · ${pago.referencia}` : ""} ({fecha(pago.creado_en)})
+              </div>
+            ))}
+            <div style={{ marginTop: "0.25rem", fontWeight: 700 }}>
+              Cobrado: {lempiras(factura.pagado)} · Saldo: {lempiras(factura.saldo)}
+            </div>
+          </div>
         </div>
-        <div>
-          <dt>Gravada 15%</dt>
-          <dd>{lempiras(factura.gravada_15)}</dd>
-        </div>
-        <div>
-          <dt>ISV 15%</dt>
-          <dd>{lempiras(factura.isv_15)}</dd>
-        </div>
-        <div>
-          <dt>Gravada 18%</dt>
-          <dd>{lempiras(factura.gravada_18)}</dd>
-        </div>
-        <div>
-          <dt>ISV 18%</dt>
-          <dd>{lempiras(factura.isv_18)}</dd>
-        </div>
-      </dl>
-      <p className="invoice-total">Total {lempiras(factura.total_documento)}</p>
+      </div>
+
       {factura.notas.map((nota) => (
-        <p key={nota.id} className="perm-help">
-          {nota.codigo} · {fecha(nota.fecha)} · {nota.motivo} · {lempiras(nota.total)}
+        <p key={nota.id} className="perm-help" style={{ marginTop: "0.45rem" }}>
+          Nota de crédito {nota.codigo} · {fecha(nota.fecha)} · {nota.motivo} · {lempiras(nota.total)}
         </p>
       ))}
-      {factura.pagos.map((pago) => (
-        <p key={pago.id}>
-          {FORMAS[pago.forma] ?? pago.forma} {lempiras(pago.monto)}
-          {pago.referencia ? ` · ${pago.referencia}` : ""} · {fecha(pago.creado_en)}
-        </p>
-      ))}
-      <p className="invoice-total">Cobrado {lempiras(factura.pagado)} · Saldo {lempiras(factura.saldo)}</p>
+
       {factura.estado === "anulada" ? (
-        <p className="notice">
+        <p className="notice" style={{ marginTop: "0.6rem" }}>
           Anulada {fecha(factura.anulado_en)}. {factura.motivo_anulacion}
         </p>
       ) : null}
+
       {abierta && saldo > 0 ? (
         <form className="invoice-actions" onSubmit={abonar}>
           <h3>Abono</h3>
@@ -332,10 +489,11 @@ export function InvoiceSheet({
           </button>
         </form>
       ) : null}
+
       {abierta && saldo > 0 ? (
         <form className="invoice-actions" onSubmit={acreditar}>
           <h3>Nota de crédito</h3>
-          <p className="perm-help">Devuelve cantidad a lo pendiente y baja el saldo. No puede dejar la factura por debajo de lo cobrado.</p>
+          <p className="perm-help">Devuelve cantidad a lo pendiente y baja el saldo. No puede dejar el documento por debajo de lo cobrado.</p>
           {factura.lineas.map((line) => (
             <label key={line.id}>
               {line.producto_nombre}
@@ -357,21 +515,16 @@ export function InvoiceSheet({
           </button>
         </form>
       ) : null}
+
       {canAnular ? (
         <form className="invoice-actions" onSubmit={anular}>
-          <h3>Anular factura (solo Gerencia / Contabilidad)</h3>
+          <h3>Anular documento</h3>
           <label>
-            Motivo obligatorio *
-            <input
-              value={motivo}
-              onChange={(event) => setMotivo(event.target.value)}
-              placeholder="Indica el motivo de la anulación (mínimo 5 caracteres)…"
-              minLength={5}
-              required
-            />
+            Motivo
+            <input value={motivo} onChange={(event) => setMotivo(event.target.value)} />
           </label>
-          <button type="submit" className="button button-quiet" disabled={motivo.trim().length < 5}>
-            Anular factura
+          <button type="submit" className="button button-quiet">
+            Anular
           </button>
         </form>
       ) : null}

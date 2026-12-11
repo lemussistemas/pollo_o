@@ -59,6 +59,13 @@ def _factura(factura):
             continue
         for line in nota.lineas.all():
             acreditado[line.factura_linea_id] = acreditado.get(line.factura_linea_id, Decimal("0")) + line.cantidad
+    rango_desde = ""
+    rango_hasta = ""
+    if factura.lleva_cai and factura.serie:
+        rango_obj = RangoFiscal.objects.filter(punto_id=factura.punto_id, serie=factura.serie).order_by("-id").first()
+        if rango_obj:
+            rango_desde = f"{rango_obj.serie}-{rango_obj.desde:08d}"
+            rango_hasta = f"{rango_obj.serie}-{rango_obj.hasta:08d}"
     return {
         "id": factura.id,
         "codigo": factura.codigo,
@@ -78,6 +85,7 @@ def _factura(factura):
         ),
         "ruta_label": factura.cliente.get_ruta_display() if factura.cliente_id else "",
         "fecha": factura.fecha,
+        "fecha_vencimiento": factura.fecha_vencimiento,
         "estado": factura.estado,
         "rtn": factura.rtn,
         "tipo_fiscal": factura.tipo_fiscal,
@@ -85,6 +93,8 @@ def _factura(factura):
         "numero": factura.numero,
         "cai": factura.cai,
         "fecha_limite": factura.fecha_limite,
+        "rango_desde": rango_desde,
+        "rango_hasta": rango_hasta,
         "condicion": factura.condicion,
         "forma_pago": factura.forma_pago,
         "exenta": factura.exenta,
@@ -101,6 +111,9 @@ def _factura(factura):
             "nombre": factura.cliente.nombre,
             "rtn": factura.cliente.rtn,
             "codigo": factura.cliente.codigo,
+            "direccion": factura.cliente.direccion,
+            "telefono": factura.cliente.telefono,
+            "zona": factura.cliente.get_zona_display() if factura.cliente.zona else "",
         },
         "punto": {"id": factura.punto_id, "name": factura.punto.name},
         "total": factura.total(),
@@ -120,6 +133,10 @@ def _factura(factura):
                 "libras": line.libras,
                 "acreditado": acreditado.get(line.id, Decimal("0")),
                 "precio": line.precio,
+                "descuento": line.descuento,
+                "tasa_impuesto": line.tasa_impuesto,
+                "base_imponible": line.base_imponible,
+                "impuesto_monto": line.impuesto_monto,
                 "importe": line.importe,
             }
             for line in factura.lineas.all()

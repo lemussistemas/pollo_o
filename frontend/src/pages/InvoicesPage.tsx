@@ -4,14 +4,12 @@ import { Link, Navigate } from "react-router-dom"
 
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
-import { formatMoneyBlur, sanitizeMoneyInput } from "../money.ts"
 import {
-  DENOMINACIONES,
   emptyDesglose,
   hasAnyDesglose,
-  sumDesglose,
   type DesgloseBilletes,
 } from "../components/BillDenominationInputs.tsx"
+import { CheckoutModal } from "../components/CheckoutModal.tsx"
 import { InvoiceSheet, type Documento } from "../components/InvoiceSheet.tsx"
 
 type Punto = { id: number; code: string; name: string }
@@ -187,9 +185,9 @@ export function InvoicesPage() {
   const [refTransferencia, setRefTransferencia] = useState("")
   const [llevaCai, setLlevaCai] = useState(false)
   const [cfLoading, setCfLoading] = useState(false)
+  const [showCheckout, setShowCheckout] = useState(false)
   const [desgloseEntrada, setDesgloseEntrada] = useState<DesgloseBilletes>(() => emptyDesglose())
   const [desgloseSalida, setDesgloseSalida] = useState<DesgloseBilletes>(() => emptyDesglose())
-  const [vueltoAviso, setVueltoAviso] = useState("")
 
   // Reabastecimiento a Gerencia modal & estado reciente
   const [reabData, setReabData] = useState<ReabastecimientoPayload | null>(null)
@@ -295,79 +293,6 @@ export function InvoicesPage() {
   const efectivoAplicado = Math.min(efectivoRecibido, faltanteEfectivo)
   const pagoTotal = Math.round((efectivoAplicado + transferNum) * 100) / 100
   const saldoCalculado = Math.max(0, Math.round((totalCalculado - pagoTotal) * 100) / 100)
-  const vueltoCalculado = Math.max(0, Math.round((efectivoRecibido - faltanteEfectivo) * 100) / 100)
-  const totalRecibidoBilletes = sumDesglose(desgloseEntrada)
-  const totalVueltoBilletes = sumDesglose(desgloseSalida)
-  const mostrarGaveta = Boolean(dia?.caja_abierta) && (condicionVenta === "contado" || efectivoRecibido > 0)
-
-  function onTapBillIn(denom: (typeof DENOMINACIONES)[number], delta: number) {
-    setVueltoAviso("")
-    setDesgloseEntrada((prev) => {
-      const next = { ...prev, [denom]: Math.max(0, (prev[denom] || 0) + delta) }
-      setEfectivo(sumDesglose(next).toFixed(2))
-      return next
-    })
-  }
-
-  function onChangeMonedasIn(raw: string) {
-    setVueltoAviso("")
-    setDesgloseEntrada((prev) => {
-      const next = { ...prev, monedas: raw || "0.00" }
-      setEfectivo(sumDesglose(next).toFixed(2))
-      return next
-    })
-  }
-
-  function onClearBillsIn() {
-    setDesgloseEntrada(emptyDesglose())
-    setDesgloseSalida(emptyDesglose())
-    setEfectivo("0.00")
-    setVueltoAviso("")
-  }
-
-  function onTapBillOut(denom: (typeof DENOMINACIONES)[number], delta: number) {
-    const disp = Number(dia?.caja_abierta?.desglose_actual?.[denom] || 0)
-    setVueltoAviso("")
-    setDesgloseSalida((prev) => {
-      const nextQty = Math.min(disp, Math.max(0, (prev[denom] || 0) + delta))
-      return { ...prev, [denom]: nextQty }
-    })
-  }
-
-  function onSugerirVueltoAutomatico() {
-    if (!dia?.caja_abierta || vueltoCalculado <= 0) return
-    const disp = dia.caja_abierta.desglose_actual
-    const sugerido = emptyDesglose()
-    let restante = Math.round(vueltoCalculado * 100) / 100
-
-    for (const denom of DENOMINACIONES) {
-      const valor = Number(denom)
-      const disponibles = Number(disp[denom] || 0)
-      if (disponibles <= 0 || restante < valor) continue
-      const maxNecesario = Math.floor((restante + 0.0001) / valor)
-      const tomar = Math.min(disponibles, maxNecesario)
-      if (tomar > 0) {
-        sugerido[denom] = tomar
-        restante = Math.round((restante - tomar * valor) * 100) / 100
-      }
-    }
-
-    const monedasDisp = Number(disp.monedas || 0)
-    if (restante > 0 && monedasDisp > 0) {
-      const usarMon = Math.min(restante, monedasDisp)
-      sugerido.monedas = usarMon.toFixed(2)
-      restante = Math.round((restante - usarMon) * 100) / 100
-    }
-
-    setDesgloseSalida(sugerido)
-    if (restante > 0.009) {
-      setVueltoAviso(
-        `Faltan ${money(restante)} en sencillo dentro de la gaveta para completar el vuelto exacto. Ajusta los billetes o solicita cambio.`,
-      )
-    } else {
-      setVueltoAviso("")
-    }
-  }
 
   async function onSelectConsumidorFinal() {
     if (!puntoId) return
@@ -397,7 +322,7 @@ export function InvoicesPage() {
       setRefTransferencia("")
       setDesgloseEntrada(emptyDesglose())
       setDesgloseSalida(emptyDesglose())
-      setVueltoAviso("")
+      setShowCheckout(false)
     }
   }
 
@@ -405,7 +330,6 @@ export function InvoicesPage() {
     const faltante = Math.max(0, totalCalculado - (Number(transferencia) || 0))
     setEfectivo(faltante.toFixed(2))
     setDesgloseSalida(emptyDesglose())
-    setVueltoAviso("")
   }
 
   async function onSubmitReabastecimiento(event: FormEvent) {
@@ -531,7 +455,7 @@ export function InvoicesPage() {
       setLlevaCai(false)
       setDesgloseEntrada(emptyDesglose())
       setDesgloseSalida(emptyDesglose())
-      setVueltoAviso("")
+      setShowCheckout(false)
       setSuccess(
         llevaCai
           ? "Factura fiscal con CAI emitida correctamente."
@@ -917,7 +841,7 @@ export function InvoicesPage() {
             </div>
           </section>
 
-          <form onSubmit={onEmitInvoice} className="stack">
+          <div className="stack">
             <section
               className={
                 !hasCliente
@@ -988,12 +912,14 @@ export function InvoicesPage() {
                       <th className="num">Precio</th>
                       <th className="num">Cantidad a facturar</th>
                       <th className="num">Subtotal</th>
+                      <th className="num">ISV</th>
+                      <th className="num">Total línea</th>
                     </tr>
                   </thead>
                   <tbody>
                     {!dia || dia.pendientes.length === 0 ? (
                       <tr>
-                        <td colSpan={6}>
+                        <td colSpan={8}>
                           <div
                             style={{
                               display: "flex",
@@ -1018,7 +944,7 @@ export function InvoicesPage() {
                       </tr>
                     ) : filteredPendientes.length === 0 ? (
                       <tr>
-                        <td colSpan={6}>No se encontraron productos que coincidan con "{prodSearch}".</td>
+                        <td colSpan={8}>No se encontraron productos que coincidan con "{prodSearch}".</td>
                       </tr>
                     ) : (
                       filteredPendientes.map((item) => {
@@ -1029,7 +955,8 @@ export function InvoicesPage() {
                         const isLowStock = avail <= 5
                         const tasa = Number(item.tasa_impuesto || "0")
                         const base = qtyVal > 0 && priceVal > 0 ? Math.round(qtyVal * priceVal * 100) / 100 : 0
-                        const sub = base + Math.round((base * tasa) / 100 * 100) / 100
+                        const isvLinea = Math.round((base * tasa) / 100 * 100) / 100
+                        const totalLinea = base + isvLinea
                         return (
                           <tr key={itemKey}>
                             <td>
@@ -1068,8 +995,16 @@ export function InvoicesPage() {
                                 onChange={(e) => setQtys({ ...qtys, [itemKey]: e.target.value })}
                               />
                             </td>
+                            <td className="num">{money(base)}</td>
                             <td className="num">
-                              <strong>{money(sub)}</strong>
+                              {tasa === 0 ? (
+                                <span className="badge-pill badge-muted">Exento</span>
+                              ) : (
+                                money(isvLinea)
+                              )}
+                            </td>
+                            <td className="num">
+                              <strong>{money(totalLinea)}</strong>
                             </td>
                           </tr>
                         )
@@ -1140,362 +1075,72 @@ export function InvoicesPage() {
               }
               aria-disabled={!hasCliente || !hasProductos}
             >
-              <div className="pos-step-head">
-                <div className="pos-step-title">
-                  <span className="pos-step-num">3</span>
-                  <h2>Tipo de documento, cobro y emisión</h2>
-                </div>
-                <div style={{ textAlign: "right" }}>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: "1rem",
+                  flexWrap: "wrap",
+                }}
+              >
+                <div>
                   <div className="perm-help">
                     Subtotal: {money(subtotalBase)} · ISV: {money(totalIsv)}
                   </div>
-                  <div style={{ fontSize: "1.1rem", fontWeight: 800, color: "#0a2540" }}>
-                    Total: {money(totalCalculado)}
+                  <div style={{ fontSize: "1.65rem", fontWeight: 800, color: "#0a2540", lineHeight: 1.15 }}>
+                    Total a Cobrar: {money(totalCalculado)}
                   </div>
                 </div>
-              </div>
-
-              <p style={{ fontWeight: 700, marginBottom: "0.45rem" }}>Tipo de documento</p>
-              <div className="cai-card-grid">
                 <button
                   type="button"
-                  className={!llevaCai ? "cai-choice-card active" : "cai-choice-card"}
-                  onClick={() => setLlevaCai(false)}
-                >
-                  <span className="cai-choice-title">Comprobante Interno (Sin CAI)</span>
-                  <span className="cai-choice-sub">Por defecto · No consume correlativo fiscal SAR.</span>
-                </button>
-                <button
-                  type="button"
-                  className={llevaCai ? "cai-choice-card active-fiscal" : "cai-choice-card"}
-                  onClick={() => setLlevaCai(true)}
-                >
-                  <span className="cai-choice-title">Factura Fiscal (Con CAI)</span>
-                  <span className="cai-choice-sub">Usa correlativo SAR vigente (XXX-XXX-XX-00000000).</span>
-                </button>
-              </div>
-
-              <div
-                style={{
-                  padding: "0.85rem 1rem",
-                  borderRadius: "10px",
-                  border: "1px solid #e2e8f0",
-                  background: condicionVenta === "credito" ? "#fffbeb" : "#f8fafc",
-                  marginBottom: "0.95rem",
-                }}
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: "0.75rem",
-                    flexWrap: "wrap",
-                    marginBottom: "0.5rem",
+                  className="button"
+                  style={{ fontSize: "1.05rem", padding: "0.75rem 1.4rem" }}
+                  disabled={!hasCliente || !hasProductos || !canOperate}
+                  onClick={() => {
+                    setError("")
+                    setShowCheckout(true)
                   }}
                 >
-                  <p style={{ fontWeight: 700, margin: 0 }}>Condición de venta</p>
-                  {selectedCliente ? (
-                    creditoDisponible ? (
-                      <span className="badge-pill badge-info">
-                        Crédito aprobado: {money(limiteCredito)} · Disponible: {money(creditoRestante)}
-                      </span>
-                    ) : (
-                      <span className="badge-pill badge-muted">Cliente solo contado</span>
-                    )
-                  ) : (
-                    <span className="perm-help">Selecciona un cliente para validar límite de crédito</span>
-                  )}
-                </div>
-
-                <div style={{ display: "flex", gap: "0.65rem", flexWrap: "wrap", alignItems: "center" }}>
-                  <button
-                    type="button"
-                    className={condicionVenta === "contado" ? "button" : "button button-quiet"}
-                    onClick={() => onSelectCondicion("contado")}
-                  >
-                    CONTADO
-                  </button>
-                  <button
-                    type="button"
-                    className={condicionVenta === "credito" ? "button" : "button button-quiet"}
-                    disabled={!creditoDisponible}
-                    onClick={() => onSelectCondicion("credito")}
-                  >
-                    CRÉDITO
-                  </button>
-                  {!creditoDisponible && selectedCliente ? (
-                    <span className="perm-help">Cliente solo contado (sin límite de crédito aprobado).</span>
-                  ) : null}
-                </div>
-
-                {condicionVenta === "credito" ? (
-                  <div style={{ marginTop: "0.65rem" }}>
-                    <p style={{ margin: 0, fontWeight: 600 }}>
-                      Saldo que pasará a Cuentas por Cobrar: <strong>{money(saldoCalculado)}</strong>
-                      {pagoTotal > 0 ? (
-                        <span className="perm-help"> (Abono inicial: {money(pagoTotal)})</span>
-                      ) : (
-                        <span className="perm-help"> (Puedes registrar un abono inicial en efectivo o transferencia si aplica)</span>
-                      )}
-                    </p>
-                    {saldoCalculado > creditoRestante ? (
-                      <p className="notice" style={{ marginTop: "0.45rem", marginBottom: 0 }}>
-                        El saldo ({money(saldoCalculado)}) excede el crédito disponible del cliente ({money(creditoRestante)}).
-                      </p>
-                    ) : null}
-                  </div>
-                ) : null}
+                  Cobrar y Emitir Factura
+                </button>
               </div>
-
-              <p className="perm-help" style={{ marginBottom: "0.75rem" }}>
-                Total a cobrar: <strong>{money(totalCalculado)}</strong> · Pagado: <strong>{money(pagoTotal)}</strong> · Saldo:{" "}
-                <strong>{money(saldoCalculado)}</strong>.{" "}
-                {condicionVenta === "credito"
-                  ? `Venta a CRÉDITO: ${money(saldoCalculado)} pasará a Cuentas por Cobrar.`
-                  : "Venta de CONTADO: el pago en efectivo y/o transferencia debe cubrir el total."}
-              </p>
-              <div className="filter-grid">
-                <label>
-                  {condicionVenta === "credito" ? "Abono inicial en efectivo (L)" : "Pago en efectivo (L)"}
-                  <div style={{ display: "flex", gap: "0.45rem", alignItems: "center" }}>
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      placeholder="0.00"
-                      style={{ flex: 1 }}
-                      value={efectivo}
-                      onChange={(e) => {
-                        setVueltoAviso("")
-                        setEfectivo(sanitizeMoneyInput(e.target.value))
-                      }}
-                      onBlur={() => setEfectivo((v) => formatMoneyBlur(v))}
-                    />
-                    <button
-                      type="button"
-                      className="button button-quiet"
-                      style={{ whiteSpace: "nowrap" }}
-                      disabled={totalCalculado <= 0}
-                      onClick={onPagoExacto}
-                    >
-                      Pago exacto
-                    </button>
-                  </div>
-                </label>
-                <label>
-                  {condicionVenta === "credito" ? "Abono inicial por transferencia (L)" : "Pago por transferencia (L)"}
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="0.00"
-                    value={transferencia}
-                    onChange={(e) => setTransferencia(sanitizeMoneyInput(e.target.value))}
-                    onBlur={() => setTransferencia((v) => formatMoneyBlur(v))}
-                  />
-                </label>
-                <label>
-                  Referencia de transferencia (opcional)
-                  <input
-                    value={refTransferencia}
-                    onChange={(e) => setRefTransferencia(e.target.value)}
-                    placeholder="# Comprobante"
-                  />
-                </label>
-                <div style={{ display: "flex", alignItems: "flex-end" }}>
-                  <button type="submit" className="button" style={{ width: "100%" }} disabled={saving || !canOperate}>
-                    {saving ? "Emitiendo…" : "Emitir factura"}
-                  </button>
-                </div>
-              </div>
-
-              {mostrarGaveta && dia?.caja_abierta ? (
-                <div className="cash-drawer-panel">
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
-                    <div>
-                      <strong style={{ fontSize: "1rem", color: "#0a2540" }}>
-                        Gaveta de billetes · {selectedPuntoName}
-                      </strong>
-                      <div className="perm-help">
-                        Pulsa los billetes que entrega el cliente para sumar el pago en efectivo, o escribe el monto arriba.
-                      </div>
-                    </div>
-                    <div style={{ display: "flex", gap: "0.45rem", alignItems: "center", flexWrap: "wrap" }}>
-                      <span className="badge-pill badge-info">
-                        Recibido en billetes: {money(totalRecibidoBilletes)}
-                      </span>
-                      {hasAnyDesglose(desgloseEntrada) ? (
-                        <button type="button" className="button button-quiet" onClick={onClearBillsIn}>
-                          Limpiar billetes
-                        </button>
-                      ) : null}
-                    </div>
-                  </div>
-
-                  <div className="bill-tap-grid">
-                    {DENOMINACIONES.map((denom) => {
-                      const count = desgloseEntrada[denom] || 0
-                      const disp = Number(dia.caja_abierta?.desglose_actual?.[denom] || 0)
-                      const isLow = dia.caja_abierta?.alertas_sencillo?.some((a) => a.denominacion === denom)
-                      return (
-                        <div key={denom} className="bill-tap-wrap">
-                          <button
-                            type="button"
-                            className={count > 0 ? "bill-tap-btn bill-tap-selected" : "bill-tap-btn"}
-                            onClick={() => onTapBillIn(denom, 1)}
-                          >
-                            <span className="bill-tap-top">
-                              <span>L {denom}</span>
-                              {count > 0 ? <span className="bill-tap-count">×{count}</span> : null}
-                            </span>
-                            <span className={isLow ? "bill-tap-avail avail-low" : "bill-tap-avail"}>
-                              En gaveta: {disp}
-                            </span>
-                          </button>
-                          {count > 0 ? (
-                            <button
-                              type="button"
-                              className="bill-tap-minus"
-                              onClick={() => onTapBillIn(denom, -1)}
-                            >
-                              − Quitar 1
-                            </button>
-                          ) : null}
-                        </div>
-                      )
-                    })}
-                    <div className="bill-card" style={{ margin: 0, justifyContent: "space-between" }}>
-                      <span className="bill-denom">
-                        <span>Monedas (L)</span>
-                      </span>
-                      <input
-                        type="text"
-                        inputMode="decimal"
-                        value={desgloseEntrada.monedas === "0.00" ? "" : desgloseEntrada.monedas}
-                        placeholder="0.00"
-                        style={{ width: "100%", textAlign: "right", padding: "0.25rem 0.4rem" }}
-                        onChange={(e) => onChangeMonedasIn(sanitizeMoneyInput(e.target.value))}
-                        onBlur={() =>
-                          setDesgloseEntrada((prev) => ({
-                            ...prev,
-                            monedas: formatMoneyBlur(prev.monedas) || "0.00",
-                          }))
-                        }
-                      />
-                      <span className="bill-sub">
-                        En gaveta: {money(dia.caja_abierta.desglose_actual?.monedas || 0)}
-                      </span>
-                    </div>
-                  </div>
-
-                  {vueltoCalculado > 0 ? (
-                    <div className="stack">
-                      <div className="change-callout-box" role="status">
-                        <div>
-                          <div className="change-callout-label">CAMBIO / VUELTO A ENTREGAR</div>
-                          <div className="change-callout-amount">{money(vueltoCalculado)}</div>
-                          <div style={{ fontSize: "0.86rem", marginTop: "0.2rem" }}>
-                            Efectivo recibido: <strong>{money(efectivoRecibido)}</strong> − Total a cobrar en efectivo:{" "}
-                            <strong>{money(faltanteEfectivo)}</strong>
-                          </div>
-                        </div>
-                        <button type="button" className="button" onClick={onSugerirVueltoAutomatico}>
-                          Sugerir vuelto automático
-                        </button>
-                      </div>
-
-                      {vueltoAviso ? <p className="notice" style={{ margin: 0 }}>{vueltoAviso}</p> : null}
-
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
-                        <strong>Billetes que salen de vuelto (resta de la gaveta al emitir)</strong>
-                        <div style={{ display: "flex", gap: "0.45rem", alignItems: "center", flexWrap: "wrap" }}>
-                          <span
-                            className={
-                              Math.abs(totalVueltoBilletes - vueltoCalculado) < 0.01
-                                ? "badge-pill badge-ok"
-                                : "badge-pill badge-warn"
-                            }
-                          >
-                            Vuelto armado: {money(totalVueltoBilletes)} / {money(vueltoCalculado)}
-                          </span>
-                          {hasAnyDesglose(desgloseSalida) ? (
-                            <button
-                              type="button"
-                              className="button button-quiet"
-                              onClick={() => {
-                                setDesgloseSalida(emptyDesglose())
-                                setVueltoAviso("")
-                              }}
-                            >
-                              Limpiar vuelto
-                            </button>
-                          ) : null}
-                        </div>
-                      </div>
-
-                      <div className="bill-tap-grid">
-                        {DENOMINACIONES.map((denom) => {
-                          const count = desgloseSalida[denom] || 0
-                          const disp = Number(dia.caja_abierta?.desglose_actual?.[denom] || 0)
-                          const agotado = disp <= count
-                          return (
-                            <div key={`out-${denom}`} className="bill-tap-wrap">
-                              <button
-                                type="button"
-                                disabled={agotado}
-                                className={count > 0 ? "bill-tap-btn bill-tap-out-selected" : "bill-tap-btn"}
-                                onClick={() => onTapBillOut(denom, 1)}
-                              >
-                                <span className="bill-tap-top">
-                                  <span>L {denom}</span>
-                                  {count > 0 ? <span className="bill-tap-count bill-tap-count-out">−{count}</span> : null}
-                                </span>
-                                <span className={disp === 0 ? "bill-tap-avail avail-low" : "bill-tap-avail"}>
-                                  Disp: {disp}
-                                </span>
-                              </button>
-                              {count > 0 ? (
-                                <button
-                                  type="button"
-                                  className="bill-tap-minus"
-                                  onClick={() => onTapBillOut(denom, -1)}
-                                >
-                                  − Quitar 1
-                                </button>
-                              ) : null}
-                            </div>
-                          )
-                        })}
-                        <div className="bill-card" style={{ margin: 0, justifyContent: "space-between" }}>
-                          <span className="bill-denom">
-                            <span>Monedas (L)</span>
-                          </span>
-                          <input
-                            type="text"
-                            inputMode="decimal"
-                            value={desgloseSalida.monedas === "0.00" ? "" : desgloseSalida.monedas}
-                            placeholder="0.00"
-                            style={{ width: "100%", textAlign: "right", padding: "0.25rem 0.4rem" }}
-                            onChange={(e) =>
-                              setDesgloseSalida((prev) => ({ ...prev, monedas: sanitizeMoneyInput(e.target.value) }))
-                            }
-                            onBlur={() =>
-                              setDesgloseSalida((prev) => ({
-                                ...prev,
-                                monedas: formatMoneyBlur(prev.monedas) || "0.00",
-                              }))
-                            }
-                          />
-                          <span className="bill-sub">
-                            Disp: {money(dia.caja_abierta.desglose_actual?.monedas || 0)}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
             </section>
-          </form>
+          </div>
+
+          <CheckoutModal
+            open={showCheckout}
+            onClose={() => setShowCheckout(false)}
+            onSubmit={onEmitInvoice}
+            saving={saving}
+            canOperate={canOperate}
+            selectedPuntoName={selectedPuntoName}
+            selectedClienteNombre={selectedCliente?.nombre || "Cliente"}
+            esConsumidorFinal={esConsumidorFinal}
+            creditoDisponible={creditoDisponible}
+            limiteCredito={limiteCredito}
+            creditoRestante={creditoRestante}
+            subtotalBase={subtotalBase}
+            totalIsv={totalIsv}
+            totalCalculado={totalCalculado}
+            llevaCai={llevaCai}
+            setLlevaCai={setLlevaCai}
+            condicionVenta={condicionVenta}
+            onSelectCondicion={onSelectCondicion}
+            efectivo={efectivo}
+            setEfectivo={setEfectivo}
+            transferencia={transferencia}
+            setTransferencia={setTransferencia}
+            refTransferencia={refTransferencia}
+            setRefTransferencia={setRefTransferencia}
+            onPagoExacto={onPagoExacto}
+            cajaAbierta={dia?.caja_abierta ?? null}
+            desgloseEntrada={desgloseEntrada}
+            setDesgloseEntrada={setDesgloseEntrada}
+            desgloseSalida={desgloseSalida}
+            setDesgloseSalida={setDesgloseSalida}
+            error={error}
+          />
 
           {isGerenciaOrContabilidad ? (
             <details className="panel">

@@ -2,6 +2,22 @@ from django.conf import settings
 from django.db import models
 
 
+class Ruta(models.Model):
+    codigo = models.CharField("código", max_length=32, unique=True)
+    nombre = models.CharField("nombre", max_length=80, unique=True)
+    descripcion = models.CharField("zona / descripción", max_length=200, blank=True, default="")
+    activa = models.BooleanField("activa", default=True)
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+
+    class Meta:
+        ordering = ["nombre"]
+        verbose_name = "ruta"
+        verbose_name_plural = "rutas"
+
+    def __str__(self):
+        return self.nombre
+
+
 class TipoVehiculo(models.TextChoices):
     CAMION = "camion", "Camión"
     MOTOCARGA = "motocarga", "Motocarga"
@@ -16,7 +32,6 @@ class Vehiculo(models.Model):
         max_length=32,
         blank=True,
         default="olanchito",
-        choices=[("olanchito", "Olanchito"), ("valle_arriba", "Valle Arriba")],
     )
     vendedor = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -77,7 +92,6 @@ class Carga(models.Model):
         max_length=32,
         blank=True,
         default="",
-        choices=[("olanchito", "Olanchito"), ("valle_arriba", "Valle Arriba")],
     )
     origen = models.CharField("origen", max_length=16, default="web")
     mobile_uuid = models.UUIDField("UUID móvil", null=True, blank=True, unique=True)

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import type { FormEvent } from "react"
 
 import { ApiError, api } from "../api.ts"
@@ -82,6 +82,12 @@ export function PurchasesPage() {
 
   // Modal: Nueva compra
   const [showCompraModal, setShowCompraModal] = useState(false)
+  const [compraError, setCompraError] = useState("")
+  const provRef = useRef<HTMLSelectElement>(null)
+  const numFacturaRef = useRef<HTMLInputElement>(null)
+  const prodRef = useRef<HTMLSelectElement>(null)
+  const cantRef = useRef<HTMLInputElement>(null)
+  const costoRef = useRef<HTMLInputElement>(null)
   const [provId, setProvId] = useState("")
   const [numFactura, setNumFactura] = useState("")
   const [fechaCompra, setFechaCompra] = useState(() => new Date().toISOString().slice(0, 10))
@@ -142,23 +148,29 @@ export function PurchasesPage() {
     )
   }, [loadAll])
 
-  function addLinea() {
-    if (!data || !selProd || Number(selCant) <= 0 || Number(selCosto) <= 0) return
+  const lineaListaParaAgregar = Boolean(data && selProd && Number(selCant) > 0 && Number(selCosto) > 0)
+
+  function buildPendingLinea() {
+    if (!data || !selProd || Number(selCant) <= 0 || Number(selCosto) <= 0) return null
     const p = data.productos.find((x) => String(x.id) === selProd)
-    if (!p) return
-    setLineas((prev) => [
-      ...prev,
-      {
-        producto_id: p.id,
-        nombre: p.nombre,
-        unidad: p.unidad,
-        tasa: Number(p.tasa_impuesto || 0),
-        cantidad: selCant,
-        costo_unitario: selCosto,
-        lote: selLote,
-        fecha_vencimiento: selVence,
-      },
-    ])
+    if (!p) return null
+    return {
+      producto_id: p.id,
+      nombre: p.nombre,
+      unidad: p.unidad,
+      tasa: Number(p.tasa_impuesto || 0),
+      cantidad: selCant,
+      costo_unitario: selCosto,
+      lote: selLote,
+      fecha_vencimiento: selVence,
+    }
+  }
+
+  function addLinea() {
+    const nueva = buildPendingLinea()
+    if (!nueva) return
+    setLineas((prev) => [...prev, nueva])
+    setCompraError("")
     setSelProd("")
     setSelCant("")
     setSelCosto("")
@@ -168,10 +180,38 @@ export function PurchasesPage() {
 
   async function onCreateCompra(e: FormEvent) {
     e.preventDefault()
-    if (lineas.length === 0) {
-      setError("Agrega al menos un producto a la compra.")
+    setCompraError("")
+
+    if (!provId) {
+      setCompraError("Falta seleccionar el Proveedor.")
+      provRef.current?.focus()
       return
     }
+    if (!numFactura.trim()) {
+      setCompraError("Falta ingresar el Número de factura del proveedor.")
+      numFacturaRef.current?.focus()
+      return
+    }
+
+    const pendiente = buildPendingLinea()
+    const lineasFinales = pendiente ? [...lineas, pendiente] : [...lineas]
+    if (pendiente) {
+      setLineas(lineasFinales)
+      setSelProd("")
+      setSelCant("")
+      setSelCosto("")
+      setSelLote("")
+      setSelVence("")
+    }
+
+    if (lineasFinales.length === 0) {
+      setCompraError("Debes pulsar '+ Agregar línea' para añadir al menos un producto.")
+      if (!selProd) prodRef.current?.focus()
+      else if (Number(selCant) <= 0) cantRef.current?.focus()
+      else costoRef.current?.focus()
+      return
+    }
+
     setSaving(true)
     setError("")
     setSuccess("")
@@ -180,12 +220,12 @@ export function PurchasesPage() {
         method: "POST",
         body: JSON.stringify({
           proveedor_id: Number(provId),
-          numero_factura: numFactura,
+          numero_factura: numFactura.trim(),
           fecha: fechaCompra,
           condicion_pago: condicion,
           ubicacion_destino_id: Number(ubicacionId),
           nota: notaCompra,
-          lineas: lineas.map((l) => ({
+          lineas: lineasFinales.map((l) => ({
             producto_id: l.producto_id,
             cantidad: l.cantidad,
             costo_unitario: l.costo_unitario,
@@ -481,11 +521,11 @@ export function PurchasesPage() {
               </button>
             </div>
             <div className="modal-body-blocking">
-              <form className="stack" onSubmit={onCreateCompra}>
+              <form className="stack" onSubmit={onCreateCompra} noValidate>
                 <div className="filter-grid">
                   <label>
                     Proveedor *
-                    <select value={provId} onChange={(e) => setProvId(e.target.value)} required>
+                    <select ref={provRef} value={provId} onChange={(e) => setProvId(e.target.value)}>
                       <option value="">Selecciona proveedor…</option>
                       {data.proveedores.map((p) => (
                         <option key={p.id} value={p.id}>{p.nombre}</option>
@@ -494,7 +534,13 @@ export function PurchasesPage() {
                   </label>
                   <label>
                     Número de factura proveedor *
-                    <input value={numFactura} onChange={(e) => setNumFactura(e.target.value)} placeholder="Ej. 010-001-01-00311621" required />
+                    <input
+                      ref={numFacturaRef}
+                      autoComplete="off"
+                      value={numFactura}
+                      onChange={(e) => setNumFactura(e.target.value)}
+                      placeholder="Ej. 010-001-01-00311621"
+                    />
                   </label>
                   <label>
                     Fecha factura *
@@ -523,6 +569,7 @@ export function PurchasesPage() {
                     <label>
                       Producto
                       <select
+                        ref={prodRef}
                         value={selProd}
                         onChange={(e) => {
                           setSelProd(e.target.value)
@@ -540,13 +587,24 @@ export function PurchasesPage() {
                     </label>
                     <label>
                       Cantidad
-                      <input type="number" step="0.001" min="0.001" value={selCant} onChange={(e) => setSelCant(e.target.value)} placeholder="0" />
+                      <input
+                        ref={cantRef}
+                        type="number"
+                        step="0.001"
+                        min="0.001"
+                        autoComplete="off"
+                        value={selCant}
+                        onChange={(e) => setSelCant(e.target.value)}
+                        placeholder="0"
+                      />
                     </label>
                     <label>
                       Costo unitario (L)
                       <input
+                        ref={costoRef}
                         type="text"
                         inputMode="decimal"
+                        autoComplete="off"
                         value={selCosto}
                         onChange={(e) => setSelCosto(sanitizeMoneyInput(e.target.value, 4))}
                         onBlur={() => setSelCosto((v) => formatMoneyBlur(v, 4))}
@@ -555,15 +613,19 @@ export function PurchasesPage() {
                     </label>
                     <label>
                       Lote
-                      <input value={selLote} onChange={(e) => setSelLote(e.target.value)} placeholder="Opcional" />
+                      <input autoComplete="off" value={selLote} onChange={(e) => setSelLote(e.target.value)} placeholder="Opcional" />
                     </label>
                     <label>
                       Vence
                       <input type="date" value={selVence} onChange={(e) => setSelVence(e.target.value)} />
                     </label>
                     <div style={{ display: "flex", alignItems: "flex-end" }}>
-                      <button type="button" className="button button-secondary" onClick={addLinea}>
-                        + Agregar línea
+                      <button
+                        type="button"
+                        className={lineaListaParaAgregar ? "button" : "button button-secondary"}
+                        onClick={addLinea}
+                      >
+                        {lineaListaParaAgregar ? "+ Agregar línea (listo)" : "+ Agregar línea"}
                       </button>
                     </div>
                   </div>
@@ -616,9 +678,33 @@ export function PurchasesPage() {
                   Observaciones
                   <input value={notaCompra} onChange={(e) => setNotaCompra(e.target.value)} placeholder="Notas de recepción" />
                 </label>
+                {compraError ? (
+                  <p className="notice" role="alert" style={{ margin: 0 }}>
+                    {compraError}
+                  </p>
+                ) : (!provId || !numFactura.trim() || (lineas.length === 0 && !lineaListaParaAgregar)) ? (
+                  <p
+                    className="perm-help"
+                    style={{
+                      margin: 0,
+                      padding: "0.55rem 0.75rem",
+                      borderRadius: 8,
+                      background: "#fffbeb",
+                      border: "1px solid #f59e0b",
+                      color: "#92400e",
+                      fontWeight: 600,
+                    }}
+                  >
+                    {!provId
+                      ? "Falta seleccionar el Proveedor."
+                      : !numFactura.trim()
+                        ? "Falta ingresar el Número de factura del proveedor."
+                        : "Debes pulsar '+ Agregar línea' para añadir al menos un producto."}
+                  </p>
+                ) : null}
                 <div className="actions" style={{ justifyContent: "flex-end" }}>
                   <button type="button" className="button button-quiet" onClick={() => setShowCompraModal(false)}>Cancelar</button>
-                  <button type="submit" className="button" disabled={saving || lineas.length === 0}>
+                  <button type="submit" className="button" disabled={saving}>
                     {saving ? "Guardando…" : "Confirmar compra y recibir en inventario"}
                   </button>
                 </div>

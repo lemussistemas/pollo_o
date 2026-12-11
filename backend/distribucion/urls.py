@@ -12,6 +12,8 @@ from .views import (
     ChequeosResumenView,
     DespachoListCreateView,
     RetornoListCreateView,
+    RutaDetailView,
+    RutaListCreateView,
     VehiculoDetailView,
     VehiculoListView,
 )
@@ -28,6 +30,8 @@ from .views_workflow import (
 urlpatterns = [
     path("distribucion/vehiculos/", VehiculoListView.as_view(), name="vehiculos"),
     path("distribucion/vehiculos/<int:pk>/", VehiculoDetailView.as_view(), name="vehiculo-detail"),
+    path("distribucion/rutas/", RutaListCreateView.as_view(), name="distribucion-rutas"),
+    path("distribucion/rutas/<int:pk>/", RutaDetailView.as_view(), name="distribucion-ruta-detail"),
     path("distribucion/chequeos/", ChequeosResumenView.as_view(), name="distribucion-chequeos"),
     path("distribucion/cargas/", CargaListCreateView.as_view(), name="cargas"),
     path("distribucion/cargas/<int:carga_id>/lineas/", CargaLineaCreateView.as_view(), name="carga-lineas"),
