@@ -604,7 +604,7 @@ export function PurchasesPage() {
     <div className="page">
       <header className="page-head">
         <div>
-          <p className="eyebrow">Abastecimiento y obligaciones · Fase 1</p>
+          <p className="eyebrow">Abastecimiento y obligaciones</p>
           <h1>Compras, Recepción y Cuentas por Pagar</h1>
           <p className="lede">
             Registra facturas de proveedores con recepción directa en Bodega Principal o Cuarto Frío y controla los pagos pendientes.

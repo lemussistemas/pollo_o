@@ -339,20 +339,22 @@ export function WarehousePage() {
             Consulta existencias actuales, registra nuevos ingresos con lote y vencimiento, o corrige cualquier registro.
           </p>
         </div>
-        <QuickGuideButton screen="bodega" />
-        {canOperate ? (
-          <button
-            type="button"
-            className="button"
-            onClick={() => {
-              setError("")
-              setSuccess("")
-              setShowAddModal(true)
-            }}
-          >
-            + Agregar producto
-          </button>
-        ) : null}
+        <div className="actions">
+          <QuickGuideButton screen="bodega" />
+          {canOperate ? (
+            <button
+              type="button"
+              className="button"
+              onClick={() => {
+                setError("")
+                setSuccess("")
+                setShowAddModal(true)
+              }}
+            >
+              + Agregar producto
+            </button>
+          ) : null}
+        </div>
       </header>
 
       {error ? (

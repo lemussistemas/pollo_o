@@ -1,9 +1,151 @@
 import { useCallback, useEffect, useState } from "react"
+import type { ReactNode } from "react"
 import { NavLink, Outlet, useLocation } from "react-router-dom"
 
 import { api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { GerenciaApprovalGate } from "./GerenciaApprovalGate.tsx"
+
+function NavIcon({ children }: { children: ReactNode }) {
+  return (
+    <span className="nav-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        {children}
+      </svg>
+    </span>
+  )
+}
+
+const ICONS = {
+  day: (
+    <>
+      <rect width="7" height="9" x="3" y="3" rx="1" />
+      <rect width="7" height="5" x="14" y="3" rx="1" />
+      <rect width="7" height="9" x="14" y="12" rx="1" />
+      <rect width="7" height="5" x="3" y="16" rx="1" />
+    </>
+  ),
+  route: (
+    <>
+      <circle cx="6" cy="19" r="3" />
+      <path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15" />
+      <circle cx="18" cy="5" r="3" />
+    </>
+  ),
+  invoices: (
+    <>
+      <path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z" />
+      <path d="M8 7h8" />
+      <path d="M8 11h8" />
+      <path d="M8 15h5" />
+    </>
+  ),
+  returnTrip: (
+    <>
+      <path d="M9 14 4 9l5-5" />
+      <path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11" />
+    </>
+  ),
+  dispatch: (
+    <>
+      <path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2" />
+      <path d="M15 18H9" />
+      <path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.624l-3.48-4.35A1 1 0 0 0 17.52 8H14" />
+      <circle cx="17" cy="18" r="2" />
+      <circle cx="7" cy="18" r="2" />
+    </>
+  ),
+  loads: (
+    <>
+      <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
+      <path d="m3.3 7 8.7 5 8.7-5" />
+      <path d="M12 22V12" />
+    </>
+  ),
+  warehouse: (
+    <>
+      <path d="M22 8.35V20a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8.35A2 2 0 0 1 3.26 6.5l8-3.2a2 2 0 0 1 1.48 0l8 3.2A2 2 0 0 1 22 8.35Z" />
+      <path d="M6 18h12" />
+      <path d="M6 14h12" />
+    </>
+  ),
+  purchases: (
+    <>
+      <circle cx="8" cy="21" r="1" />
+      <circle cx="19" cy="21" r="1" />
+      <path d="M2.05 2.05h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57l1.65-7.43H5.12" />
+    </>
+  ),
+  cash: (
+    <>
+      <rect width="20" height="12" x="2" y="6" rx="2" />
+      <circle cx="12" cy="12" r="2" />
+      <path d="M6 12h.01M18 12h.01" />
+    </>
+  ),
+  dailyClose: (
+    <>
+      <path d="M8 2v4" />
+      <path d="M16 2v4" />
+      <rect width="18" height="18" x="3" y="4" rx="2" />
+      <path d="M3 10h18" />
+      <path d="m9 16 2 2 4-4" />
+    </>
+  ),
+  books: (
+    <>
+      <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20" />
+    </>
+  ),
+  reports: (
+    <>
+      <path d="M3 3v18h18" />
+      <path d="M18 17V9" />
+      <path d="M13 17V5" />
+      <path d="M8 17v-3" />
+    </>
+  ),
+  products: (
+    <>
+      <path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z" />
+      <circle cx="7.5" cy="7.5" r=".5" fill="currentColor" />
+    </>
+  ),
+  clients: (
+    <>
+      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+      <circle cx="9" cy="7" r="4" />
+      <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+      <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+    </>
+  ),
+  equipment: (
+    <>
+      <rect width="14" height="20" x="5" y="2" rx="2" />
+      <path d="M5 10h14" />
+      <path d="M9 6h.01" />
+      <path d="M9 14h.01" />
+    </>
+  ),
+  help: (
+    <>
+      <circle cx="12" cy="12" r="10" />
+      <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+      <path d="M12 17h.01" />
+    </>
+  ),
+  roles: (
+    <>
+      <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+    </>
+  ),
+  users: (
+    <>
+      <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
+      <circle cx="12" cy="7" r="4" />
+    </>
+  ),
+}
 
 export function Shell() {
   const { user, logout, can } = useAuth()
@@ -14,6 +156,7 @@ export function Shell() {
   useEffect(() => {
     setMenuOpen(false)
   }, [location.pathname])
+
   const seesUsers = can("usuarios.ver") || can("usuarios.gestionar")
   const seesClients = can("clientes.ver")
   const seesEquipment = seesClients || can("inventario.ingreso")
@@ -28,6 +171,9 @@ export function Shell() {
   const seesRoute = can("facturacion.ruta")
   const roleCode = user?.role?.code || ""
   const seesDailySummary = roleCode === "gerencia" || roleCode === "contador"
+
+  const seesAdmin = seesWarehouse || seesInvoices || seesBooks || seesReports || seesDailySummary
+  const seesCatalogs = seesProducts || seesClients || seesEquipment
 
   const fetchPendientesBodega = useCallback(async () => {
     if (!seesWarehouse) return
@@ -84,136 +230,144 @@ export function Shell() {
             <img src="/logos/toledo.jpg" alt="Toledo" />
           </span>
         </div>
-        <nav id="modulos" className="nav" aria-label="Módulos">
+
+        <nav id="modulos" className="nav nav-scroll" aria-label="Módulos">
           <div className="nav-group">
             <p className="nav-label">Operación</p>
             <NavLink to="/" end className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
-              El día
+              <NavIcon>{ICONS.day}</NavIcon>
+              <span className="nav-text">El día</span>
             </NavLink>
             {seesRoute ? (
               <NavLink to="/ruta" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
-                En ruta
+                <NavIcon>{ICONS.route}</NavIcon>
+                <span className="nav-text">En ruta</span>
               </NavLink>
             ) : null}
             {seesInvoices ? (
               <NavLink to="/facturas" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
-                Facturas
+                <NavIcon>{ICONS.invoices}</NavIcon>
+                <span className="nav-text">Facturas</span>
               </NavLink>
             ) : null}
             {seesReturn ? (
               <NavLink to="/regreso" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
-                Regreso
+                <NavIcon>{ICONS.returnTrip}</NavIcon>
+                <span className="nav-text">Regreso</span>
               </NavLink>
             ) : null}
             {seesDispatch ? (
               <NavLink to="/despacho" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
-                Despacho
+                <NavIcon>{ICONS.dispatch}</NavIcon>
+                <span className="nav-text">Despacho</span>
               </NavLink>
             ) : null}
             {seesLoads ? (
               <NavLink to="/carga" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
-                Carga
+                <NavIcon>{ICONS.loads}</NavIcon>
+                <span className="nav-text">Carga</span>
               </NavLink>
             ) : null}
             {seesWarehouse ? (
-              <>
-                <NavLink
-                  to="/bodega"
-                  className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}
-                  style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.4rem" }}
-                >
-                  <span>Bodega</span>
-                  {pendientesBodega > 0 ? (
-                    <span
-                      title={`${pendientesBodega} compra(s) pendiente(s) de comprobación física`}
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        minWidth: "1.4rem",
-                        height: "1.3rem",
-                        padding: "0 0.4rem",
-                        borderRadius: 999,
-                        background: "#dc2626",
-                        color: "#ffffff",
-                        fontSize: "0.75rem",
-                        fontWeight: 800,
-                        lineHeight: 1,
-                      }}
-                    >
-                      {pendientesBodega}
-                    </span>
-                  ) : null}
-                </NavLink>
-                <NavLink to="/compras" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
-                  Compras y CxP
-                </NavLink>
-              </>
-            ) : null}
-            {seesInvoices || seesBooks ? (
-              <NavLink to="/caja" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
-                Caja y CxC
+              <NavLink to="/bodega" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
+                <NavIcon>{ICONS.warehouse}</NavIcon>
+                <span className="nav-text">Bodega</span>
+                {pendientesBodega > 0 ? (
+                  <span
+                    className="nav-badge-alert"
+                    title={`${pendientesBodega} compra(s) pendiente(s) de comprobación física`}
+                  >
+                    {pendientesBodega}
+                  </span>
+                ) : null}
               </NavLink>
             ) : null}
           </div>
-          {seesProducts || seesEquipment || seesClients ? (
+
+          {seesAdmin ? (
             <div className="nav-group">
-              <p className="nav-label">Comercial</p>
-              {seesProducts ? (
-                <NavLink to="/productos" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
-                  Productos
+              <p className="nav-label">Administración</p>
+              {seesWarehouse ? (
+                <NavLink to="/compras" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
+                  <NavIcon>{ICONS.purchases}</NavIcon>
+                  <span className="nav-text">Compras y CxP</span>
                 </NavLink>
               ) : null}
-              {seesEquipment ? (
-                <NavLink to="/equipo" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
-                  Equipo
+              {seesInvoices || seesBooks ? (
+                <NavLink to="/caja" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
+                  <NavIcon>{ICONS.cash}</NavIcon>
+                  <span className="nav-text">Caja y CxC</span>
                 </NavLink>
               ) : null}
-              {seesClients ? (
-                <NavLink to="/clientes" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
-                  Clientes
-                </NavLink>
-              ) : null}
-            </div>
-          ) : null}
-          {seesBooks || seesReports || seesDailySummary ? (
-            <div className="nav-group">
-              <p className="nav-label">Contabilidad</p>
               {seesDailySummary ? (
                 <NavLink to="/cierre-dia" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
-                  Cierre y Resumen del Día
+                  <NavIcon>{ICONS.dailyClose}</NavIcon>
+                  <span className="nav-text">Cierre del Día</span>
                 </NavLink>
               ) : null}
               {seesBooks ? (
                 <NavLink to="/libros" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
-                  Libros
+                  <NavIcon>{ICONS.books}</NavIcon>
+                  <span className="nav-text">Contabilidad y Libros</span>
                 </NavLink>
               ) : null}
               {seesReports ? (
                 <NavLink to="/reportes" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
-                  Reportes
+                  <NavIcon>{ICONS.reports}</NavIcon>
+                  <span className="nav-text">Reportes</span>
                 </NavLink>
               ) : null}
             </div>
           ) : null}
+
+          {seesCatalogs ? (
+            <div className="nav-group">
+              <p className="nav-label">Catálogos</p>
+              {seesProducts ? (
+                <NavLink to="/productos" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
+                  <NavIcon>{ICONS.products}</NavIcon>
+                  <span className="nav-text">Productos</span>
+                </NavLink>
+              ) : null}
+              {seesClients ? (
+                <NavLink to="/clientes" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
+                  <NavIcon>{ICONS.clients}</NavIcon>
+                  <span className="nav-text">Clientes</span>
+                </NavLink>
+              ) : null}
+              {seesEquipment ? (
+                <NavLink to="/equipo" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
+                  <NavIcon>{ICONS.equipment}</NavIcon>
+                  <span className="nav-text">Equipo</span>
+                </NavLink>
+              ) : null}
+            </div>
+          ) : null}
+
           <div className="nav-group">
-            <p className="nav-label">Ayuda</p>
+            <p className="nav-label">Soporte</p>
             <NavLink to="/guias" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
-              Guías de Ayuda
+              <NavIcon>{ICONS.help}</NavIcon>
+              <span className="nav-text">Guías de Ayuda</span>
+              <span className="nav-badge-guide">Guía</span>
             </NavLink>
           </div>
+
           <div className="nav-group">
             <p className="nav-label">Acceso</p>
             <NavLink to="/roles" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
-              Roles
+              <NavIcon>{ICONS.roles}</NavIcon>
+              <span className="nav-text">Roles</span>
             </NavLink>
             {seesUsers ? (
               <NavLink to="/usuarios" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
-                Usuarios
+                <NavIcon>{ICONS.users}</NavIcon>
+                <span className="nav-text">Usuarios</span>
               </NavLink>
             ) : null}
           </div>
         </nav>
+
         <div className="sidebar-user">
           <p className="user-name">{user?.full_name}</p>
           <p className="user-role">{user?.role?.name ?? "Sin rol"}</p>

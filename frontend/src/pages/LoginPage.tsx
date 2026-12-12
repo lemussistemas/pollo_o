@@ -4,11 +4,41 @@ import type { FormEvent } from "react"
 import { ApiError } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 
-const STEPS = [
-  "El producto entra a la bodega seca y se carga al sistema.",
-  "Salen 3 camiones y 1 motocarga hacia los cinco puntos.",
-  "Cada punto factura con su CAI. En ruta se imprime y se sincroniza al tener internet.",
-  "Al regreso se vuelve a inventariar. Lo dañado sale del inventario.",
+const PILLARS = [
+  {
+    title: "Inventario y Bodega",
+    description: "Control de lotes, Kárdex valorizado y trazabilidad por ubicación.",
+    icon: (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
+        <path d="m3.3 7 8.7 5 8.7-5" />
+        <path d="M12 22V12" />
+      </svg>
+    ),
+  },
+  {
+    title: "Facturación SAR y Rutas",
+    description: "Emisión fiscal con CAI, puntos de venta y seguimiento de flota.",
+    icon: (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2" />
+        <path d="M15 18H9" />
+        <path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.624l-3.48-4.35A1 1 0 0 0 17.52 8H14" />
+        <circle cx="17" cy="18" r="2" />
+        <circle cx="7" cy="18" r="2" />
+      </svg>
+    ),
+  },
+  {
+    title: "Contabilidad y Caja",
+    description: "Libro Diario automático, arqueo de billetes, vouchers y cierres.",
+    icon: (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M3 3v18h18" />
+        <path d="m19 9-5 5-4-4-3 3" />
+      </svg>
+    ),
+  },
 ]
 
 export function LoginPage() {
@@ -33,72 +63,157 @@ export function LoginPage() {
   }
 
   return (
-    <div className="login">
-      <section className="login-story">
-        <div className="login-brand-banner">
-          <img src="/logos/deposito-olanchito.jpg" alt="Depósito Olanchito" className="login-logo-main" />
-        </div>
-        <p className="eyebrow">Sistema Empresarial de Gestión</p>
-        <h1>Bodega, distribución, facturación e informes del depósito.</h1>
-        <ol className="story-list">
-          {STEPS.map((step) => (
-            <li key={step}>{step}</li>
-          ))}
-        </ol>
-        <div className="login-partners">
-          <span className="login-partner-card">
-            <img src="/logos/pollo-rey.jpg" alt="Pollo Rey" />
-          </span>
-          <span className="login-partner-card">
-            <img src="/logos/toledo.jpg" alt="Toledo" />
-          </span>
+    <div className="login-shell">
+      <section className="login-hero">
+        <div className="login-hero-texture" aria-hidden="true" />
+        <div className="login-halo login-halo-cobalt" aria-hidden="true" />
+        <div className="login-halo login-halo-gold" aria-hidden="true" />
+
+        <div className="login-hero-inner">
+          <div className="login-hero-top">
+            <div className="login-logo-card">
+              <img src="/logos/deposito-olanchito.jpg" alt="Depósito Olanchito" className="login-logo-img" />
+            </div>
+
+            <div className="login-status-pill">
+              <span className="login-status-dot" aria-hidden="true" />
+              <span>PORTAL OPERATIVO Y CONTABLE · EN LÍNEA</span>
+            </div>
+
+            <h1 className="login-hero-title">
+              Gestión integral de distribución, ventas y finanzas.
+            </h1>
+
+            <div className="login-pillars">
+              {PILLARS.map((item) => (
+                <div key={item.title} className="login-pillar-card">
+                  <div className="login-pillar-icon">{item.icon}</div>
+                  <div className="login-pillar-body">
+                    <h2 className="login-pillar-title">{item.title}</h2>
+                    <p className="login-pillar-desc">{item.description}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <footer className="login-hero-footer">
+            <div className="login-partner-badges">
+              <span className="login-partner-badge">
+                <img src="/logos/pollo-rey.jpg" alt="Pollo Rey" />
+              </span>
+              <span className="login-partner-badge">
+                <img src="/logos/toledo.jpg" alt="Toledo" />
+              </span>
+            </div>
+            <p className="login-location-text">Depósito Olanchito · Yoro, Honduras</p>
+          </footer>
         </div>
       </section>
-      <section className="login-panel">
-        <form className="login-card" onSubmit={onSubmit}>
-          <p className="eyebrow">Entrar</p>
-          <h2>Tu rol define qué puedes hacer hoy.</h2>
-          <label>
-            Usuario
-            <input
-              name="username"
-              autoComplete="username"
-              value={username}
-              onChange={(event) => setUsername(event.target.value)}
-              required
-            />
-          </label>
-          <label>
-            Contraseña
-            <div className="relative flex items-center">
-              <input
-                name="password"
-                type={showPassword ? "text" : "password"}
-                autoComplete="current-password"
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                className="w-full pr-20"
-                required
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword((prev) => !prev)}
-                className="absolute right-2 rounded px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-                aria-label={showPassword ? "Ocultar contraseña" : "Mostrar contraseña"}
-              >
-                {showPassword ? "Ocultar" : "Mostrar"}
-              </button>
+
+      <section className="login-form-side">
+        <div className="login-form-wrapper">
+          <form className="login-access-card" onSubmit={onSubmit}>
+            <div className="login-card-header">
+              <span className="login-welcome-eyebrow">Bienvenido</span>
+              <h2 className="login-card-title">Iniciar sesión</h2>
+              <p className="login-card-subtitle">
+                Ingresa tu usuario y contraseña para continuar.
+              </p>
             </div>
-          </label>
-          {error ? (
-            <p className="notice" role="alert">
-              {error}
-            </p>
-          ) : null}
-          <button className="button" type="submit" disabled={pending}>
-            {pending ? "Entrando…" : "Entrar"}
-          </button>
-        </form>
+
+            <div className="login-field-group">
+              <label className="login-field-label" htmlFor="login-username">
+                Usuario
+              </label>
+              <div className="login-input-wrap">
+                <span className="login-input-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
+                    <circle cx="12" cy="7" r="4" />
+                  </svg>
+                </span>
+                <input
+                  id="login-username"
+                  name="username"
+                  autoComplete="username"
+                  placeholder="Ej. gerencia"
+                  value={username}
+                  onChange={(event) => setUsername(event.target.value)}
+                  className="login-input"
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="login-field-group">
+              <label className="login-field-label" htmlFor="login-password">
+                Contraseña
+              </label>
+              <div className="login-input-wrap">
+                <span className="login-input-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+                    <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                  </svg>
+                </span>
+                <input
+                  id="login-password"
+                  name="password"
+                  type={showPassword ? "text" : "password"}
+                  autoComplete="current-password"
+                  placeholder="••••••••"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  className="login-input login-input-password"
+                  required
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  className="login-eye-btn"
+                  aria-label={showPassword ? "Ocultar contraseña" : "Mostrar contraseña"}
+                  title={showPassword ? "Ocultar contraseña" : "Mostrar contraseña"}
+                >
+                  {showPassword ? (
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" />
+                      <path d="M14.084 14.158a3 3 0 0 1-4.242-4.242" />
+                      <path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" />
+                      <path d="m2 2 20 20" />
+                    </svg>
+                  ) : (
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" />
+                      <circle cx="12" cy="12" r="3" />
+                    </svg>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {error ? (
+              <div className="login-error-alert" role="alert">
+                {error}
+              </div>
+            ) : null}
+
+            <button className="login-submit-btn" type="submit" disabled={pending}>
+              {pending ? (
+                <>
+                  <span className="login-spinner" aria-hidden="true" />
+                  <span>Iniciando sesión…</span>
+                </>
+              ) : (
+                <span>Iniciar sesión</span>
+              )}
+            </button>
+          </form>
+
+          <p className="login-security-footnote">
+            Acceso exclusivo para personal autorizado de Depósito Olanchito.
+          </p>
+        </div>
       </section>
     </div>
   )

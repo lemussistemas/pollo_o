@@ -613,16 +613,18 @@ export function InvoicesPage() {
             Consulta al instante las últimas facturas emitidas en cualquier punto o ruta, o emite una nueva factura de punto de venta.
           </p>
         </div>
-        <QuickGuideButton screen="facturas" />
-        {canOperate ? (
-          <button
-            type="button"
-            className="button"
-            onClick={() => setTab(tab === "nueva" ? "historico" : "nueva")}
-          >
-            {tab === "nueva" ? "Ver histórico general" : "+ Nueva factura"}
-          </button>
-        ) : null}
+        <div className="actions">
+          <QuickGuideButton screen="facturas" />
+          {canOperate ? (
+            <button
+              type="button"
+              className="button"
+              onClick={() => setTab(tab === "nueva" ? "historico" : "nueva")}
+            >
+              {tab === "nueva" ? "Ver histórico general" : "+ Nueva factura"}
+            </button>
+          ) : null}
+        </div>
       </header>
 
       <nav className="account-tabs" aria-label="Vistas de facturación">

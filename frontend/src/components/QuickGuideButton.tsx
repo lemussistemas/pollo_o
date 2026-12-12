@@ -1,69 +1,79 @@
-import { useState } from "react"
-import { HELP_FLOWS } from "../data/helpFlows.ts"
+import { useEffect, useState } from "react"
+import { createPortal } from "react-dom"
+import { Link } from "react-router-dom"
+import { QUICK_GUIDE_FLOWS, type QuickGuideScreenKey } from "../data/helpFlows.ts"
 import { FlowDiagramCard } from "./FlowDiagramCard.tsx"
 
-export type QuickGuideScreen = "facturas" | "bodega" | "compras" | "despacho" | "caja"
+export type QuickGuideScreen = QuickGuideScreenKey
 
 export function QuickGuideButton({ screen }: { screen: QuickGuideScreen }) {
   const [open, setOpen] = useState(false)
-  const flows = HELP_FLOWS.filter((flow) => flow.screenKeys.includes(screen))
+  const flow = QUICK_GUIDE_FLOWS[screen]
+
+  useEffect(() => {
+    if (!open) return
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setOpen(false)
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [open])
 
   return (
     <>
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 hover:text-slate-900"
+        className="qg-trigger-btn"
         title="Ver guía visual rápida de esta pantalla"
       >
-        <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-slate-200 text-[11px] font-bold text-slate-700">
+        <span className="qg-trigger-icon" aria-hidden="true">
           ?
         </span>
-        Guía rápida
+        <span>Guía rápida</span>
       </button>
 
-      {open ? (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Guía rápida"
-          onClick={() => setOpen(false)}
-        >
-          <div
-            className="max-h-[90vh] w-full max-w-5xl overflow-y-auto rounded-2xl border border-slate-200 bg-slate-50 p-5 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="mb-4 flex items-center justify-between gap-3 border-b border-slate-200 pb-3">
-              <div>
-                <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                  Guía rápida paso a paso
-                </p>
-                <h2 className="text-lg font-bold text-slate-900">
-                  Cómo trabajar en esta pantalla
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setOpen(false)}
-                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-              >
-                Cerrar
-              </button>
-            </div>
+      {open && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              className="qg-backdrop"
+              role="dialog"
+              aria-modal="true"
+              aria-label={`Guía rápida: ${flow.title}`}
+              onClick={() => setOpen(false)}
+            >
+              <div className="qg-modal" onClick={(e) => e.stopPropagation()}>
+                <div className="qg-modal-head">
+                  <div>
+                    <p className="qg-modal-eyebrow">Guía rápida paso a paso</p>
+                    <h2 className="qg-modal-title">{flow.title}</h2>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setOpen(false)}
+                    className="qg-close-btn"
+                    aria-label="Cerrar guía rápida"
+                  >
+                    <span aria-hidden="true">×</span>
+                    <span>Cerrar</span>
+                  </button>
+                </div>
 
-            <div className="space-y-4">
-              {flows.map((flow) => (
-                <FlowDiagramCard
-                  key={flow.id}
-                  flow={flow}
-                  onNavigate={() => setOpen(false)}
-                />
-              ))}
-            </div>
-          </div>
-        </div>
-      ) : null}
+                <div className="qg-modal-body">
+                  <FlowDiagramCard flow={flow} onNavigate={() => setOpen(false)} />
+                </div>
+
+                <div className="qg-modal-foot">
+                  <span className="qg-modal-hint">Pulsa Escape o Cerrar para volver a tu pantalla.</span>
+                  <Link to="/guias" onClick={() => setOpen(false)} className="qg-all-guides-link">
+                    Ver todas las guías por rol →
+                  </Link>
+                </div>
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
     </>
   )
 }

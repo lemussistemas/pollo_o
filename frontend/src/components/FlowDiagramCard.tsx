@@ -18,31 +18,40 @@ export function FlowDiagramCard({
         </div>
       </div>
 
-      <div className="help-steps-grid">
-        {flow.steps.map((step) => (
-          <div key={step.number} className="help-step-card">
-            <div>
-              <div className="help-step-head">
-                <span className="help-step-number">{step.number}</span>
-                <div className="help-step-title-wrap">
-                  <h4 className="help-step-title">{step.title}</h4>
-                  <span className="help-step-owner">Responsable: {step.owner}</span>
+      <div className="help-steps-flow">
+        {flow.steps.map((step, index) => (
+          <div key={step.number} className="help-step-slot">
+            <div className="help-step-card">
+              <div>
+                <div className="help-step-head">
+                  <span className="help-step-number">{step.number}</span>
+                  <div className="help-step-title-wrap">
+                    <h4 className="help-step-title">{step.title}</h4>
+                    <span className="help-step-owner">Responsable: {step.owner}</span>
+                  </div>
                 </div>
+                <p className="help-step-desc">{step.description}</p>
               </div>
-              <p className="help-step-desc">{step.description}</p>
+
+              {step.goldenRule ? (
+                <div className="help-golden-rule">
+                  <strong>¡Ojo! Regla de oro:</strong> {step.goldenRule}
+                </div>
+              ) : null}
+
+              {step.route ? (
+                <div className="help-step-footer">
+                  <Link to={step.route} onClick={onNavigate} className="help-step-btn">
+                    {step.routeLabel ?? "Ir a esta pantalla"} →
+                  </Link>
+                </div>
+              ) : null}
             </div>
 
-            {step.goldenRule ? (
-              <div className="help-golden-rule">
-                <strong>¡Ojo! Regla de oro:</strong> {step.goldenRule}
-              </div>
-            ) : null}
-
-            {step.route ? (
-              <div className="help-step-footer">
-                <Link to={step.route} onClick={onNavigate} className="help-step-btn">
-                  {step.routeLabel ?? "Ir a esta pantalla"} →
-                </Link>
+            {index < flow.steps.length - 1 ? (
+              <div className="help-step-arrow" aria-hidden="true">
+                <span className="help-step-arrow-h">→</span>
+                <span className="help-step-arrow-v">↓</span>
               </div>
             ) : null}
           </div>

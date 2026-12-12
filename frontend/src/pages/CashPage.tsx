@@ -386,7 +386,7 @@ export function CashPage() {
             Controla la apertura, inventario físico de billetes en tiempo real, alertas de sencillo bajo y arqueo de cierre por punto de venta.
           </p>
         </div>
-        <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
+        <div className="actions">
           <QuickGuideButton screen="caja" />
           {isGerenciaOrContabilidad ? (
             <button type="button" className="button button-quiet" onClick={() => void openUmbralesModal("")}>

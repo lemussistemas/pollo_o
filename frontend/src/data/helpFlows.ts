@@ -415,3 +415,161 @@ export const AREA_LABELS: Record<HelpArea, string> = {
   contabilidad: "Contabilidad",
   gerencia: "Control Gerencial",
 }
+
+
+export type QuickGuideScreenKey = "facturas" | "bodega" | "compras" | "despacho" | "caja"
+
+export const QUICK_GUIDE_FLOWS: Record<QuickGuideScreenKey, HelpFlow> = {
+  facturas: {
+    id: "quick-facturas",
+    area: "caja",
+    areaLabel: "Caja / Ventas",
+    title: "Emitir factura y cobrar en caja",
+    subtitle: "Flujo rápido de facturación en mostrador con ISV, vuelto exacto y voucher.",
+    screenKeys: ["facturas"],
+    steps: [
+      {
+        number: 1,
+        title: "Seleccionar cliente",
+        description: "Elige un cliente registrado o usa Consumidor Final para ventas rápidas de contado.",
+        owner: "Caja / Facturación",
+        goldenRule: "Consumidor Final solo permite ventas de contado; el crédito requiere cliente habilitado.",
+      },
+      {
+        number: 2,
+        title: "Agregar productos e ISV",
+        description: "Selecciona los productos y cantidades disponibles; el sistema calcula automáticamente exento o ISV 15%.",
+        owner: "Caja / Facturación",
+      },
+      {
+        number: 3,
+        title: "Efectivo / Voucher e impresión",
+        description: "Registra el pago en efectivo (con billetes de entrada y vuelto) o voucher bancario y emite la factura.",
+        owner: "Caja / Facturación",
+        goldenRule: "Debes tener un turno de caja abierto antes de cobrar en efectivo.",
+      },
+    ],
+  },
+  compras: {
+    id: "quick-compras",
+    area: "bodega",
+    areaLabel: "Compras y CxP",
+    title: "Registrar compra y comprobación en Bodega",
+    subtitle: "Ingreso de facturas de proveedores con validación física obligatoria antes de sumar stock.",
+    screenKeys: ["compras"],
+    steps: [
+      {
+        number: 1,
+        title: "Subir foto o ingresar datos",
+        description: "Registra proveedor, número de factura, condición (contado o crédito) y líneas con costo e ISV.",
+        owner: "Compras / Gerencia",
+      },
+      {
+        number: 2,
+        title: "Estado Pendiente en Bodega",
+        description: "Al guardar, la compra queda en espera de comprobación física; todavía no suma inventario ni Kárdex.",
+        owner: "Sistema / Compras",
+        goldenRule: "La factura no afecta existencias ni contabilidad hasta ser verificada en Bodega.",
+      },
+      {
+        number: 3,
+        title: "Confirmación física en Bodega",
+        description: "Bodega pesa y cuenta la mercadería recibida y confirma la entrada para actualizar stock y costo promedio.",
+        owner: "Bodega",
+        route: "/bodega",
+        routeLabel: "Ir a Bodega",
+      },
+    ],
+  },
+  bodega: {
+    id: "quick-bodega",
+    area: "bodega",
+    areaLabel: "Bodega",
+    title: "Comprobar mercancía nueva y controlar stock",
+    subtitle: "Verificación de recepciones pendientes, existencias por lote y traslados.",
+    screenKeys: ["bodega"],
+    steps: [
+      {
+        number: 1,
+        title: "Revisar compras pendientes",
+        description: "Abre la pestaña de recepciones pendientes para ver las facturas de proveedores listas para chequeo físico.",
+        owner: "Bodega",
+      },
+      {
+        number: 2,
+        title: "Contar y confirmar entrada",
+        description: "Verifica libras/unidades reales y lote recibido. Al confirmar, el stock y el Kárdex se actualizan al instante.",
+        owner: "Bodega",
+        goldenRule: "Nunca confirmes una compra sin contar físicamente el producto en el andén.",
+      },
+      {
+        number: 3,
+        title: "Controlar existencias y traslados",
+        description: "Supervisa stock por ubicación (Bodega Principal, Cuarto Frío, POS) y atiende traslados aprobados.",
+        owner: "Bodega",
+      },
+    ],
+  },
+  despacho: {
+    id: "quick-despacho",
+    area: "rutas",
+    areaLabel: "Rutas y Flota",
+    title: "Asignar ruta, aprobar carga y liquidar regreso",
+    subtitle: "Ciclo completo de cada camión desde la solicitud hasta quedar nuevamente Disponible.",
+    screenKeys: ["despacho"],
+    steps: [
+      {
+        number: 1,
+        title: "Aprobar carga y asignar ruta",
+        description: "Gerencia revisa la solicitud del vendedor, ajusta cantidades si aplica y aprueba la ruta.",
+        owner: "Gerencia",
+      },
+      {
+        number: 2,
+        title: "Chequeo de salida en Bodega",
+        description: "Bodega verifica las cantidades cargadas al camión y confirma la salida hacia estado En Ruta.",
+        owner: "Bodega",
+        goldenRule: "El inventario se descuenta de bodega únicamente al confirmar el chequeo físico de salida.",
+      },
+      {
+        number: 3,
+        title: "Recibir regreso y liquidar",
+        description: "Al volver el camión, Bodega registra el sobrante y liquidación; Gerencia aprueba el cierre para dejarlo Disponible.",
+        owner: "Bodega / Gerencia",
+        route: "/regreso",
+        routeLabel: "Ir a Regreso",
+      },
+    ],
+  },
+  caja: {
+    id: "quick-caja",
+    area: "caja",
+    areaLabel: "Caja y CxC",
+    title: "Abrir turno con billetes, registrar cobros/vouchers y cerrar caja",
+    subtitle: "Control exacto del efectivo por denominación, vouchers bancarios y arqueo diario.",
+    screenKeys: ["caja"],
+    steps: [
+      {
+        number: 1,
+        title: "Abrir turno con desglose de billetes",
+        description: "Cuenta tu fondo inicial por denominación (L 500 hasta L 1) y abre el turno del punto de venta.",
+        owner: "Caja / Facturación",
+        goldenRule: "Sin turno abierto no podrás cobrar facturas en efectivo.",
+      },
+      {
+        number: 2,
+        title: "Registrar cobros y vouchers",
+        description: "Cada venta y abono CxC actualiza el conteo de billetes y registra transferencias/vouchers bancarios.",
+        owner: "Caja / Facturación",
+        route: "/facturas",
+        routeLabel: "Ir a Facturas",
+      },
+      {
+        number: 3,
+        title: "Arqueo y cierre de caja",
+        description: "Al finalizar la jornada, ingresa el efectivo contado y verifica que no haya diferencias antes de cerrar.",
+        owner: "Caja / Gerencia",
+      },
+    ],
+  },
+}

@@ -466,7 +466,9 @@ export function DispatchPage() {
             Cada camión pasa por chequeo de bodega antes de salir y al regresar. El sobrante que no se entrega siempre se descarga en bodega y deja el camión disponible.
           </p>
         </div>
-        <QuickGuideButton screen="despacho" />
+        <div className="actions">
+          <QuickGuideButton screen="despacho" />
+        </div>
       </header>
 
       {error ? (
