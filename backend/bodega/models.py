@@ -3,6 +3,7 @@ from decimal import Decimal
 from django.conf import settings
 from django.db import models
 from django.db.models import Sum
+from django.utils import timezone
 
 
 class TipoUbicacion(models.TextChoices):
@@ -108,6 +109,7 @@ class Movimiento(models.Model):
     codigo_barra = models.CharField("código de barra", max_length=64, blank=True, default="")
     cantidad = models.DecimalField("cantidad", max_digits=14, decimal_places=3)
     costo_unitario = models.DecimalField("costo unitario", max_digits=12, decimal_places=4, default=0)
+    costo_total = models.DecimalField("costo total", max_digits=14, decimal_places=2, default=0)
     nota = models.CharField("nota", max_length=200, blank=True)
     creado_por = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -409,3 +411,74 @@ class SolicitudReabastecimientoLinea(models.Model):
         ordering = ["id"]
         verbose_name = "línea de reabastecimiento"
         verbose_name_plural = "líneas de reabastecimiento"
+
+
+class TipoKardex(models.TextChoices):
+    COMPRA = "compra", "Compra confirmada"
+    INGRESO = "ingreso", "Ingreso manual"
+    VENTA = "venta", "Venta"
+    MERMA = "merma", "Merma autorizada"
+    ANULACION = "anulacion", "Anulación de venta"
+    COMPENSACION = "compensacion", "Nota de crédito / Compensación"
+    TRASLADO_SALIDA = "traslado_salida", "Traslado interno (Salida)"
+    TRASLADO_ENTRADA = "traslado_entrada", "Traslado interno (Entrada)"
+    AJUSTE_ENTRADA = "ajuste_entrada", "Ajuste de inventario (+)"
+    AJUSTE_SALIDA = "ajuste_salida", "Ajuste de inventario (-)"
+
+
+class KardexMovimiento(models.Model):
+    fecha = models.DateTimeField("fecha", default=timezone.now, db_index=True)
+    producto = models.ForeignKey(
+        "productos.Producto",
+        verbose_name="producto",
+        related_name="kardex_movimientos",
+        on_delete=models.PROTECT,
+    )
+    ubicacion = models.ForeignKey(
+        Ubicacion,
+        verbose_name="ubicación",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="kardex_movimientos",
+    )
+    documento = models.CharField("documento / referencia", max_length=100, blank=True, default="", db_index=True)
+    tipo_movimiento = models.CharField(
+        "tipo de movimiento",
+        max_length=32,
+        choices=TipoKardex.choices,
+        db_index=True,
+    )
+    entrada_cantidad = models.DecimalField("entrada cantidad", max_digits=14, decimal_places=3, default=0)
+    entrada_costo_unitario = models.DecimalField("entrada costo unitario", max_digits=12, decimal_places=4, default=0)
+    entrada_costo_total = models.DecimalField("entrada costo total", max_digits=14, decimal_places=2, default=0)
+    salida_cantidad = models.DecimalField("salida cantidad", max_digits=14, decimal_places=3, default=0)
+    salida_costo_unitario = models.DecimalField("salida costo unitario", max_digits=12, decimal_places=4, default=0)
+    salida_costo_total = models.DecimalField("salida costo total", max_digits=14, decimal_places=2, default=0)
+    saldo_cantidad = models.DecimalField("saldo cantidad", max_digits=14, decimal_places=3, default=0)
+    saldo_costo_promedio = models.DecimalField("saldo costo promedio", max_digits=12, decimal_places=4, default=0)
+    saldo_valor_total = models.DecimalField("saldo valor total", max_digits=14, decimal_places=2, default=0)
+    saldo_ubicacion_cantidad = models.DecimalField("saldo ubicación cantidad", max_digits=14, decimal_places=3, default=0)
+    saldo_ubicacion_valor = models.DecimalField("saldo ubicación valor", max_digits=14, decimal_places=2, default=0)
+    lote = models.CharField("lote", max_length=40, blank=True, default="")
+    nota = models.CharField("nota", max_length=255, blank=True, default="")
+    creado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="kardex_movimientos",
+    )
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+
+    class Meta:
+        ordering = ["fecha", "id"]
+        indexes = [
+            models.Index(fields=["producto", "fecha", "id"]),
+            models.Index(fields=["producto", "ubicacion", "fecha", "id"]),
+        ]
+        verbose_name = "movimiento de kárdex valorizado"
+        verbose_name_plural = "movimientos de kárdex valorizado"
+
+    def __str__(self):
+        return f"{self.fecha:%Y-%m-%d} · {self.producto} · {self.get_tipo_movimiento_display()}"

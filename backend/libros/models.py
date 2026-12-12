@@ -194,6 +194,22 @@ class PeriodoContable(models.Model):
         return f"{self.mes:02d}/{self.anio} ({self.get_estado_display()})"
 
 
+class BitacoraInmutableError(PermissionError):
+    """Error lanzado al intentar modificar o eliminar un registro inmutable de auditoría."""
+
+
+class BitacoraContableQuerySet(models.QuerySet):
+    def update(self, **kwargs):
+        raise BitacoraInmutableError("La bitácora de auditoría es inmutable y no permite actualizaciones.")
+
+    def delete(self):
+        raise BitacoraInmutableError("La bitácora de auditoría es inmutable y no permite eliminaciones.")
+
+
+class BitacoraContableManager(models.Manager.from_queryset(BitacoraContableQuerySet)):
+    pass
+
+
 class BitacoraContable(models.Model):
     fecha_hora = models.DateTimeField("fecha y hora", auto_now_add=True)
     usuario = models.ForeignKey(
@@ -210,10 +226,20 @@ class BitacoraContable(models.Model):
     datos_anteriores = models.JSONField("datos anteriores", null=True, blank=True)
     datos_nuevos = models.JSONField("datos nuevos", null=True, blank=True)
 
+    objects = BitacoraContableManager()
+
     class Meta:
         ordering = ["-fecha_hora", "-id"]
         verbose_name = "registro de bitácora contable"
         verbose_name_plural = "bitácora contable"
+
+    def save(self, *args, **kwargs):
+        if self.pk is not None:
+            raise BitacoraInmutableError("Los registros de la bitácora de auditoría son inmutables y no pueden modificarse.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise BitacoraInmutableError("Los registros de la bitácora de auditoría son inmutables y no pueden eliminarse.")
 
     def __str__(self):
         return f"{self.fecha_hora:%Y-%m-%d %H:%M} · {self.modulo} · {self.accion}"

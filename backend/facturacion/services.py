@@ -6,6 +6,14 @@ from django.db import transaction
 from django.db.models import Sum
 from django.utils import timezone
 
+from bodega.kardex import (
+    costo_vigente_producto,
+    registrar_kardex_entrada,
+    registrar_kardex_salida,
+    ubicacion_de_punto,
+    ubicacion_de_vehiculo,
+)
+from bodega.models import Existencia, TipoKardex
 from distribucion.models import CargaLinea, DespachoLinea, Retorno
 from libros.accounting import PeriodoCerradoError, registrar_trazabilidad, verificar_periodo_abierto
 
@@ -42,6 +50,47 @@ def dinero(value):
 
 def cantidad_de(value):
     return Decimal(value).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+
+
+def _resolver_linea_kardex(factura, linea):
+    if linea.existencia_pos_id:
+        ex = linea.existencia_pos
+        return ex.producto, (ex.ubicacion or ubicacion_de_punto(factura.punto)), ex.lote
+    if linea.despacho_linea_id:
+        cl = linea.despacho_linea.linea
+        return cl.producto, ubicacion_de_punto(factura.punto), cl.lote
+    cl = linea.carga_linea
+    return cl.producto, ubicacion_de_vehiculo(cl.carga.vehiculo), cl.lote
+
+
+def _revertir_linea_kardex(factura, linea, cantidad, *, tipo_kardex, documento, nota, usuario):
+    producto, ub, lote = _resolver_linea_kardex(factura, linea)
+    prev_global_qty = None
+    prev_loc_qty = None
+    if linea.existencia_pos_id:
+        ex = Existencia.objects.select_for_update().get(pk=linea.existencia_pos_id)
+        prev_global_qty = Existencia.objects.filter(producto=producto).aggregate(t=Sum("cantidad"))["t"] or Decimal("0.000")
+        prev_loc_qty = Existencia.objects.filter(producto=producto, ubicacion=ub).aggregate(t=Sum("cantidad"))["t"] or Decimal("0.000")
+        ex.cantidad += cantidad
+        ex.save(update_fields=["cantidad"])
+    cu = linea.costo_unitario if linea.costo_unitario and linea.costo_unitario > 0 else costo_vigente_producto(producto)
+    ct = dinero(cantidad * cu)
+    registrar_kardex_entrada(
+        producto=producto,
+        ubicacion=ub,
+        cantidad=cantidad,
+        costo_unitario=cu,
+        tipo_movimiento=tipo_kardex,
+        documento=documento,
+        lote=lote,
+        nota=nota,
+        usuario=usuario,
+        recalcular_cpp=True,
+        actualizar_ultimo_costo=False,
+        fallback_global_qty=prev_global_qty,
+        fallback_loc_qty=prev_loc_qty,
+    )
+    return cu, ct
 
 
 def saldos_de(cliente, bloquear=False):
@@ -412,12 +461,15 @@ def _facturar_atomic(
     if set(pos_rows) != set(ids_pos):
         raise FacturaError("Esa existencia no pertenece a este punto de venta.")
 
+    ub_punto = ubicacion_de_punto(punto)
     preparadas = []
     total = Decimal("0.00")
     for item in lineas:
         cantidad = cantidad_de(item["cantidad"])
         if cantidad <= 0:
             raise FacturaError("La cantidad tiene que ser mayor que cero.")
+        prev_global_qty = None
+        prev_loc_qty = None
         if item.get("despacho_linea_id"):
             row = rows[item["despacho_linea_id"]]
             if row.despacho.punto_id != punto.id:
@@ -427,6 +479,8 @@ def _facturar_atomic(
                 raise FacturaError("Esa cantidad ya no está pendiente de facturar.")
             producto = row.linea.producto
             ex_pos = None
+            ub_linea = ub_punto
+            lote_linea = row.linea.lote
         else:
             ex_pos = pos_rows[item["existencia_id"]]
             if cantidad > ex_pos.cantidad:
@@ -434,10 +488,14 @@ def _facturar_atomic(
                     f"Stock insuficiente en {punto.name} para {ex_pos.producto.nombre} "
                     f"(disponible: {ex_pos.cantidad})."
                 )
+            ub_linea = ex_pos.ubicacion or ub_punto
+            prev_global_qty = Existencia.objects.filter(producto=ex_pos.producto).aggregate(t=Sum("cantidad"))["t"] or Decimal("0.000")
+            prev_loc_qty = Existencia.objects.filter(producto=ex_pos.producto, ubicacion=ub_linea).aggregate(t=Sum("cantidad"))["t"] or Decimal("0.000")
             ex_pos.cantidad -= cantidad
             ex_pos.save(update_fields=["cantidad"])
             producto = ex_pos.producto
             row = None
+            lote_linea = ex_pos.lote
 
         precio = producto.precio_para(cliente_bloqueado)
         if precio <= 0:
@@ -446,7 +504,7 @@ def _facturar_atomic(
         snap = _snapshot_linea(producto, cantidad, item)
         snap.update({"tasa_impuesto": tasa, "base_imponible": base, "impuesto_monto": imp})
         total += importe
-        preparadas.append((row, ex_pos, cantidad, precio, importe, snap))
+        preparadas.append((row, ex_pos, producto, ub_linea, lote_linea, prev_global_qty, prev_loc_qty, cantidad, precio, importe, snap))
     if total <= 0:
         raise FacturaError("La factura tiene que ser mayor que cero.")
 
@@ -468,8 +526,24 @@ def _facturar_atomic(
         tipo_fiscal="" if lleva_cai else "COMPROBANTE_INTERNO",
         creado_por=usuario,
     )
-    FacturaLinea.objects.bulk_create(
-        [
+    if lleva_cai:
+        asignar_rango(factura, exigir_rango=True)
+    doc_ref = f"{factura.serie}-{factura.numero}" if factura.numero else factura.codigo
+    lineas_crear = []
+    for row, ex_pos, producto, ub_linea, lote_linea, prev_g, prev_l, cantidad, precio, importe, snap in preparadas:
+        _k, cu_out, ct_out = registrar_kardex_salida(
+            producto=producto,
+            ubicacion=ub_linea,
+            cantidad=cantidad,
+            tipo_movimiento=TipoKardex.VENTA,
+            documento=doc_ref,
+            lote=lote_linea,
+            nota=f"Venta {factura.codigo} · {cliente_bloqueado.nombre}",
+            usuario=usuario,
+            fallback_global_qty=prev_g,
+            fallback_loc_qty=prev_l,
+        )
+        lineas_crear.append(
             FacturaLinea(
                 factura=factura,
                 despacho_linea=row,
@@ -477,11 +551,12 @@ def _facturar_atomic(
                 cantidad=cantidad,
                 precio=precio,
                 importe=importe,
+                costo_unitario=cu_out,
+                costo_total=ct_out,
                 **snap,
             )
-            for row, ex_pos, cantidad, precio, importe, snap in preparadas
-        ]
-    )
+        )
+    FacturaLinea.objects.bulk_create(lineas_crear)
     pagos_creados = Pago.objects.bulk_create(
         [
             Pago(
@@ -495,8 +570,6 @@ def _facturar_atomic(
             for forma, monto, banco, referencia in limpios
         ]
     )
-    if lleva_cai:
-        asignar_rango(factura, exigir_rango=True)
     cerrar_documento(factura)
     _registrar_en_caja_abierta(
         factura,
@@ -608,17 +681,42 @@ def _anular_atomic(factura, usuario, motivo, modo="anular"):
     if es_fiscal and modo == "eliminar":
         raise FacturaError("Las facturas fiscales (CAI) no se pueden eliminar físicamente para proteger los correlativos SAR.")
 
+    lineas_anular = list(
+        FacturaLinea.objects.select_for_update()
+        .select_related(
+            "despacho_linea__linea__producto",
+            "carga_linea__producto",
+            "carga_linea__carga__vehiculo",
+            "existencia_pos__producto",
+            "existencia_pos__ubicacion",
+        )
+        .filter(factura=factura)
+    )
+    costo_revertido = Decimal("0.00")
+    for linea in lineas_anular:
+        _cu, ct = _revertir_linea_kardex(
+            factura,
+            linea,
+            linea.cantidad,
+            tipo_kardex=TipoKardex.ANULACION,
+            documento=f"ANUL {factura.codigo}",
+            nota=f"Reversión por anulación de {factura.codigo}: {motivo}",
+            usuario=usuario,
+        )
+        costo_revertido += ct
+
     if not es_fiscal and modo == "eliminar":
         codigo = factura.codigo
         fecha = factura.fecha
+        total_prev = factura.total_documento
         registrar_trazabilidad(
             usuario=usuario,
             modulo="facturacion",
             accion="comprobante_eliminado",
             referencia=codigo,
-            detalle=f"Comprobante interno {codigo} eliminado definitivamente. Motivo: {motivo[:200]}",
-            datos_anteriores={"estado": "vigente", "fecha": fecha.isoformat()},
-            datos_nuevos={"eliminado": True, "motivo": motivo[:200]},
+            detalle=f"Comprobante interno {codigo} eliminado definitivamente (costo revertido L {costo_revertido:.2f}). Motivo: {motivo[:200]}",
+            datos_anteriores={"estado": "vigente", "fecha": fecha.isoformat(), "total": f"{total_prev:.2f}"},
+            datos_nuevos={"eliminado": True, "costo_revertido": f"{costo_revertido:.2f}", "motivo": motivo[:200]},
         )
         _marcar_cierre_revision(fecha, f"Comprobante interno {codigo} eliminado; requiere recálculo de cierre.")
         factura.delete()
@@ -638,9 +736,9 @@ def _anular_atomic(factura, usuario, motivo, modo="anular"):
         modulo="facturacion",
         accion="factura_anulada",
         referencia=factura.codigo,
-        detalle=f"Factura {factura.codigo} anulada. Motivo: {factura.motivo_anulacion}",
-        datos_anteriores={"estado": "vigente"},
-        datos_nuevos={"estado": "anulada", "motivo": factura.motivo_anulacion},
+        detalle=f"Factura {factura.codigo} anulada (costo revertido L {costo_revertido:.2f}). Motivo: {factura.motivo_anulacion}",
+        datos_anteriores={"estado": "vigente", "total": f"{factura.total_documento:.2f}"},
+        datos_nuevos={"estado": "anulada", "costo_revertido": f"{costo_revertido:.2f}", "motivo": factura.motivo_anulacion},
     )
     return factura
 
@@ -659,9 +757,21 @@ def compensar_factura(factura, usuario, motivo, fecha_aplicacion="actual"):
     except PeriodoCerradoError as exc:
         raise FacturaError(exc.message) from exc
 
+    saldo_anterior = factura.saldo()
+    notas_anteriores = factura.notas_total()
     preparadas = []
     total = Decimal("0.00")
-    for row in FacturaLinea.objects.select_for_update().filter(factura=factura):
+    for row in (
+        FacturaLinea.objects.select_for_update()
+        .select_related(
+            "despacho_linea__linea__producto",
+            "carga_linea__producto",
+            "carga_linea__carga__vehiculo",
+            "existencia_pos__producto",
+            "existencia_pos__ubicacion",
+        )
+        .filter(factura=factura)
+    ):
         usado = (
             NotaCreditoLinea.objects.filter(factura_linea=row, nota__estado=EstadoNota.VIGENTE).aggregate(total=Sum("cantidad"))[
                 "total"
@@ -683,20 +793,52 @@ def compensar_factura(factura, usuario, motivo, fecha_aplicacion="actual"):
         total=total,
         creado_por=usuario,
     )
-    NotaCreditoLinea.objects.bulk_create(
-        [
-            NotaCreditoLinea(nota=nota, factura_linea=row, cantidad=cantidad, importe=importe)
-            for row, cantidad, importe in preparadas
-        ]
-    )
+    nc_lineas = []
+    costo_revertido = Decimal("0.00")
+    for row, cantidad, importe in preparadas:
+        cu_rev, ct_rev = _revertir_linea_kardex(
+            factura,
+            row,
+            cantidad,
+            tipo_kardex=TipoKardex.COMPENSACION,
+            documento=f"{nota.codigo} ({factura.codigo})",
+            nota=f"Compensación {nota.codigo}: {motivo}",
+            usuario=usuario,
+        )
+        costo_revertido += ct_rev
+        nc_lineas.append(
+            NotaCreditoLinea(
+                nota=nota,
+                factura_linea=row,
+                cantidad=cantidad,
+                importe=importe,
+                costo_unitario=cu_rev,
+                costo_total=ct_rev,
+            )
+        )
+    NotaCreditoLinea.objects.bulk_create(nc_lineas)
     cerrar_documento(factura)
     registrar_trazabilidad(
         usuario=usuario,
         modulo="facturacion",
         accion="factura_compensada",
         referencia=factura.codigo,
-        detalle=f"Compensación {nota.codigo} por L {total:.2f} aplicada con fecha {fecha_nota.isoformat()}. Motivo: {motivo[:200]}",
-        datos_nuevos={"nota_id": nota.id, "nota_codigo": nota.codigo, "fecha": fecha_nota.isoformat(), "total": f"{total:.2f}"},
+        detalle=(
+            f"Compensación {nota.codigo} por L {total:.2f} (costo revertido L {costo_revertido:.2f}) "
+            f"aplicada con fecha {fecha_nota.isoformat()}. Motivo: {motivo[:200]}"
+        ),
+        datos_anteriores={
+            "saldo": f"{saldo_anterior:.2f}",
+            "notas_total": f"{notas_anteriores:.2f}",
+        },
+        datos_nuevos={
+            "nota_id": nota.id,
+            "nota_codigo": nota.codigo,
+            "fecha": fecha_nota.isoformat(),
+            "total": f"{total:.2f}",
+            "costo_revertido": f"{costo_revertido:.2f}",
+            "saldo": f"{factura.saldo():.2f}",
+        },
     )
     return nota
 
@@ -720,9 +862,22 @@ def emitir_nota(factura, lineas, motivo, usuario, fecha):
     ids = [item["factura_linea_id"] for item in lineas]
     if len(ids) != len(set(ids)):
         raise FacturaError("Hay una línea repetida.")
-    rows = {row.id: row for row in FacturaLinea.objects.select_for_update().filter(factura=factura, pk__in=ids)}
+    rows = {
+        row.id: row
+        for row in FacturaLinea.objects.select_for_update()
+        .select_related(
+            "despacho_linea__linea__producto",
+            "carga_linea__producto",
+            "carga_linea__carga__vehiculo",
+            "existencia_pos__producto",
+            "existencia_pos__ubicacion",
+        )
+        .filter(factura=factura, pk__in=ids)
+    }
     if set(rows) != set(ids):
         raise FacturaError("Esa línea no pertenece a la factura.")
+    saldo_anterior = factura.saldo()
+    notas_anteriores = factura.notas_total()
     preparadas = []
     total = Decimal("0.00")
     for item in lineas:
@@ -750,13 +905,52 @@ def emitir_nota(factura, lineas, motivo, usuario, fecha):
         total=total,
         creado_por=usuario,
     )
-    NotaCreditoLinea.objects.bulk_create(
-        [
-            NotaCreditoLinea(nota=nota, factura_linea=row, cantidad=cantidad, importe=importe)
-            for row, cantidad, importe in preparadas
-        ]
-    )
+    nc_lineas = []
+    costo_revertido = Decimal("0.00")
+    for row, cantidad, importe in preparadas:
+        cu_rev, ct_rev = _revertir_linea_kardex(
+            factura,
+            row,
+            cantidad,
+            tipo_kardex=TipoKardex.COMPENSACION,
+            documento=f"{nota.codigo} ({factura.codigo})",
+            nota=f"Nota de crédito {nota.codigo}: {motivo}",
+            usuario=usuario,
+        )
+        costo_revertido += ct_rev
+        nc_lineas.append(
+            NotaCreditoLinea(
+                nota=nota,
+                factura_linea=row,
+                cantidad=cantidad,
+                importe=importe,
+                costo_unitario=cu_rev,
+                costo_total=ct_rev,
+            )
+        )
+    NotaCreditoLinea.objects.bulk_create(nc_lineas)
     cerrar_documento(factura)
+    registrar_trazabilidad(
+        usuario=usuario,
+        modulo="facturacion",
+        accion="nota_credito_emitida",
+        referencia=nota.codigo,
+        detalle=(
+            f"Nota de crédito {nota.codigo} sobre {factura.codigo} por L {total:.2f} "
+            f"(costo revertido L {costo_revertido:.2f}). Motivo: {motivo[:200]}"
+        ),
+        datos_anteriores={
+            "factura": factura.codigo,
+            "saldo": f"{saldo_anterior:.2f}",
+            "notas_total": f"{notas_anteriores:.2f}",
+        },
+        datos_nuevos={
+            "nota_codigo": nota.codigo,
+            "total": f"{total:.2f}",
+            "costo_revertido": f"{costo_revertido:.2f}",
+            "saldo": f"{factura.saldo():.2f}",
+        },
+    )
     return nota
 
 
@@ -819,15 +1013,17 @@ def facturar_ruta(cliente, fecha, lineas, pagos, usuario, lleva_cai=False):
         raise FacturaError("La factura tiene que ser mayor que cero.")
     limpios = _preparar_pagos(cliente_bloqueado, total, pagos)
 
+    punto = cliente_bloqueado.punto
     cobra_efectivo = any(forma == FormaPago.EFECTIVO and monto > 0 for forma, monto, _, _ in limpios)
     if cobra_efectivo and not TurnoCaja.objects.filter(punto=punto, estado=EstadoTurnoCaja.ABIERTA).exists():
         raise FacturaError(
             f"No hay una caja abierta en {punto.name}. Abre un turno de caja en 'Caja y CxC' antes de facturar en efectivo."
         )
     factura = Factura.objects.create(
-        punto=cliente_bloqueado.punto,
+        punto=punto,
         cliente=cliente_bloqueado,
         canal=CanalFactura.RUTA,
+        vehiculo=carga.vehiculo,
         fecha=fecha,
         nota="",
         lleva_cai=bool(lleva_cai),
@@ -835,19 +1031,35 @@ def facturar_ruta(cliente, fecha, lineas, pagos, usuario, lleva_cai=False):
         tipo_fiscal="" if lleva_cai else "COMPROBANTE_INTERNO",
         creado_por=usuario,
     )
-    FacturaLinea.objects.bulk_create(
-        [
+    if lleva_cai:
+        asignar_rango(factura, exigir_rango=True)
+    doc_ref = f"{factura.serie}-{factura.numero}" if factura.numero else factura.codigo
+    ub_veh = ubicacion_de_vehiculo(carga.vehiculo)
+    lineas_ruta = []
+    for row, cantidad, precio, importe, snap in preparadas:
+        _k, cu_out, ct_out = registrar_kardex_salida(
+            producto=row.producto,
+            ubicacion=ub_veh,
+            cantidad=cantidad,
+            tipo_movimiento=TipoKardex.VENTA,
+            documento=doc_ref,
+            lote=row.lote,
+            nota=f"Venta en ruta {factura.codigo} · {cliente_bloqueado.nombre}",
+            usuario=usuario,
+        )
+        lineas_ruta.append(
             FacturaLinea(
                 factura=factura,
                 carga_linea=row,
                 cantidad=cantidad,
                 precio=precio,
                 importe=importe,
+                costo_unitario=cu_out,
+                costo_total=ct_out,
                 **snap,
             )
-            for row, cantidad, precio, importe, snap in preparadas
-        ]
-    )
+        )
+    FacturaLinea.objects.bulk_create(lineas_ruta)
     pagos_creados = Pago.objects.bulk_create(
         [
             Pago(
@@ -861,15 +1073,11 @@ def facturar_ruta(cliente, fecha, lineas, pagos, usuario, lleva_cai=False):
             for forma, monto, banco, referencia in limpios
         ]
     )
-    if lleva_cai:
-        asignar_rango(factura, exigir_rango=True)
     cerrar_documento(factura)
     _registrar_en_caja_abierta(
         factura,
         pagos_creados,
         "ingreso_venta",
         usuario,
-        desglose_entrada=desglose_entrada,
-        desglose_salida=desglose_salida,
     )
     return factura

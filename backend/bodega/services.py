@@ -1,8 +1,16 @@
 from decimal import Decimal
 
 from django.db import transaction
+from django.db.models import Sum
 
-from .models import Existencia, Movimiento, TipoMovimiento, TipoUbicacion, Ubicacion, clave_de
+from .kardex import (
+    _d2,
+    costo_vigente_producto,
+    registrar_kardex_entrada,
+    registrar_kardex_salida,
+    registrar_kardex_traslado,
+)
+from .models import Existencia, Movimiento, TipoKardex, TipoMovimiento, TipoUbicacion, Ubicacion, clave_de
 
 
 class StockError(Exception):
@@ -20,11 +28,27 @@ def ubicacion_default():
 
 
 @transaction.atomic
-def aplicar_movimiento(movimiento):
+def aplicar_movimiento(
+    movimiento,
+    *,
+    registrar_kardex=True,
+    kardex_tipo=None,
+    documento="",
+    recalcular_cpp=None,
+):
     if movimiento.ubicacion_id is None:
         movimiento.ubicacion = ubicacion_default()
         if movimiento.pk:
             movimiento.save(update_fields=["ubicacion"])
+
+    prev_global_qty = (
+        Existencia.objects.filter(producto=movimiento.producto).aggregate(t=Sum("cantidad"))["t"]
+        or Decimal("0.000")
+    )
+    prev_loc_qty = (
+        Existencia.objects.filter(producto=movimiento.producto, ubicacion=movimiento.ubicacion).aggregate(t=Sum("cantidad"))["t"]
+        or Decimal("0.000")
+    )
 
     clave = clave_de(movimiento.lote, movimiento.fecha_vencimiento, movimiento.ubicacion_id)
     # Compatibilidad con existencias legacy que no tenían prefijo U<id>
@@ -44,6 +68,7 @@ def aplicar_movimiento(movimiento):
             existencia.ubicacion = movimiento.ubicacion
             existencia.clave = clave
 
+    costo_base = costo_vigente_producto(movimiento.producto, fallback=movimiento.costo_unitario)
     if existencia is None:
         existencia = Existencia.objects.create(
             ubicacion=movimiento.ubicacion,
@@ -53,7 +78,7 @@ def aplicar_movimiento(movimiento):
             codigo_barra=movimiento.codigo_barra or movimiento.producto.codigo_barra or "",
             clave=clave,
             cantidad=Decimal("0"),
-            costo_unitario=movimiento.costo_unitario or movimiento.producto.costo_ultimo or Decimal("0"),
+            costo_unitario=movimiento.costo_unitario or costo_base,
         )
         existencia = Existencia.objects.select_for_update().get(pk=existencia.pk)
 
@@ -62,11 +87,6 @@ def aplicar_movimiento(movimiento):
         if not movimiento.producto.codigo_barra:
             movimiento.producto.codigo_barra = existencia.codigo_barra
             movimiento.producto.save(update_fields=["codigo_barra"])
-
-    if movimiento.costo_unitario and movimiento.costo_unitario > 0:
-        existencia.costo_unitario = movimiento.costo_unitario
-        movimiento.producto.costo_ultimo = movimiento.costo_unitario
-        movimiento.producto.save(update_fields=["costo_ultimo"])
 
     if movimiento.tipo in (TipoMovimiento.INGRESO, TipoMovimiento.RETORNO):
         existencia.cantidad += movimiento.cantidad
@@ -84,35 +104,113 @@ def aplicar_movimiento(movimiento):
     existencia.save(
         update_fields=["ubicacion", "cantidad", "lote", "fecha_vencimiento", "codigo_barra", "clave", "costo_unitario"]
     )
+
+    if registrar_kardex and movimiento.cantidad > 0:
+        doc_ref = documento or f"MOV-{movimiento.id:05d}" if movimiento.pk else documento
+        if movimiento.tipo in (TipoMovimiento.INGRESO, TipoMovimiento.RETORNO):
+            should_recalc = (
+                bool(recalcular_cpp)
+                if recalcular_cpp is not None
+                else bool(movimiento.tipo == TipoMovimiento.INGRESO and movimiento.costo_unitario and movimiento.costo_unitario > 0)
+            )
+            k_tipo = kardex_tipo or TipoKardex.INGRESO
+            k_row = registrar_kardex_entrada(
+                producto=movimiento.producto,
+                ubicacion=movimiento.ubicacion,
+                cantidad=movimiento.cantidad,
+                costo_unitario=movimiento.costo_unitario if movimiento.costo_unitario > 0 else None,
+                tipo_movimiento=k_tipo,
+                documento=doc_ref,
+                lote=movimiento.lote,
+                nota=movimiento.nota,
+                usuario=movimiento.creado_por,
+                recalcular_cpp=should_recalc,
+                actualizar_ultimo_costo=bool(movimiento.costo_unitario and movimiento.costo_unitario > 0 and k_tipo in (TipoKardex.COMPRA, TipoKardex.INGRESO)),
+                fallback_global_qty=prev_global_qty,
+                fallback_loc_qty=prev_loc_qty,
+            )
+            existencia.costo_unitario = k_row.saldo_costo_promedio
+            existencia.save(update_fields=["costo_unitario"])
+            if movimiento.pk:
+                movimiento.costo_unitario = k_row.entrada_costo_unitario
+                movimiento.costo_total = k_row.entrada_costo_total
+                movimiento.save(update_fields=["costo_unitario", "costo_total"])
+        else:
+            k_tipo = kardex_tipo or (
+                TipoKardex.MERMA if movimiento.tipo == TipoMovimiento.SALIDA_DANADO else TipoKardex.AJUSTE_SALIDA
+            )
+            _k_row, cu_out, ct_out = registrar_kardex_salida(
+                producto=movimiento.producto,
+                ubicacion=movimiento.ubicacion,
+                cantidad=movimiento.cantidad,
+                tipo_movimiento=k_tipo,
+                documento=doc_ref,
+                lote=movimiento.lote,
+                nota=movimiento.nota,
+                usuario=movimiento.creado_por,
+                fallback_global_qty=prev_global_qty,
+                fallback_loc_qty=prev_loc_qty,
+            )
+            if movimiento.pk:
+                movimiento.costo_unitario = cu_out
+                movimiento.costo_total = ct_out
+                movimiento.save(update_fields=["costo_unitario", "costo_total"])
+    elif not registrar_kardex and movimiento.costo_unitario and movimiento.costo_unitario > 0:
+        existencia.costo_unitario = movimiento.costo_unitario
+        existencia.save(update_fields=["costo_unitario"])
+        if movimiento.pk and movimiento.costo_total == 0:
+            movimiento.costo_total = _d2(movimiento.cantidad * movimiento.costo_unitario)
+            movimiento.save(update_fields=["costo_total"])
+
     return existencia
 
 
 @transaction.atomic
-def trasladar_ubicacion(*, existencia_id, cantidad, ubicacion_destino, usuario, nota=""):
+def trasladar_ubicacion(*, existencia_id, cantidad, ubicacion_destino, usuario, nota="", documento=""):
     if cantidad <= Decimal("0"):
         raise StockError("La cantidad a trasladar debe ser mayor que cero.")
     origen = Existencia.objects.select_for_update().select_related("producto", "ubicacion").filter(pk=existencia_id).first()
     if origen is None:
         raise StockError("Existencia de origen no encontrada.")
-    if origen.ubicacion_id == ubicacion_destino.id:
+    ub_origen = origen.ubicacion or ubicacion_default()
+    if ub_origen.id == ubicacion_destino.id:
         raise StockError("La ubicación destino debe ser distinta a la de origen.")
     if origen.cantidad < cantidad:
         raise StockError(
-            f"No hay suficiente existencia en {origen.ubicacion.nombre if origen.ubicacion_id else 'Bodega'} "
+            f"No hay suficiente existencia en {ub_origen.nombre} "
             f"(disponible: {origen.cantidad})."
         )
+
+    prev_global_qty = (
+        Existencia.objects.filter(producto=origen.producto).aggregate(t=Sum("cantidad"))["t"]
+        or Decimal("0.000")
+    )
+    prev_orig_qty = (
+        Existencia.objects.filter(producto=origen.producto, ubicacion=ub_origen).aggregate(t=Sum("cantidad"))["t"]
+        or Decimal("0.000")
+    )
+    prev_dest_qty = (
+        Existencia.objects.filter(producto=origen.producto, ubicacion=ubicacion_destino).aggregate(t=Sum("cantidad"))["t"]
+        or Decimal("0.000")
+    )
+
+    cu = costo_vigente_producto(origen.producto, fallback=origen.costo_unitario)
+    ct = _d2(cantidad * cu)
+
     origen.cantidad -= cantidad
-    origen.save(update_fields=["cantidad"])
+    origen.costo_unitario = cu
+    origen.save(update_fields=["cantidad", "costo_unitario"])
 
     mov_salida = Movimiento.objects.create(
-        ubicacion=origen.ubicacion or ubicacion_default(),
+        ubicacion=ub_origen,
         tipo=TipoMovimiento.TRASLADO,
         producto=origen.producto,
         lote=origen.lote,
         fecha_vencimiento=origen.fecha_vencimiento,
         codigo_barra=origen.codigo_barra,
         cantidad=cantidad,
-        costo_unitario=origen.costo_unitario,
+        costo_unitario=cu,
+        costo_total=ct,
         nota=f"Traslado hacia {ubicacion_destino.nombre}. {nota}".strip()[:200],
         creado_por=usuario,
     )
@@ -124,9 +222,26 @@ def trasladar_ubicacion(*, existencia_id, cantidad, ubicacion_destino, usuario, 
         fecha_vencimiento=origen.fecha_vencimiento,
         codigo_barra=origen.codigo_barra,
         cantidad=cantidad,
-        costo_unitario=origen.costo_unitario,
-        nota=f"Traslado desde {origen.ubicacion.nombre if origen.ubicacion_id else 'Bodega'}. {nota}".strip()[:200],
+        costo_unitario=cu,
+        costo_total=ct,
+        nota=f"Traslado desde {ub_origen.nombre}. {nota}".strip()[:200],
         creado_por=usuario,
     )
-    destino = aplicar_movimiento(mov_entrada)
+    destino = aplicar_movimiento(mov_entrada, registrar_kardex=False)
+
+    doc_ref = documento or f"TRS-{mov_salida.id:05d}"
+    registrar_kardex_traslado(
+        producto=origen.producto,
+        ubicacion_origen=ub_origen,
+        ubicacion_destino=ubicacion_destino,
+        cantidad=cantidad,
+        costo_unitario=cu,
+        documento=doc_ref,
+        lote=origen.lote,
+        nota=nota,
+        usuario=usuario,
+        fallback_global_qty=prev_global_qty,
+        fallback_orig_qty=prev_orig_qty,
+        fallback_dest_qty=prev_dest_qty,
+    )
     return origen, destino, mov_salida, mov_entrada

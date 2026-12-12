@@ -32,10 +32,12 @@ from .models import (
     SolicitudAjusteInventario,
     SolicitudReabastecimiento,
     SolicitudReabastecimientoLinea,
+    TipoKardex,
     TipoMovimiento,
     TipoUbicacion,
     Ubicacion,
 )
+from .kardex import _d2 as _k_d2, costo_vigente_producto, registrar_kardex_entrada, registrar_kardex_salida
 from .services import StockError, aplicar_movimiento, trasladar_ubicacion, ubicacion_default
 
 
@@ -738,32 +740,118 @@ class SolicitudAjusteDecidirView(APIView):
             if decision == "rechazar":
                 sol.estado = "rechazado"
                 sol.save(update_fields=["estado", "resuelto_por", "resuelto_en", "comentario_gerencia"])
+                registrar_trazabilidad(
+                    usuario=request.user,
+                    modulo="bodega",
+                    accion="ajuste_inventario_rechazado",
+                    referencia=f"AJU-{sol.id:05d}",
+                    detalle=(
+                        f"Ajuste #{sol.id} para {sol.existencia.producto.nombre} rechazado por Gerencia "
+                        f"({sol.cantidad_actual} -> {sol.cantidad_propuesta}). {comentario}"
+                    ).strip(),
+                    datos_anteriores={
+                        "estado": "pendiente_aprobacion",
+                        "cantidad": f"{sol.cantidad_actual:.3f}",
+                    },
+                    datos_nuevos={
+                        "estado": "rechazado",
+                        "cantidad_propuesta": f"{sol.cantidad_propuesta:.3f}",
+                        "comentario": comentario,
+                    },
+                )
                 return Response({"id": sol.id, "estado": sol.estado})
 
-            ex = Existencia.objects.select_for_update().get(pk=sol.existencia_id)
+            ex = Existencia.objects.select_for_update().select_related("producto", "ubicacion").get(pk=sol.existencia_id)
             nueva = sol.cantidad_propuesta
             if request.data.get("cantidad_aprobada") not in (None, ""):
                 nueva = _d3(request.data.get("cantidad_aprobada"))
             if nueva < 0:
                 raise ValidationError({"cantidad_aprobada": "No se permiten cantidades negativas."})
-            diff = nueva - ex.cantidad
+            anterior = ex.cantidad
+            diff = nueva - anterior
+            ub_ex = ex.ubicacion or ubicacion_default()
+            prev_global_qty = (
+                Existencia.objects.filter(producto=ex.producto).aggregate(t=Sum("cantidad"))["t"]
+                or Decimal("0.000")
+            )
+            prev_loc_qty = (
+                Existencia.objects.filter(producto=ex.producto, ubicacion=ub_ex).aggregate(t=Sum("cantidad"))["t"]
+                or Decimal("0.000")
+            )
+            cu = costo_vigente_producto(ex.producto, fallback=ex.costo_unitario)
+            ct = _k_d2(abs(diff) * cu)
+
             ex.cantidad = nueva
             ex.save(update_fields=["cantidad"])
-            Movimiento.objects.create(
-                ubicacion=ex.ubicacion or ubicacion_default(),
+            mov_aj = Movimiento.objects.create(
+                ubicacion=ub_ex,
                 tipo=TipoMovimiento.AJUSTE,
                 producto=ex.producto,
                 lote=ex.lote,
                 fecha_vencimiento=ex.fecha_vencimiento,
                 codigo_barra=ex.codigo_barra,
                 cantidad=abs(diff),
-                costo_unitario=ex.costo_unitario,
-                nota=f"Ajuste aprobado por Gerencia ({sol.cantidad_actual} -> {nueva}): {sol.motivo}"[:200],
+                costo_unitario=cu,
+                costo_total=ct,
+                nota=f"Ajuste aprobado por Gerencia ({anterior} -> {nueva}): {sol.motivo}"[:200],
                 creado_por=request.user,
             )
+            if diff > 0:
+                registrar_kardex_entrada(
+                    producto=ex.producto,
+                    ubicacion=ub_ex,
+                    cantidad=diff,
+                    costo_unitario=cu,
+                    tipo_movimiento=TipoKardex.AJUSTE_ENTRADA,
+                    documento=f"AJU-{sol.id:05d}",
+                    lote=ex.lote,
+                    nota=mov_aj.nota,
+                    usuario=request.user,
+                    recalcular_cpp=False,
+                    fallback_global_qty=prev_global_qty,
+                    fallback_loc_qty=prev_loc_qty,
+                )
+            elif diff < 0:
+                registrar_kardex_salida(
+                    producto=ex.producto,
+                    ubicacion=ub_ex,
+                    cantidad=abs(diff),
+                    tipo_movimiento=TipoKardex.AJUSTE_SALIDA,
+                    documento=f"AJU-{sol.id:05d}",
+                    lote=ex.lote,
+                    nota=mov_aj.nota,
+                    usuario=request.user,
+                    costo_unitario_override=cu,
+                    fallback_global_qty=prev_global_qty,
+                    fallback_loc_qty=prev_loc_qty,
+                )
+
             sol.cantidad_propuesta = nueva
             sol.estado = "aprobado"
             sol.save(update_fields=["cantidad_propuesta", "estado", "resuelto_por", "resuelto_en", "comentario_gerencia"])
+            registrar_trazabilidad(
+                usuario=request.user,
+                modulo="bodega",
+                accion="ajuste_inventario_aprobado",
+                referencia=f"AJU-{sol.id:05d}",
+                detalle=(
+                    f"Ajuste #{sol.id} aprobado por Gerencia en {ub_ex.nombre} para {ex.producto.nombre}: "
+                    f"{anterior} -> {nueva} (costo unitario L {cu:.4f}, impacto L {ct:.2f}). {sol.motivo}"
+                )[:500],
+                datos_anteriores={
+                    "estado": "pendiente_aprobacion",
+                    "cantidad": f"{anterior:.3f}",
+                    "valor": f"{_k_d2(anterior * cu):.2f}",
+                },
+                datos_nuevos={
+                    "estado": "aprobado",
+                    "cantidad": f"{nueva:.3f}",
+                    "diferencia": f"{diff:.3f}",
+                    "costo_unitario": f"{cu:.4f}",
+                    "valor": f"{_k_d2(nueva * cu):.2f}",
+                    "comentario": comentario,
+                },
+            )
         return Response({"id": sol.id, "estado": sol.estado})
 
 
@@ -1238,7 +1326,13 @@ class BodegaConfirmarRecepcionView(APIView):
                         nota=nota_mov[:200],
                         creado_por=request.user,
                     )
-                    aplicar_movimiento(mov)
+                    aplicar_movimiento(
+                        mov,
+                        registrar_kardex=True,
+                        kardex_tipo=TipoKardex.COMPRA,
+                        documento=f"{compra.codigo} · Fact {compra.numero_factura}",
+                        recalcular_cpp=True,
+                    )
 
             tiene_discrepancias = bool(discrepancias_resumen or nota_recepcion)
             compra.estado = EstadoCompra.CONFIRMADA

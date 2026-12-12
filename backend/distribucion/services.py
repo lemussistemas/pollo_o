@@ -3,8 +3,14 @@ from decimal import Decimal, ROUND_HALF_UP
 from django.db import transaction
 from django.db.models import Sum
 
-from bodega.models import Existencia, Movimiento, TipoMovimiento
-from bodega.services import StockError, aplicar_movimiento
+from bodega.kardex import (
+    costo_vigente_producto,
+    registrar_kardex_traslado,
+    ubicacion_de_punto,
+    ubicacion_de_vehiculo,
+)
+from bodega.models import Existencia, Movimiento, TipoKardex, TipoMovimiento
+from bodega.services import StockError, aplicar_movimiento, ubicacion_default
 
 from .models import Carga, CargaLinea, Despacho, DespachoLinea, Retorno, RetornoLinea
 
@@ -21,9 +27,24 @@ def agregar_linea(carga, existencia_id, cantidad, usuario):
     carga = _exigir_abierta(carga)
     if cantidad <= Decimal("0"):
         raise StockError("La cantidad tiene que ser mayor que cero.")
-    existencia = Existencia.objects.select_for_update().filter(pk=existencia_id, cantidad__gt=0).first()
+    existencia = (
+        Existencia.objects.select_for_update()
+        .select_related("producto", "ubicacion")
+        .filter(pk=existencia_id, cantidad__gt=0)
+        .first()
+    )
     if existencia is None or existencia.cantidad < cantidad:
         raise StockError("No hay suficiente existencia para esa carga.")
+    ub_origen = existencia.ubicacion or ubicacion_default()
+    prev_global_qty = (
+        Existencia.objects.filter(producto=existencia.producto).aggregate(t=Sum("cantidad"))["t"]
+        or Decimal("0.000")
+    )
+    prev_orig_qty = (
+        Existencia.objects.filter(producto=existencia.producto, ubicacion=ub_origen).aggregate(t=Sum("cantidad"))["t"]
+        or Decimal("0.000")
+    )
+    cu = costo_vigente_producto(existencia.producto, fallback=existencia.costo_unitario)
     linea = CargaLinea.objects.create(
         carga=carga,
         producto=existencia.producto,
@@ -32,15 +53,31 @@ def agregar_linea(carga, existencia_id, cantidad, usuario):
         cantidad=cantidad,
     )
     movimiento = Movimiento.objects.create(
+        ubicacion=ub_origen,
         tipo=TipoMovimiento.CARGA,
         producto=existencia.producto,
         lote=existencia.lote,
         fecha_vencimiento=existencia.fecha_vencimiento,
         cantidad=cantidad,
+        costo_unitario=cu,
         nota=carga.vehiculo.nombre,
         creado_por=usuario,
     )
-    aplicar_movimiento(movimiento)
+    aplicar_movimiento(movimiento, registrar_kardex=False)
+    registrar_kardex_traslado(
+        producto=existencia.producto,
+        ubicacion_origen=ub_origen,
+        ubicacion_destino=ubicacion_de_vehiculo(carga.vehiculo),
+        cantidad=cantidad,
+        costo_unitario=cu,
+        documento=f"CARGA-{carga.id:05d}",
+        lote=existencia.lote,
+        nota=f"Carga a {carga.vehiculo.nombre}",
+        usuario=usuario,
+        fallback_global_qty=prev_global_qty,
+        fallback_orig_qty=prev_orig_qty,
+        fallback_dest_qty=Decimal("0.000"),
+    )
     return linea
 
 
@@ -49,7 +86,7 @@ def despachar(carga, punto, linea_id, cantidad, usuario):
     carga = _exigir_abierta(carga)
     if cantidad <= Decimal("0"):
         raise StockError("La cantidad tiene que ser mayor que cero.")
-    linea = CargaLinea.objects.select_for_update().filter(pk=linea_id, carga=carga).first()
+    linea = CargaLinea.objects.select_for_update().select_related("producto", "carga__vehiculo").filter(pk=linea_id, carga=carga).first()
     if linea is None:
         raise StockError("Esa línea no está en esta carga.")
     usado = linea.repartos.aggregate(total=Sum("cantidad"))["total"] or Decimal("0")
@@ -61,29 +98,49 @@ def despachar(carga, punto, linea_id, cantidad, usuario):
         defaults={"creado_por": usuario},
     )
     DespachoLinea.objects.create(despacho=despacho, linea=linea, cantidad=cantidad)
+    registrar_kardex_traslado(
+        producto=linea.producto,
+        ubicacion_origen=ubicacion_de_vehiculo(carga.vehiculo),
+        ubicacion_destino=ubicacion_de_punto(punto),
+        cantidad=cantidad,
+        costo_unitario=costo_vigente_producto(linea.producto),
+        documento=f"DESP-{despacho.id:05d}",
+        lote=linea.lote,
+        nota=f"Despacho de {carga.vehiculo.nombre} a {punto.name}",
+        usuario=usuario,
+    )
     return despacho
 
 
-def _movimiento(tipo, linea, cantidad, nota, usuario):
+def _movimiento(tipo, linea, cantidad, nota, usuario, *, registrar_kardex=True, kardex_tipo=None, documento=""):
     movimiento = Movimiento.objects.create(
+        ubicacion=ubicacion_default(),
         tipo=tipo,
         producto=linea.producto,
         lote=linea.lote,
         fecha_vencimiento=linea.fecha_vencimiento,
         cantidad=cantidad,
+        costo_unitario=costo_vigente_producto(linea.producto),
         nota=nota,
         creado_por=usuario,
     )
-    aplicar_movimiento(movimiento)
+    aplicar_movimiento(
+        movimiento,
+        registrar_kardex=registrar_kardex,
+        kardex_tipo=kardex_tipo,
+        documento=documento,
+    )
 
 
 @transaction.atomic
 def regresar(carga, conteo, usuario, dejar_pendiente_gerencia=False):
     carga = _exigir_abierta(carga)
-    lineas = list(CargaLinea.objects.select_for_update().filter(carga=carga).order_by("id"))
+    lineas = list(CargaLinea.objects.select_for_update().select_related("producto").filter(carga=carga).order_by("id"))
     if set(conteo) != {linea.id for linea in lineas}:
         raise StockError("Hay que contar cada línea de la carga.")
     retorno = Retorno.objects.create(carga=carga, creado_por=usuario)
+    ub_veh = ubicacion_de_vehiculo(carga.vehiculo)
+    ub_bp = ubicacion_default()
     for linea in lineas:
         regresado = conteo[linea.id].quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
         if regresado < 0:
@@ -97,7 +154,25 @@ def regresar(carga, conteo, usuario, dejar_pendiente_gerencia=False):
         danado = max(pendiente_fisico - regresado, Decimal("0"))
         RetornoLinea.objects.create(retorno=retorno, linea=linea, regresado=regresado, danado=danado)
         if pendiente_fisico > 0:
-            _movimiento(TipoMovimiento.RETORNO, linea, pendiente_fisico, carga.vehiculo.nombre, usuario)
+            _movimiento(
+                TipoMovimiento.RETORNO,
+                linea,
+                pendiente_fisico,
+                carga.vehiculo.nombre,
+                usuario,
+                registrar_kardex=False,
+            )
+            registrar_kardex_traslado(
+                producto=linea.producto,
+                ubicacion_origen=ub_veh,
+                ubicacion_destino=ub_bp,
+                cantidad=pendiente_fisico,
+                costo_unitario=costo_vigente_producto(linea.producto),
+                documento=f"RET-{retorno.id:05d}",
+                lote=linea.lote,
+                nota=f"Retorno desde {carga.vehiculo.nombre}",
+                usuario=usuario,
+            )
         if danado > 0:
             _movimiento(
                 TipoMovimiento.SALIDA_DANADO,
@@ -105,6 +180,9 @@ def regresar(carga, conteo, usuario, dejar_pendiente_gerencia=False):
                 danado,
                 f"{carga.vehiculo.nombre} · dañado en ruta",
                 usuario,
+                registrar_kardex=True,
+                kardex_tipo=TipoKardex.MERMA,
+                documento=f"MERMA-RET-{retorno.id:05d}",
             )
     from .models import EstadoCarga, HistorialTransicion
 

@@ -9,9 +9,10 @@ from rest_framework.views import APIView
 from accounts.permissions import require_access
 from productos.models import Producto
 
-from .models import Existencia, Movimiento, TipoMovimiento
+from .kardex import _d2 as _k_d2, costo_vigente_producto, registrar_kardex_entrada, registrar_kardex_salida
+from .models import Existencia, Movimiento, TipoKardex, TipoMovimiento
 from .serializers import ExistenciaSerializer, MovimientoSerializer, MovimientoWriteSerializer
-from .services import StockError, aplicar_movimiento
+from .services import StockError, aplicar_movimiento, ubicacion_default
 
 
 class MovimientoPagination(PageNumberPagination):
@@ -60,7 +61,20 @@ class ExistenciaDetailView(APIView):
         from .models import clave_de
 
         with transaction.atomic():
-            existencia = get_object_or_404(Existencia.objects.select_for_update().select_related("producto"), pk=pk)
+            from django.db.models import Sum
+
+            existencia = get_object_or_404(
+                Existencia.objects.select_for_update().select_related("producto", "ubicacion"), pk=pk
+            )
+            ub_ex = existencia.ubicacion or ubicacion_default()
+            prev_global_qty = (
+                Existencia.objects.filter(producto=existencia.producto).aggregate(t=Sum("cantidad"))["t"]
+                or Decimal("0.000")
+            )
+            prev_loc_qty = (
+                Existencia.objects.filter(producto=existencia.producto, ubicacion=ub_ex).aggregate(t=Sum("cantidad"))["t"]
+                or Decimal("0.000")
+            )
             old_qty = existencia.cantidad
             old_lote = existencia.lote
             old_vence = existencia.fecha_vencimiento
@@ -93,7 +107,7 @@ class ExistenciaDetailView(APIView):
                     existencia.producto.codigo_barra = existencia.codigo_barra
                     existencia.producto.save(update_fields=["codigo_barra"])
 
-            new_clave = clave_de(existencia.lote, existencia.fecha_vencimiento)
+            new_clave = clave_de(existencia.lote, existencia.fecha_vencimiento, existencia.ubicacion_id)
             conflict = Existencia.objects.filter(producto=existencia.producto, clave=new_clave).exclude(pk=existencia.pk).first()
             if conflict is not None:
                 raise ValidationError({"lote": "Ya existe otro registro en bodega con ese mismo lote y fecha de vencimiento."})
@@ -113,26 +127,72 @@ class ExistenciaDetailView(APIView):
             if nota:
                 summary = f"{summary}: {nota}"
 
-            Movimiento.objects.create(
+            diff = existencia.cantidad - old_qty
+            cu = costo_vigente_producto(existencia.producto, fallback=existencia.costo_unitario)
+            ct = _k_d2(abs(diff) * cu)
+
+            mov_aj = Movimiento.objects.create(
+                ubicacion=ub_ex,
                 tipo=TipoMovimiento.AJUSTE,
                 producto=existencia.producto,
                 lote=existencia.lote,
                 fecha_vencimiento=existencia.fecha_vencimiento,
                 codigo_barra=existencia.codigo_barra,
-                cantidad=abs(existencia.cantidad - old_qty),
+                cantidad=abs(diff),
+                costo_unitario=cu,
+                costo_total=ct,
                 nota=summary[:200],
                 creado_por=request.user,
             )
+            if diff > 0:
+                registrar_kardex_entrada(
+                    producto=existencia.producto,
+                    ubicacion=ub_ex,
+                    cantidad=diff,
+                    costo_unitario=cu,
+                    tipo_movimiento=TipoKardex.AJUSTE_ENTRADA,
+                    documento=f"AJU-MOV-{mov_aj.id:05d}",
+                    lote=existencia.lote,
+                    nota=summary[:255],
+                    usuario=request.user,
+                    recalcular_cpp=False,
+                    fallback_global_qty=prev_global_qty,
+                    fallback_loc_qty=prev_loc_qty,
+                )
+            elif diff < 0:
+                registrar_kardex_salida(
+                    producto=existencia.producto,
+                    ubicacion=ub_ex,
+                    cantidad=abs(diff),
+                    tipo_movimiento=TipoKardex.AJUSTE_SALIDA,
+                    documento=f"AJU-MOV-{mov_aj.id:05d}",
+                    lote=existencia.lote,
+                    nota=summary[:255],
+                    usuario=request.user,
+                    costo_unitario_override=cu,
+                    fallback_global_qty=prev_global_qty,
+                    fallback_loc_qty=prev_loc_qty,
+                )
+
             from libros.accounting import registrar_trazabilidad
 
             registrar_trazabilidad(
                 usuario=request.user,
                 modulo="bodega",
                 accion="ajuste_bodega",
-                referencia=existencia.producto.codigo or str(existencia.id),
+                referencia=existencia.producto.codigo or f"EX-{existencia.id}",
                 detalle=summary[:200],
-                datos_anteriores={"cantidad": str(old_qty), "lote": old_lote},
-                datos_nuevos={"cantidad": str(existencia.cantidad), "lote": existencia.lote},
+                datos_anteriores={
+                    "cantidad": str(old_qty),
+                    "lote": old_lote,
+                    "valor": f"{_k_d2(old_qty * cu):.2f}",
+                },
+                datos_nuevos={
+                    "cantidad": str(existencia.cantidad),
+                    "lote": existencia.lote,
+                    "costo_unitario": f"{cu:.4f}",
+                    "valor": f"{_k_d2(existencia.cantidad * cu):.2f}",
+                },
             )
 
         existencia = Existencia.objects.select_related("producto").get(pk=existencia.pk)
@@ -166,8 +226,32 @@ class MovimientoListCreateView(generics.ListCreateAPIView):
         with transaction.atomic():
             movimiento = write.save(creado_por=request.user)
             try:
-                aplicar_movimiento(movimiento)
+                existencia_res = aplicar_movimiento(movimiento)
             except StockError as exc:
                 raise ValidationError({"cantidad": exc.message}) from exc
+            if tipo == TipoMovimiento.SALIDA_DANADO:
+                from libros.accounting import registrar_trazabilidad
+
+                registrar_trazabilidad(
+                    usuario=request.user,
+                    modulo="bodega",
+                    accion="merma_autorizada",
+                    referencia=f"MERMA-{movimiento.id:05d}",
+                    detalle=(
+                        f"Merma autorizada de {movimiento.cantidad} {movimiento.producto.unidad_codigo} de "
+                        f"{movimiento.producto.nombre} en {movimiento.ubicacion.nombre} "
+                        f"(costo unit. L {movimiento.costo_unitario:.4f}, total L {movimiento.costo_total:.2f}). "
+                        f"{movimiento.nota}"
+                    ).strip()[:500],
+                    datos_anteriores={
+                        "cantidad": f"{(existencia_res.cantidad + movimiento.cantidad):.3f}",
+                    },
+                    datos_nuevos={
+                        "cantidad": f"{existencia_res.cantidad:.3f}",
+                        "merma": f"{movimiento.cantidad:.3f}",
+                        "costo_unitario": f"{movimiento.costo_unitario:.4f}",
+                        "costo_total": f"{movimiento.costo_total:.2f}",
+                    },
+                )
         movimiento = Movimiento.objects.select_related("producto", "creado_por").get(pk=movimiento.pk)
         return Response(MovimientoSerializer(movimiento).data, status=status.HTTP_201_CREATED)

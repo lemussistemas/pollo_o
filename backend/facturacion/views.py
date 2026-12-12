@@ -808,8 +808,20 @@ class RangoFiscalView(APIView):
         if not _es_gerencia_o_contabilidad(request.user):
             raise PermissionDenied("Solo Gerencia o Contabilidad pueden configurar rangos fiscales CAI.")
         punto = get_object_or_404(PuntoVenta, pk=request.data.get("punto_id"))
+        previo = RangoFiscal.objects.filter(punto=punto, activo=True).first()
+        datos_ant = (
+            {
+                "tipo": previo.tipo,
+                "serie": previo.serie,
+                "cai": previo.cai,
+                "rango": f"{previo.desde}-{previo.hasta}",
+                "fecha_limite": previo.fecha_limite.isoformat(),
+            }
+            if previo is not None
+            else None
+        )
         try:
-            abrir_rango(
+            nuevo = abrir_rango(
                 punto,
                 request.data.get("tipo"),
                 request.data.get("serie"),
@@ -820,6 +832,26 @@ class RangoFiscalView(APIView):
             )
         except FacturaError as exc:
             raise ValidationError({"detail": exc.message}) from exc
+        from libros.accounting import registrar_trazabilidad
+
+        registrar_trazabilidad(
+            usuario=request.user,
+            modulo="contabilidad",
+            accion="regla_fiscal_cai",
+            referencia=f"CAI-{punto.code}",
+            detalle=(
+                f"Rango fiscal CAI actualizado en {punto.name}: {nuevo.tipo} serie {nuevo.serie} "
+                f"({nuevo.desde:08d}–{nuevo.hasta:08d}), límite {nuevo.fecha_limite.isoformat()}."
+            ),
+            datos_anteriores=datos_ant,
+            datos_nuevos={
+                "tipo": nuevo.tipo,
+                "serie": nuevo.serie,
+                "cai": nuevo.cai,
+                "rango": f"{nuevo.desde}-{nuevo.hasta}",
+                "fecha_limite": nuevo.fecha_limite.isoformat(),
+            },
+        )
         return Response(_dia(punto.id, request.data.get("cliente_id")), status=status.HTTP_201_CREATED)
 
 

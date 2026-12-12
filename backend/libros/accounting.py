@@ -175,6 +175,37 @@ def cerrar_periodo(anio, mes, usuario, notas=""):
 
 
 @transaction.atomic
+def abrir_periodo(anio, mes, usuario, notas=""):
+    if not (2000 <= anio <= 2100) or not (1 <= mes <= 12):
+        raise ValidationError({"detail": "Indica un año y mes válidos (1 a 12)."})
+    periodo, created = PeriodoContable.objects.select_for_update().get_or_create(
+        anio=anio,
+        mes=mes,
+        defaults={"estado": EstadoPeriodo.ABIERTO, "notas": (notas or "").strip()},
+    )
+    estado_previo = None if created else periodo.estado
+    if not created and periodo.estado == EstadoPeriodo.CERRADO:
+        periodo.estado = EstadoPeriodo.ABIERTO
+        periodo.reabierto_por = usuario
+        periodo.reabierto_en = timezone.now()
+    if notas:
+        periodo.notas = (notas or "").strip()
+    periodo.save()
+
+    etiqueta = f"{MESES_NOMBRES[mes]} {anio}"
+    registrar_trazabilidad(
+        usuario=usuario,
+        modulo="contabilidad",
+        accion="apertura_periodo",
+        referencia=f"{anio}-{mes:02d}",
+        detalle=f"Apertura de período contable {etiqueta}. {periodo.notas}".strip(),
+        datos_anteriores={"estado": estado_previo or "inexistente"},
+        datos_nuevos={"estado": periodo.estado, "notas": periodo.notas},
+    )
+    return periodo
+
+
+@transaction.atomic
 def reabrir_periodo(periodo_id, usuario, motivo):
     motivo = (motivo or "").strip()
     if len(motivo) < 5:
@@ -253,6 +284,22 @@ class PeriodoContableCerrarView(APIView):
         return Response(_serialize_periodo(periodo), status=status.HTTP_201_CREATED)
 
 
+class PeriodoContableAbrirView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        if not request.user.has_access("usuarios.gestionar", "full"):
+            raise PermissionDenied("Solo Gerencia puede abrir o habilitar un período contable.")
+        try:
+            anio = int(request.data.get("anio"))
+            mes = int(request.data.get("mes"))
+        except (TypeError, ValueError) as exc:
+            raise ValidationError({"detail": "Indica año y mes numéricos."}) from exc
+        notas = request.data.get("notas") or ""
+        periodo = abrir_periodo(anio, mes, request.user, notas=notas)
+        return Response(_serialize_periodo(periodo), status=status.HTTP_201_CREATED)
+
+
 class PeriodoContableReabrirView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -270,13 +317,24 @@ class BitacoraContableListView(APIView):
         qs = BitacoraContable.objects.select_related("usuario").all()
         modulo = (request.query_params.get("modulo") or "").strip()
         accion = (request.query_params.get("accion") or "").strip()
+        desde = (request.query_params.get("desde") or "").strip()
+        hasta = (request.query_params.get("hasta") or "").strip()
         q = (request.query_params.get("q") or "").strip()
         if modulo:
             qs = qs.filter(modulo=modulo)
         if accion:
             qs = qs.filter(accion=accion)
+        if desde:
+            qs = qs.filter(fecha_hora__date__gte=desde)
+        if hasta:
+            qs = qs.filter(fecha_hora__date__lte=hasta)
         if q:
-            qs = qs.filter(Q(referencia__icontains=q) | Q(detalle__icontains=q))
+            qs = qs.filter(
+                Q(referencia__icontains=q)
+                | Q(detalle__icontains=q)
+                | Q(accion__icontains=q)
+                | Q(usuario__username__icontains=q)
+            )
         items = [
             {
                 "id": b.id,
@@ -286,7 +344,9 @@ class BitacoraContableListView(APIView):
                 "accion": b.accion,
                 "referencia": b.referencia,
                 "detalle": b.detalle,
+                "datos_anteriores": b.datos_anteriores,
+                "datos_nuevos": b.datos_nuevos,
             }
-            for b in qs[:100]
+            for b in qs[:200]
         ]
         return Response({"count": qs.count(), "results": items})

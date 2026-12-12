@@ -358,6 +358,7 @@ class UmbralDenominacionView(APIView):
         if not isinstance(umbrales, dict):
             raise ValidationError({"umbrales": "Envía un objeto con los mínimos por denominación."})
 
+        antes = umbrales_para_punto(punto.id if punto else None)
         with transaction.atomic():
             for denom in DENOMINACIONES_BILLETES:
                 if denom not in umbrales:
@@ -373,10 +374,22 @@ class UmbralDenominacionView(APIView):
                     denominacion=denom,
                     defaults={"cantidad_minima": qty},
                 )
+        despues = umbrales_para_punto(punto.id if punto else None)
+        if despues != antes:
+            alcance = punto.name if punto else "Global"
+            registrar_trazabilidad(
+                usuario=request.user,
+                modulo="contabilidad",
+                accion="regla_umbrales_caja",
+                referencia=f"UMBRAL-{punto.code if punto else 'GLOBAL'}",
+                detalle=f"Regla de umbrales mínimos de sencillo actualizada ({alcance}).",
+                datos_anteriores=antes,
+                datos_nuevos=despues,
+            )
         return Response(
             {
                 "punto_id": punto.id if punto else None,
-                "umbrales": umbrales_para_punto(punto.id if punto else None),
+                "umbrales": despues,
                 "alertas_globales": alertas_sencillo_globales(),
             }
         )

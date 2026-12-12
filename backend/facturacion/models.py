@@ -219,6 +219,8 @@ class FacturaLinea(models.Model):
     base_imponible = models.DecimalField("base imponible", max_digits=14, decimal_places=2, default=0)
     impuesto_monto = models.DecimalField("ISV", max_digits=14, decimal_places=2, default=0)
     importe = models.DecimalField("importe", max_digits=14, decimal_places=2)
+    costo_unitario = models.DecimalField("costo unitario congelado", max_digits=12, decimal_places=4, default=0)
+    costo_total = models.DecimalField("costo total congelado", max_digits=14, decimal_places=2, default=0)
 
     class Meta:
         ordering = ["id"]
@@ -320,6 +322,8 @@ class NotaCreditoLinea(models.Model):
     factura_linea = models.ForeignKey(FacturaLinea, related_name="acreditaciones", on_delete=models.PROTECT)
     cantidad = models.DecimalField("cantidad", max_digits=14, decimal_places=3)
     importe = models.DecimalField("importe", max_digits=14, decimal_places=2)
+    costo_unitario = models.DecimalField("costo unitario revertido", max_digits=12, decimal_places=4, default=0)
+    costo_total = models.DecimalField("costo total revertido", max_digits=14, decimal_places=2, default=0)
 
     class Meta:
         ordering = ["id"]

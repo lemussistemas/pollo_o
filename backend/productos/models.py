@@ -59,6 +59,7 @@ class Producto(models.Model):
         default=TipoImpuesto.ISV_15,
     )
     costo_ultimo = models.DecimalField("último costo de compra", max_digits=12, decimal_places=4, default=0)
+    costo_promedio = models.DecimalField("costo promedio ponderado", max_digits=12, decimal_places=4, default=0)
     precio_base = models.DecimalField("precio de venta", max_digits=12, decimal_places=2, default=0)
     minima = models.DecimalField("cantidad mínima", max_digits=12, decimal_places=2, default=0)
     controla_lote = models.BooleanField("lleva lote y vencimiento", default=False)

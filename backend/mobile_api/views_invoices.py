@@ -11,6 +11,8 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from bodega.kardex import registrar_kardex_salida, ubicacion_de_vehiculo
+from bodega.models import TipoKardex
 from clientes.models import Cliente, PuntoVenta
 from distribucion.models import (
     Carga,
@@ -434,8 +436,22 @@ def procesar_factura_movil(payload, user):
             if lleva_cai:
                 asignar_rango(factura, exigir_rango=True)
 
-            FacturaLinea.objects.bulk_create(
-                [
+            doc_ref = f"{factura.serie}-{factura.numero}" if factura.numero else factura.codigo
+            ub_veh = ubicacion_de_vehiculo(vehicle)
+            lineas_movil = []
+            for pl in prepared_lines:
+                _k, cu_out, ct_out = registrar_kardex_salida(
+                    producto=pl["carga_linea"].producto,
+                    ubicacion=ub_veh,
+                    cantidad=pl["cantidad"],
+                    tipo_movimiento=TipoKardex.VENTA,
+                    documento=doc_ref,
+                    lote=pl["carga_linea"].lote,
+                    nota=f"Venta móvil {factura.codigo} · {cliente.nombre}",
+                    usuario=user,
+                    fecha=emitida_local_en,
+                )
+                lineas_movil.append(
                     FacturaLinea(
                         factura=factura,
                         carga_linea=pl["carga_linea"],
@@ -449,10 +465,11 @@ def procesar_factura_movil(payload, user):
                         precio=pl["precio"],
                         descuento=pl["descuento"],
                         importe=pl["importe"],
+                        costo_unitario=cu_out,
+                        costo_total=ct_out,
                     )
-                    for pl in prepared_lines
-                ]
-            )
+                )
+            FacturaLinea.objects.bulk_create(lineas_movil)
 
             Pago.objects.create(
                 factura=factura,

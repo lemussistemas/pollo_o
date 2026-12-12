@@ -1,6 +1,16 @@
 from django.contrib import admin
 
-from .models import CierreDiario, CompraMensual, DocumentoVenta, EmpresaFiscal, Proveedor, VendedorReporte, VentaMensual
+from .models import (
+    BitacoraContable,
+    CierreDiario,
+    CompraMensual,
+    DocumentoVenta,
+    EmpresaFiscal,
+    PeriodoContable,
+    Proveedor,
+    VendedorReporte,
+    VentaMensual,
+)
 
 
 class CompraMensualInline(admin.TabularInline):
@@ -39,3 +49,35 @@ class VendedorReporteAdmin(admin.ModelAdmin):
 @admin.register(CierreDiario)
 class CierreDiarioAdmin(admin.ModelAdmin):
     list_display = ("fecha", "numero", "factura_desde", "factura_hasta", "total")
+
+
+@admin.register(PeriodoContable)
+class PeriodoContableAdmin(admin.ModelAdmin):
+    list_display = ("anio", "mes", "estado", "total_facturas", "total_ventas", "cerrado_por", "cerrado_en")
+    list_filter = ("estado", "anio")
+
+
+@admin.register(BitacoraContable)
+class BitacoraContableAdmin(admin.ModelAdmin):
+    list_display = ("fecha_hora", "usuario", "modulo", "accion", "referencia")
+    list_filter = ("modulo", "accion")
+    search_fields = ("referencia", "detalle")
+    readonly_fields = (
+        "fecha_hora",
+        "usuario",
+        "modulo",
+        "accion",
+        "referencia",
+        "detalle",
+        "datos_anteriores",
+        "datos_nuevos",
+    )
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False

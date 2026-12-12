@@ -9,6 +9,7 @@ from rest_framework.views import APIView
 
 from accounts.permissions import require_access
 from clientes.models import Cliente
+from libros.accounting import registrar_trazabilidad
 
 from .catalog_import import analizar_catalogo, importar_catalogo
 from .models import Categoria, NivelPrecio, PrecioCliente, Producto, UnidadMedida
@@ -270,10 +271,33 @@ class ProductoDetailView(generics.RetrieveUpdateAPIView):
 
     def update(self, request, *args, **kwargs):
         product = self.get_object()
+        precio_anterior = product.precio_base
+        impuesto_anterior = product.tipo_impuesto
         write = ProductoWriteSerializer(product, data=request.data, partial=True)
         write.is_valid(raise_exception=True)
         write.save()
         product = productos_queryset().get(pk=product.pk)
+        ref = product.codigo or f"PROD-{product.id}"
+        if product.precio_base != precio_anterior:
+            registrar_trazabilidad(
+                usuario=request.user,
+                modulo="productos",
+                accion="edicion_precio",
+                referencia=ref,
+                detalle=f"Precio base de {product.nombre} modificado de L {precio_anterior:.2f} a L {product.precio_base:.2f}.",
+                datos_anteriores={"precio_base": f"{precio_anterior:.2f}"},
+                datos_nuevos={"precio_base": f"{product.precio_base:.2f}"},
+            )
+        if product.tipo_impuesto != impuesto_anterior:
+            registrar_trazabilidad(
+                usuario=request.user,
+                modulo="contabilidad",
+                accion="regla_fiscal_producto",
+                referencia=ref,
+                detalle=f"Regla fiscal ISV de {product.nombre} modificada de '{impuesto_anterior}' a '{product.tipo_impuesto}'.",
+                datos_anteriores={"tipo_impuesto": impuesto_anterior},
+                datos_nuevos={"tipo_impuesto": product.tipo_impuesto, "tasa_impuesto": f"{product.tasa_impuesto:.2f}%"},
+            )
         return Response(ProductoSerializer(product, context={"request": request}).data)
 
 
@@ -284,10 +308,26 @@ class PrecioListCreateView(APIView):
         product = get_object_or_404(Producto, pk=producto_id)
         write = PrecioWriteSerializer(data=request.data)
         write.is_valid(raise_exception=True)
+        cliente = write.validated_data["cliente"]
+        nuevo_precio = write.validated_data["precio"]
+        previo = PrecioCliente.objects.filter(producto=product, cliente=cliente).first()
+        precio_anterior = f"{previo.precio:.2f}" if previo is not None else None
         PrecioCliente.objects.update_or_create(
             producto=product,
-            cliente=write.validated_data["cliente"],
-            defaults={"precio": write.validated_data["precio"]},
+            cliente=cliente,
+            defaults={"precio": nuevo_precio},
+        )
+        registrar_trazabilidad(
+            usuario=request.user,
+            modulo="productos",
+            accion="precio_cliente_editado",
+            referencia=product.codigo or f"PROD-{product.id}",
+            detalle=(
+                f"Precio especial de {product.nombre} para {cliente.nombre}: "
+                f"{('L ' + precio_anterior) if precio_anterior is not None else 'Sin precio especial'} → L {nuevo_precio:.2f}."
+            ),
+            datos_anteriores={"cliente": cliente.nombre, "precio": precio_anterior},
+            datos_nuevos={"cliente": cliente.nombre, "precio": f"{nuevo_precio:.2f}"},
         )
         product = productos_queryset().get(pk=product.pk)
         return Response(ProductoSerializer(product, context={"request": request}).data, status=status.HTTP_200_OK)
@@ -297,8 +337,21 @@ class PrecioDetailView(APIView):
     permission_classes = [IsAuthenticated, require_access("productos.precios", "operate")]
 
     def delete(self, request, producto_id, pk):
-        price = get_object_or_404(PrecioCliente, pk=pk, producto_id=producto_id)
+        price = get_object_or_404(PrecioCliente.objects.select_related("producto", "cliente"), pk=pk, producto_id=producto_id)
+        cliente_nombre = price.cliente.nombre
+        precio_anterior = price.precio
+        prod_nombre = price.producto.nombre
+        prod_ref = price.producto.codigo or f"PROD-{price.producto_id}"
         price.delete()
+        registrar_trazabilidad(
+            usuario=request.user,
+            modulo="productos",
+            accion="precio_cliente_eliminado",
+            referencia=prod_ref,
+            detalle=f"Precio especial de {prod_nombre} para {cliente_nombre} (L {precio_anterior:.2f}) eliminado.",
+            datos_anteriores={"cliente": cliente_nombre, "precio": f"{precio_anterior:.2f}"},
+            datos_nuevos={"cliente": cliente_nombre, "precio": None},
+        )
         product = productos_queryset().get(pk=producto_id)
         return Response(ProductoSerializer(product, context={"request": request}).data)
 
@@ -325,6 +378,11 @@ class NivelPrecioDetailView(APIView):
         if not request.user.has_access("usuarios.gestionar", "full"):
             raise PermissionDenied("Solo Gerencia puede modificar las categorías de precio.")
         nivel = get_object_or_404(NivelPrecio, pk=pk)
+        antes = {
+            "nombre": nivel.nombre,
+            "descuento_porcentaje": f"{nivel.descuento_porcentaje:.2f}",
+            "notas": nivel.notas,
+        }
         if "nombre" in request.data:
             nombre = (request.data.get("nombre") or "").strip()
             if not nombre:
@@ -341,4 +399,23 @@ class NivelPrecioDetailView(APIView):
         if "notas" in request.data:
             nivel.notas = (request.data.get("notas") or "").strip()[:160]
         nivel.save()
+        despues = {
+            "nombre": nivel.nombre,
+            "descuento_porcentaje": f"{nivel.descuento_porcentaje:.2f}",
+            "notas": nivel.notas,
+        }
+        if despues != antes:
+            registrar_trazabilidad(
+                usuario=request.user,
+                modulo="productos",
+                accion="nivel_precio_editado",
+                referencia=f"NIVEL-{nivel.nivel}",
+                detalle=(
+                    f"Categoría de precio Nivel {nivel.nivel} modificada: "
+                    f"{antes['nombre']} (-{antes['descuento_porcentaje']}%) → "
+                    f"{despues['nombre']} (-{despues['descuento_porcentaje']}%)."
+                ),
+                datos_anteriores=antes,
+                datos_nuevos=despues,
+            )
         return Response(_serialize_nivel(nivel))

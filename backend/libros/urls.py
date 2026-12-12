@@ -2,11 +2,17 @@ from django.urls import path
 
 from .accounting import (
     BitacoraContableListView,
+    PeriodoContableAbrirView,
     PeriodoContableCerrarView,
     PeriodoContableListView,
     PeriodoContableReabrirView,
 )
 from .cierre_diario_views import CapturarAperturaDiaView, CierreResumenDiaView
+from .kardex_views import (
+    KardexValorizadoCsvView,
+    KardexValorizadoExcelView,
+    KardexValorizadoListView,
+)
 from .views import (
     CierreListView,
     DocumentoExcelView,
@@ -26,9 +32,13 @@ urlpatterns = [
     path("libros/vendedores/", VendedorReporteListView.as_view(), name="libros-vendedores"),
     path("libros/cierres/", CierreListView.as_view(), name="libros-cierres"),
     path("contabilidad/periodos/", PeriodoContableListView.as_view(), name="contabilidad-periodos"),
+    path("contabilidad/periodos/abrir/", PeriodoContableAbrirView.as_view(), name="contabilidad-periodos-abrir"),
     path("contabilidad/periodos/cerrar/", PeriodoContableCerrarView.as_view(), name="contabilidad-periodos-cerrar"),
     path("contabilidad/periodos/<int:pk>/reabrir/", PeriodoContableReabrirView.as_view(), name="contabilidad-periodos-reabrir"),
     path("contabilidad/bitacora/", BitacoraContableListView.as_view(), name="contabilidad-bitacora"),
+    path("contabilidad/kardex/", KardexValorizadoListView.as_view(), name="contabilidad-kardex"),
+    path("contabilidad/kardex/excel/", KardexValorizadoExcelView.as_view(), name="contabilidad-kardex-excel"),
+    path("contabilidad/kardex/csv/", KardexValorizadoCsvView.as_view(), name="contabilidad-kardex-csv"),
     path("contabilidad/cierre-dia/", CierreResumenDiaView.as_view(), name="contabilidad-cierre-dia"),
     path("contabilidad/cierre-dia/apertura/", CapturarAperturaDiaView.as_view(), name="contabilidad-cierre-dia-apertura"),
 ]

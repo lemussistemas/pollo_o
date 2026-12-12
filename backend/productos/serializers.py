@@ -90,6 +90,7 @@ class ProductoSerializer(serializers.ModelSerializer):
             "tipo_impuesto_label",
             "tasa_impuesto",
             "costo_ultimo",
+            "costo_promedio",
             "precio_base",
             "minima",
             "controla_lote",

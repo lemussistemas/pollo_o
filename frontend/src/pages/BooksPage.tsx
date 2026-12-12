@@ -6,6 +6,7 @@ import { ApiError, api, downloadAuthorized } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { AccountingPeriodsPanel } from "../components/AccountingPeriodsPanel.tsx"
 import { ExportBar } from "../components/ExportBar.tsx"
+import { KardexValorizadoPanel } from "../components/KardexValorizadoPanel.tsx"
 import { downloadExcel, downloadPdf, type Hoja } from "../export.ts"
 import type { CierreDiario, DocumentoVenta, LibroResumen, Page, ReporteMensual } from "../types.ts"
 
@@ -83,7 +84,9 @@ function MonthTable({
 }
 
 export function BooksPage() {
-  const { can } = useAuth()
+  const { user, can } = useAuth()
+  const roleCode = user?.role?.code || ""
+  const canSeeKardex = roleCode === "gerencia" || roleCode === "contador"
   const [resumen, setResumen] = useState<LibroResumen | null>(null)
   const [page, setPage] = useState<Page<DocumentoVenta> | null>(null)
   const [pageNumber, setPageNumber] = useState(1)
@@ -97,7 +100,9 @@ export function BooksPage() {
   const [proveedores, setProveedores] = useState<ReporteMensual | null>(null)
   const [vendedores, setVendedores] = useState<ReporteMensual | null>(null)
   const [cierres, setCierres] = useState<{ total: string; cierres: CierreDiario[] } | null>(null)
-  const [section, setSection] = useState<"ventas" | "compras" | "canales" | "cierres" | "periodos" | "bitacora">("ventas")
+  const [section, setSection] = useState<
+    "ventas" | "compras" | "canales" | "cierres" | "kardex" | "periodos" | "bitacora"
+  >("ventas")
   const [error, setError] = useState("")
   const [aviso, setAviso] = useState("")
   const [busy, setBusy] = useState(false)
@@ -204,8 +209,9 @@ export function BooksPage() {
     compras: "Compras por proveedor",
     canales: "Ventas por canal",
     cierres: "Cierres diarios",
+    kardex: "Kárdex valorizado",
     periodos: "Cierres de períodos",
-    bitacora: "Trazabilidad contable",
+    bitacora: "Trazabilidad y auditoría",
   } as const
 
   async function excel() {
@@ -291,21 +297,30 @@ export function BooksPage() {
         <button type="button" className={section === "cierres" ? "active" : ""} onClick={() => setSection("cierres")}>
           Cierres diarios
         </button>
+        {canSeeKardex ? (
+          <button type="button" className={section === "kardex" ? "active" : ""} onClick={() => setSection("kardex")}>
+            Kárdex Valorizado
+          </button>
+        ) : null}
         <button type="button" className={section === "periodos" ? "active" : ""} onClick={() => setSection("periodos")}>
           Cierres de períodos
         </button>
         <button type="button" className={section === "bitacora" ? "active" : ""} onClick={() => setSection("bitacora")}>
-          Trazabilidad
+          Trazabilidad / Auditoría
         </button>
       </nav>
-      {section === "periodos" ? (
+      {section === "kardex" && canSeeKardex ? (
+        <KardexValorizadoPanel />
+      ) : section === "periodos" ? (
         <AccountingPeriodsPanel mode="periodos" />
       ) : section === "bitacora" ? (
         <AccountingPeriodsPanel mode="bitacora" />
       ) : null}
-      <div className="report-tools">
-        <ExportBar excel={() => void excel()} pdf={pdf} busy={busy} />
-      </div>
+      {section !== "kardex" && section !== "periodos" && section !== "bitacora" ? (
+        <div className="report-tools">
+          <ExportBar excel={() => void excel()} pdf={pdf} busy={busy} />
+        </div>
+      ) : null}
       {error ? (
         <p className="notice" role="alert">
           {error}

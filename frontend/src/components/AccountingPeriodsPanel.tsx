@@ -32,6 +32,23 @@ type BitacoraItem = {
   accion: string
   referencia: string
   detalle: string
+  datos_anteriores: Record<string, unknown> | null
+  datos_nuevos: Record<string, unknown> | null
+}
+
+function formatAuditValues(data: Record<string, unknown> | null) {
+  if (!data || typeof data !== "object") return null
+  const entries = Object.entries(data).filter(([, value]) => value !== undefined)
+  if (entries.length === 0) return null
+  return entries.map(([key, value]) => ({
+    key: key.replaceAll("_", " "),
+    value:
+      value === null
+        ? "—"
+        : typeof value === "object"
+          ? JSON.stringify(value)
+          : String(value),
+  }))
 }
 
 const MESES = [
@@ -72,6 +89,8 @@ export function AccountingPeriodsPanel({ mode }: { mode: "periodos" | "bitacora"
 
   const [bitacora, setBitacora] = useState<BitacoraItem[]>([])
   const [modFilter, setModFilter] = useState("")
+  const [desdeFilter, setDesdeFilter] = useState("")
+  const [hastaFilter, setHastaFilter] = useState("")
   const [qFilter, setQFilter] = useState("")
 
   const [error, setError] = useState("")
@@ -92,11 +111,13 @@ export function AccountingPeriodsPanel({ mode }: { mode: "periodos" | "bitacora"
   const loadBitacora = useCallback(async () => {
     const params = new URLSearchParams()
     if (modFilter) params.set("modulo", modFilter)
+    if (desdeFilter) params.set("desde", desdeFilter)
+    if (hastaFilter) params.set("hasta", hastaFilter)
     if (qFilter.trim()) params.set("q", qFilter.trim())
     const qs = params.toString()
     const data = await api<{ results: BitacoraItem[] }>(`/api/contabilidad/bitacora/${qs ? `?${qs}` : ""}`)
     setBitacora(data.results)
-  }, [modFilter, qFilter])
+  }, [modFilter, desdeFilter, hastaFilter, qFilter])
 
   useEffect(() => {
     setError("")
@@ -126,6 +147,25 @@ export function AccountingPeriodsPanel({ mode }: { mode: "periodos" | "bitacora"
       await loadPeriodos()
     } catch (cause: unknown) {
       setError(cause instanceof ApiError ? cause.message : "No se pudo cerrar el período.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function onOpenPeriod() {
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      const opened = await api<Periodo>("/api/contabilidad/periodos/abrir/", {
+        method: "POST",
+        body: JSON.stringify({ anio: Number(anio), mes: Number(mes), notas }),
+      })
+      setSuccess(`Período ${opened.etiqueta} abierto y habilitado. Quedó registrado en la bitácora inmutable.`)
+      setNotas("")
+      await loadPeriodos()
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo abrir el período.")
     } finally {
       setSaving(false)
     }
@@ -200,9 +240,21 @@ export function AccountingPeriodsPanel({ mode }: { mode: "periodos" | "bitacora"
                   placeholder="Ej. Cierre mensual verificado"
                 />
               </label>
-              <button type="submit" className="button" disabled={saving}>
-                {saving ? "Cerrando…" : "Cerrar período"}
-              </button>
+              <div className="actions" style={{ display: "flex", gap: "0.5rem", alignItems: "flex-end" }}>
+                <button type="submit" className="button" disabled={saving}>
+                  {saving ? "Procesando…" : "Cerrar período"}
+                </button>
+                {puedeReabrir ? (
+                  <button
+                    type="button"
+                    className="button button-quiet"
+                    disabled={saving}
+                    onClick={() => void onOpenPeriod()}
+                  >
+                    Abrir período
+                  </button>
+                ) : null}
+              </div>
             </form>
           </section>
         ) : null}
@@ -303,26 +355,38 @@ export function AccountingPeriodsPanel({ mode }: { mode: "periodos" | "bitacora"
         </p>
       ) : null}
       <section className="panel">
-        <h2>Trazabilidad de cambios contables y financieros</h2>
+        <h2>Bitácora inmutable de auditoría y trazabilidad</h2>
         <p className="perm-help" style={{ marginBottom: "0.75rem" }}>
-          Registro de auditoría de cierres, reaperturas, emisiones, anulaciones, abonos, ajustes de bodega e intentos bloqueados en períodos cerrados.
+          Registro inmutable de cambios críticos: edición de precios, reglas contables/fiscales, apertura y cierre de períodos, anulaciones/compensaciones, ajustes de inventario, mermas y respaldos de base de datos.
         </p>
         <div className="filter-grid" style={{ marginBottom: "0.75rem" }}>
           <label>
             Módulo
             <select value={modFilter} onChange={(e) => setModFilter(e.target.value)}>
               <option value="">Todos</option>
-              <option value="contabilidad">Contabilidad</option>
-              <option value="facturacion">Facturación</option>
-              <option value="bodega">Bodega</option>
+              <option value="contabilidad">Contabilidad / Reglas</option>
+              <option value="productos">Productos / Precios</option>
+              <option value="facturacion">Facturación / Anulaciones</option>
+              <option value="bodega">Bodega / Ajustes</option>
+              <option value="compras">Compras</option>
+              <option value="caja">Caja</option>
+              <option value="respaldos">Respaldos BD</option>
             </select>
           </label>
           <label>
-            Buscar referencia o detalle
+            Desde
+            <input type="date" value={desdeFilter} onChange={(e) => setDesdeFilter(e.target.value)} />
+          </label>
+          <label>
+            Hasta
+            <input type="date" value={hastaFilter} onChange={(e) => setHastaFilter(e.target.value)} />
+          </label>
+          <label>
+            Buscar referencia, acción o detalle
             <input
               value={qFilter}
               onChange={(e) => setQFilter(e.target.value)}
-              placeholder="Ej. FAC-00001, 2026-10, cierre…"
+              placeholder="Ej. FAC-00001, precio, CAI, ajuste…"
             />
           </label>
         </div>
@@ -336,38 +400,77 @@ export function AccountingPeriodsPanel({ mode }: { mode: "periodos" | "bitacora"
                 <th>Acción</th>
                 <th>Referencia</th>
                 <th>Detalle</th>
+                <th>Valor anterior</th>
+                <th>Valor nuevo</th>
               </tr>
             </thead>
             <tbody>
               {bitacora.length === 0 ? (
                 <tr>
-                  <td colSpan={6}>No hay registros en la bitácora todavía.</td>
+                  <td colSpan={8}>No hay registros en la bitácora todavía.</td>
                 </tr>
               ) : (
-                bitacora.map((b) => (
-                  <tr key={b.id}>
-                    <td>{fmtDateTime(b.fecha_hora)}</td>
-                    <td>
-                      <strong>{b.usuario}</strong>
-                    </td>
-                    <td>{b.modulo}</td>
-                    <td>
-                      <span
-                        className={
-                          b.accion === "intento_bloqueado" || b.accion === "factura_anulada"
-                            ? "badge-pill badge-danger"
-                            : b.accion === "cierre_periodo" || b.accion === "reapertura_periodo"
-                              ? "badge-pill badge-warn"
-                              : "badge-pill badge-info"
-                        }
-                      >
-                        {b.accion}
-                      </span>
-                    </td>
-                    <td className="code-mono">{b.referencia || "—"}</td>
-                    <td>{b.detalle}</td>
-                  </tr>
-                ))
+                bitacora.map((b) => {
+                  const prevEntries = formatAuditValues(b.datos_anteriores)
+                  const nextEntries = formatAuditValues(b.datos_nuevos)
+                  return (
+                    <tr key={b.id}>
+                      <td style={{ whiteSpace: "nowrap" }}>{fmtDateTime(b.fecha_hora)}</td>
+                      <td>
+                        <strong>{b.usuario}</strong>
+                      </td>
+                      <td>{b.modulo}</td>
+                      <td>
+                        <span
+                          className={
+                            b.accion === "intento_bloqueado" ||
+                            b.accion === "factura_anulada" ||
+                            b.accion === "comprobante_eliminado" ||
+                            b.accion === "merma_autorizada"
+                              ? "badge-pill badge-danger"
+                              : b.accion === "cierre_periodo" ||
+                                  b.accion === "reapertura_periodo" ||
+                                  b.accion === "apertura_periodo" ||
+                                  b.accion.includes("precio") ||
+                                  b.accion.includes("regla")
+                                ? "badge-pill badge-warn"
+                                : "badge-pill badge-info"
+                          }
+                        >
+                          {b.accion}
+                        </span>
+                      </td>
+                      <td className="code-mono">{b.referencia || "—"}</td>
+                      <td>{b.detalle}</td>
+                      <td>
+                        {prevEntries ? (
+                          <div style={{ display: "flex", flexDirection: "column", gap: "0.15rem", fontSize: "0.82rem" }}>
+                            {prevEntries.map((item) => (
+                              <span key={item.key}>
+                                <strong>{item.key}:</strong> {item.value}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td>
+                        {nextEntries ? (
+                          <div style={{ display: "flex", flexDirection: "column", gap: "0.15rem", fontSize: "0.82rem" }}>
+                            {nextEntries.map((item) => (
+                              <span key={item.key}>
+                                <strong>{item.key}:</strong> {item.value}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                    </tr>
+                  )
+                })
               )}
             </tbody>
           </table>
