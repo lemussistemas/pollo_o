@@ -14,6 +14,7 @@ from .models import (
     PuntoVenta,
     RutaCliente,
     SolicitudCredito,
+    Zona,
     ZonaCliente,
 )
 
@@ -36,7 +37,7 @@ def pair_or_empty(latitud, longitud, label):
 class PuntoSerializer(serializers.ModelSerializer):
     class Meta:
         model = PuntoVenta
-        fields = ("id", "code", "name")
+        fields = ("id", "code", "name", "activo")
 
 
 class VendedorBriefSerializer(serializers.ModelSerializer):
@@ -83,8 +84,8 @@ class ClienteSerializer(serializers.ModelSerializer):
     equipos = EquipoSerializer(many=True, read_only=True)
     es_nuevo = serializers.SerializerMethodField()
     dia_ruta_label = serializers.CharField(source="get_dia_ruta_display", read_only=True)
-    zona_label = serializers.CharField(source="get_zona_display", read_only=True)
-    ruta_label = serializers.CharField(source="get_ruta_display", read_only=True)
+    zona_label = serializers.SerializerMethodField()
+    ruta_label = serializers.SerializerMethodField()
 
     class Meta:
         model = Cliente
@@ -121,6 +122,24 @@ class ClienteSerializer(serializers.ModelSerializer):
 
     def get_es_nuevo(self, cliente):
         return cliente.creado_en >= timezone.now() - timedelta(days=7)
+
+    def get_zona_label(self, cliente):
+        if not cliente.zona:
+            return ""
+        z = Zona.objects.filter(codigo=cliente.zona).first()
+        if z:
+            return z.nombre
+        return dict(ZonaCliente.choices).get(cliente.zona, cliente.zona)
+
+    def get_ruta_label(self, cliente):
+        if not cliente.ruta:
+            return ""
+        from distribucion.models import Ruta
+
+        r = Ruta.objects.filter(codigo=cliente.ruta).first()
+        if r:
+            return r.nombre
+        return dict(RutaCliente.choices).get(cliente.ruta, cliente.ruta)
 
 
 class ClienteWriteSerializer(serializers.ModelSerializer):
@@ -179,14 +198,22 @@ class ClienteWriteSerializer(serializers.ModelSerializer):
 
     def validate_zona(self, value):
         cleaned = (value or "").strip()
-        if cleaned and cleaned not in ZonaCliente.values:
-            raise serializers.ValidationError("Selecciona una zona válida (24 de Mayo o Tierra Blanca).")
+        if not cleaned:
+            return cleaned
+        valid_codes = set(ZonaCliente.values) | set(Zona.objects.values_list("codigo", flat=True))
+        if cleaned not in valid_codes:
+            raise serializers.ValidationError("Selecciona una zona válida.")
         return cleaned
 
     def validate_ruta(self, value):
         cleaned = (value or "").strip()
-        if cleaned and cleaned not in RutaCliente.values:
-            raise serializers.ValidationError("Selecciona una ruta válida (Olanchito o Valle Arriba).")
+        if not cleaned:
+            return cleaned
+        from distribucion.models import Ruta
+
+        valid_codes = set(RutaCliente.values) | set(Ruta.objects.values_list("codigo", flat=True))
+        if cleaned not in valid_codes:
+            raise serializers.ValidationError("Selecciona una ruta válida.")
         return cleaned
 
     def validate_dia_ruta(self, value):

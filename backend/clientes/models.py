@@ -7,6 +7,7 @@ class PuntoVenta(models.Model):
     code = models.CharField("código", max_length=32, unique=True)
     name = models.CharField("nombre", max_length=80)
     sort_order = models.PositiveSmallIntegerField("orden", default=0)
+    activo = models.BooleanField("activo", default=True)
 
     class Meta:
         verbose_name = "punto de venta"
@@ -15,6 +16,21 @@ class PuntoVenta(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class Zona(models.Model):
+    codigo = models.CharField("código", max_length=32, unique=True)
+    nombre = models.CharField("nombre", max_length=80, unique=True)
+    activa = models.BooleanField("activa", default=True)
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "zona"
+        verbose_name_plural = "zonas"
+        ordering = ["nombre"]
+
+    def __str__(self):
+        return self.nombre
 
 
 class DiaRuta(models.TextChoices):
@@ -42,8 +58,8 @@ class Cliente(models.Model):
     nombre = models.CharField("nombre", max_length=160)
     rtn = models.CharField("RTN", max_length=20, blank=True)
     telefono = models.CharField("teléfono", max_length=32, blank=True)
-    zona = models.CharField("zona", max_length=32, blank=True, choices=ZonaCliente.choices)
-    ruta = models.CharField("ruta", max_length=32, blank=True, choices=RutaCliente.choices)
+    zona = models.CharField("zona", max_length=32, blank=True)
+    ruta = models.CharField("ruta", max_length=32, blank=True)
     direccion = models.CharField("dirección", max_length=255, blank=True)
     punto = models.ForeignKey(PuntoVenta, verbose_name="punto de venta", on_delete=models.PROTECT, related_name="clientes")
     dia_ruta = models.CharField("día de ruta", max_length=16, blank=True, choices=DiaRuta.choices)

@@ -17,6 +17,7 @@ import { ReportsPage } from "./pages/ReportsPage.tsx"
 import { InvoicesPage } from "./pages/InvoicesPage.tsx"
 import { LoginPage } from "./pages/LoginPage.tsx"
 import { ProductsPage } from "./pages/ProductsPage.tsx"
+import { QuickSettingsPage } from "./pages/QuickSettingsPage.tsx"
 import { ReturnPage } from "./pages/ReturnPage.tsx"
 import { RouteInvoicePage } from "./pages/RouteInvoicePage.tsx"
 import { RolesPage } from "./pages/RolesPage.tsx"
@@ -59,6 +60,7 @@ export function App() {
         <Route path="/facturas" element={<InvoicesPage />} />
         <Route path="/ruta" element={<RouteInvoicePage />} />
         <Route path="/guias" element={<HelpGuidesPage />} />
+        <Route path="/ajustes-rapidos" element={<QuickSettingsPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

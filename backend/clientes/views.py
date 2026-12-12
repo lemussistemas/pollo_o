@@ -2,7 +2,9 @@ from datetime import timedelta
 
 from django.db import transaction
 from django.db.models import Q
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from django.utils.text import slugify
 from rest_framework import generics, status
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -22,6 +24,7 @@ from .models import (
     RutaCliente,
     SolicitudCredito,
     TomaFisica,
+    Zona,
     ZonaCliente,
 )
 from .serializers import (
@@ -50,21 +53,44 @@ def clientes_para(user):
     return queryset.none()
 
 
+def _es_gerencia(user):
+    role_code = getattr(getattr(user, "role", None), "code", "")
+    return bool(user.is_superuser or role_code == "gerencia")
+
+
+def _ensure_zonas():
+    if not Zona.objects.exists():
+        for code, label in ZonaCliente.choices:
+            Zona.objects.get_or_create(codigo=code, defaults={"nombre": label, "activa": True})
+    return Zona.objects.all()
+
+
 class ClienteOpcionesView(APIView):
     permission_classes = [IsAuthenticated, require_access("clientes.ver", "view")]
 
     def get(self, request):
         from django.contrib.auth import get_user_model
+        from distribucion.models import Ruta
 
         User = get_user_model()
+        _ensure_zonas()
+        rutas_qs = Ruta.objects.filter(activa=True).order_by("nombre")
+        rutas_payload = (
+            [{"code": r.codigo, "name": r.nombre} for r in rutas_qs]
+            if rutas_qs.exists()
+            else [{"code": code, "name": label} for code, label in RutaCliente.choices]
+        )
         payload = {
             "puntos": [
                 {"id": point.id, "code": point.code, "name": point.name}
-                for point in PuntoVenta.objects.all()
+                for point in PuntoVenta.objects.filter(activo=True)
             ],
             "dias": [{"code": code, "name": label} for code, label in DiaRuta.choices],
-            "zonas": [{"code": code, "name": label} for code, label in ZonaCliente.choices],
-            "rutas": [{"code": code, "name": label} for code, label in RutaCliente.choices],
+            "zonas": [
+                {"code": z.codigo, "name": z.nombre}
+                for z in Zona.objects.filter(activa=True).order_by("nombre")
+            ],
+            "rutas": rutas_payload,
             "nuevos": clientes_para(request.user).filter(
                 activo=True,
                 creado_en__gte=timezone.now() - timedelta(days=7),
@@ -492,3 +518,228 @@ class SolicitudCreditoResolverView(APIView):
             "cliente__punto", "solicitado_por", "resuelto_por"
         ).get(pk=solicitud.pk)
         return Response(SolicitudCreditoSerializer(solicitud).data)
+
+
+class ClientePreciosView(APIView):
+    permission_classes = [IsAuthenticated, require_access("clientes.ver", "view")]
+
+    def get(self, request, cliente_id):
+        from productos.models import PrecioCliente, Producto
+        from productos.views import _ensure_niveles_precio, _serialize_nivel
+
+        cliente = get_object_or_404(clientes_para(request.user), pk=cliente_id)
+        niveles = _ensure_niveles_precio()
+        precios = (
+            PrecioCliente.objects.filter(cliente=cliente)
+            .select_related("producto")
+            .order_by("producto__nombre")
+        )
+        productos = Producto.objects.filter(activo=True).order_by("nombre")
+        return Response(
+            {
+                "cliente_id": cliente.id,
+                "niveles_precio": [_serialize_nivel(n) for n in niveles],
+                "precios": [
+                    {
+                        "id": p.id,
+                        "producto_id": p.producto_id,
+                        "producto_codigo": p.producto.codigo or "",
+                        "producto_nombre": p.producto.nombre,
+                        "precio_base": f"{p.producto.precio_base:.2f}",
+                        "precio": f"{p.precio:.2f}",
+                    }
+                    for p in precios
+                ],
+                "productos": [
+                    {
+                        "id": prod.id,
+                        "codigo": prod.codigo or "",
+                        "nombre": prod.nombre,
+                        "precio_base": f"{prod.precio_base:.2f}",
+                    }
+                    for prod in productos
+                ],
+            }
+        )
+
+
+def _punto_tiene_historial(punto: PuntoVenta) -> bool:
+    return bool(
+        punto.clientes.exists()
+        or punto.facturas.exists()
+        or punto.turnos_caja.exists()
+        or punto.rangos_fiscales.exists()
+        or punto.despachos.exists()
+    )
+
+
+def _serializar_punto(p: PuntoVenta) -> dict:
+    return {
+        "id": p.id,
+        "code": p.code,
+        "name": p.name,
+        "sort_order": p.sort_order,
+        "activo": p.activo,
+        "tiene_historial": _punto_tiene_historial(p),
+    }
+
+
+class PuntoVentaListCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if not _es_gerencia(request.user):
+            raise PermissionDenied("Solo Gerencia puede administrar puntos de venta.")
+        qs = PuntoVenta.objects.all().order_by("sort_order", "name")
+        return Response({"puntos": [_serializar_punto(p) for p in qs]})
+
+    def post(self, request):
+        if not _es_gerencia(request.user):
+            raise PermissionDenied("Solo Gerencia puede crear puntos de venta.")
+        name = (request.data.get("name") or "").strip()[:80]
+        if len(name) < 2:
+            raise ValidationError({"name": "El nombre del punto de venta es obligatorio."})
+        existente = PuntoVenta.objects.filter(name__iexact=name).first()
+        if existente:
+            if existente.activo:
+                raise ValidationError({"name": f"Ya existe un punto de venta activo llamado '{existente.name}'."})
+            existente.activo = True
+            existente.save(update_fields=["activo"])
+            return Response({"punto": _serializar_punto(existente)}, status=status.HTTP_201_CREATED)
+
+        raw_code = (request.data.get("code") or "").strip()
+        base_slug = slugify(raw_code or name).replace("-", "_")[:28] or "punto"
+        code = base_slug
+        idx = 2
+        while PuntoVenta.objects.filter(code=code).exists():
+            code = f"{base_slug[:25]}_{idx}"
+            idx += 1
+
+        max_order = PuntoVenta.objects.order_by("-sort_order").values_list("sort_order", flat=True).first() or 0
+        sort_order = int(request.data.get("sort_order") or (max_order + 1))
+        p = PuntoVenta.objects.create(code=code, name=name, sort_order=sort_order, activo=True)
+        return Response({"punto": _serializar_punto(p)}, status=status.HTTP_201_CREATED)
+
+
+class PuntoVentaDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request, pk):
+        if not _es_gerencia(request.user):
+            raise PermissionDenied("Solo Gerencia puede editar puntos de venta.")
+        p = get_object_or_404(PuntoVenta, pk=pk)
+        if "name" in request.data:
+            name = (request.data.get("name") or "").strip()[:80]
+            if len(name) < 2:
+                raise ValidationError({"name": "El nombre no puede estar vacío."})
+            if PuntoVenta.objects.filter(name__iexact=name).exclude(pk=p.pk).exists():
+                raise ValidationError({"name": f"Ya existe otro punto de venta llamado '{name}'."})
+            p.name = name
+        if "sort_order" in request.data:
+            p.sort_order = max(int(request.data.get("sort_order") or 0), 0)
+        if "activo" in request.data:
+            p.activo = bool(request.data.get("activo"))
+        p.save()
+        return Response({"punto": _serializar_punto(p)})
+
+    def delete(self, request, pk):
+        if not _es_gerencia(request.user):
+            raise PermissionDenied("Solo Gerencia puede desactivar o eliminar puntos de venta.")
+        p = get_object_or_404(PuntoVenta, pk=pk)
+        if _punto_tiene_historial(p):
+            p.activo = False
+            p.save(update_fields=["activo"])
+            return Response(
+                {
+                    "action": "deactivated",
+                    "detail": f"El punto '{p.name}' tiene facturas, turnos de caja o clientes asociados y fue desactivado (borrado lógico).",
+                    "punto": _serializar_punto(p),
+                }
+            )
+        nombre = p.name
+        p.delete()
+        return Response({"action": "deleted", "detail": f"Punto de venta '{nombre}' eliminado definitivamente."})
+
+
+def _serializar_zona(z: Zona) -> dict:
+    return {
+        "id": z.id,
+        "codigo": z.codigo,
+        "nombre": z.nombre,
+        "activa": z.activa,
+        "tiene_historial": Cliente.objects.filter(zona=z.codigo).exists(),
+    }
+
+
+class ZonaListCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if not _es_gerencia(request.user):
+            raise PermissionDenied("Solo Gerencia puede administrar zonas.")
+        _ensure_zonas()
+        qs = Zona.objects.all().order_by("nombre")
+        return Response({"zonas": [_serializar_zona(z) for z in qs]})
+
+    def post(self, request):
+        if not _es_gerencia(request.user):
+            raise PermissionDenied("Solo Gerencia puede crear zonas.")
+        _ensure_zonas()
+        nombre = (request.data.get("nombre") or "").strip()[:80]
+        if len(nombre) < 2:
+            raise ValidationError({"nombre": "El nombre de la zona es obligatorio."})
+        existente = Zona.objects.filter(nombre__iexact=nombre).first()
+        if existente:
+            if existente.activa:
+                raise ValidationError({"nombre": f"Ya existe una zona activa llamada '{existente.nombre}'."})
+            existente.activa = True
+            existente.save(update_fields=["activa"])
+            return Response({"zona": _serializar_zona(existente)}, status=status.HTTP_201_CREATED)
+
+        base_slug = slugify(nombre).replace("-", "_")[:28] or "zona"
+        codigo = base_slug
+        idx = 2
+        while Zona.objects.filter(codigo=codigo).exists():
+            codigo = f"{base_slug[:25]}_{idx}"
+            idx += 1
+
+        z = Zona.objects.create(codigo=codigo, nombre=nombre, activa=True)
+        return Response({"zona": _serializar_zona(z)}, status=status.HTTP_201_CREATED)
+
+
+class ZonaDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request, pk):
+        if not _es_gerencia(request.user):
+            raise PermissionDenied("Solo Gerencia puede editar zonas.")
+        z = get_object_or_404(Zona, pk=pk)
+        if "nombre" in request.data:
+            nombre = (request.data.get("nombre") or "").strip()[:80]
+            if len(nombre) < 2:
+                raise ValidationError({"nombre": "El nombre no puede estar vacío."})
+            if Zona.objects.filter(nombre__iexact=nombre).exclude(pk=z.pk).exists():
+                raise ValidationError({"nombre": f"Ya existe otra zona llamada '{nombre}'."})
+            z.nombre = nombre
+        if "activa" in request.data:
+            z.activa = bool(request.data.get("activa"))
+        z.save()
+        return Response({"zona": _serializar_zona(z)})
+
+    def delete(self, request, pk):
+        if not _es_gerencia(request.user):
+            raise PermissionDenied("Solo Gerencia puede desactivar o eliminar zonas.")
+        z = get_object_or_404(Zona, pk=pk)
+        if Cliente.objects.filter(zona=z.codigo).exists():
+            z.activa = False
+            z.save(update_fields=["activa"])
+            return Response(
+                {
+                    "action": "deactivated",
+                    "detail": f"La zona '{z.nombre}' tiene clientes asociados y fue desactivada.",
+                    "zona": _serializar_zona(z),
+                }
+            )
+        nombre = z.nombre
+        z.delete()
+        return Response({"action": "deleted", "detail": f"Zona '{nombre}' eliminada."})

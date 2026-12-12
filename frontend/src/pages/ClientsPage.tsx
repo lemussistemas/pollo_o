@@ -1,11 +1,57 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import type { FormEvent } from "react"
 import { Navigate } from "react-router-dom"
 
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { Modal } from "../components/Modal.tsx"
+import { SearchableSelect } from "../components/SearchableSelect.tsx"
 import type { Cliente, ClienteOpciones, Paginated, SolicitudCredito } from "../types.ts"
+
+type NivelPrecio = {
+  id: number
+  nivel: number
+  nombre: string
+  descuento_porcentaje: string
+  notas: string
+}
+
+type ClientePrecioItem = {
+  id: number
+  producto_id: number
+  producto_codigo: string
+  producto_nombre: string
+  precio_base: string
+  precio: string
+}
+
+type ProductoCatalogoItem = {
+  id: number
+  codigo: string
+  nombre: string
+  precio_base: string
+}
+
+type ClientePreciosPayload = {
+  cliente_id: number
+  niveles_precio: NivelPrecio[]
+  precios: ClientePrecioItem[]
+  productos: ProductoCatalogoItem[]
+}
+
+function detectDiscountCategory(precioBaseStr: string, precioEspecialStr: string, niveles: NivelPrecio[]): string {
+  const base = Number(precioBaseStr)
+  const special = Number(precioEspecialStr)
+  if (!Number.isFinite(base) || base <= 0 || !Number.isFinite(special)) return "Personalizado"
+  for (const n of niveles) {
+    const pct = Number(n.descuento_porcentaje) || 0
+    const expected = Number((base * (1 - pct / 100)).toFixed(2))
+    if (Math.abs(special - expected) <= 0.015) {
+      return pct === 0 ? `Cat. ${n.nivel} (Base)` : `Cat. ${n.nivel} (-${Number(pct)}%)`
+    }
+  }
+  return "Personalizado"
+}
 
 function money(val: string | number | null) {
   if (val === null || val === undefined || val === "") return "—"
@@ -24,6 +70,7 @@ export function ClientsPage() {
   const allowed = can("clientes.ver")
   const canManage = can("clientes.gestionar", "own")
   const canCredit = can("clientes.credito", "operate")
+  const canPrice = can("productos.precios", "operate")
   const isSellerOnly = user?.role?.code === "vendedor"
 
   const [tab, setTab] = useState<"clientes" | "creditos">("clientes")
@@ -62,6 +109,15 @@ export function ClientsPage() {
   const [reqMotivo, setReqMotivo] = useState("")
   const [resolveComment, setResolveComment] = useState<Record<number, string>>({})
   const [resolveAmount, setResolveAmount] = useState<Record<number, string>>({})
+
+  // Client special prices (inside Edit Client modal)
+  const [clientPricesData, setClientPricesData] = useState<ClientePreciosPayload | null>(null)
+  const [loadingPrices, setLoadingPrices] = useState(false)
+  const [priceProdId, setPriceProdId] = useState("")
+  const [priceTier, setPriceTier] = useState("manual")
+  const [priceManual, setPriceManual] = useState("")
+  const [priceSaving, setPriceSaving] = useState(false)
+  const [priceError, setPriceError] = useState("")
 
   const [error, setError] = useState("")
   const [warning, setWarning] = useState("")
@@ -135,8 +191,26 @@ export function ClientsPage() {
     }
   }
 
+  const loadClientPrices = useCallback(async (clienteId: number) => {
+    setLoadingPrices(true)
+    setPriceError("")
+    try {
+      const data = await api<ClientePreciosPayload>(`/api/clientes/${clienteId}/precios/`)
+      setClientPricesData(data)
+    } catch (cause: unknown) {
+      setPriceError(cause instanceof ApiError ? cause.message : "No se pudieron cargar los precios especiales.")
+    } finally {
+      setLoadingPrices(false)
+    }
+  }, [])
+
   function openNewClient() {
     setEditing(null)
+    setClientPricesData(null)
+    setPriceProdId("")
+    setPriceTier("manual")
+    setPriceManual("")
+    setPriceError("")
     setNombre("")
     setTelefono("")
     setPhoneWarning("")
@@ -175,6 +249,92 @@ export function ClientsPage() {
     setError("")
     setWarning("")
     setSuccess("")
+    setPriceProdId("")
+    setPriceTier("manual")
+    setPriceManual("")
+    setPriceError("")
+    void loadClientPrices(c.id)
+  }
+
+  const productSelectOptions = useMemo(() => {
+    return (clientPricesData?.productos || []).map((p) => ({
+      value: String(p.id),
+      label: p.codigo ? `${p.codigo} · ${p.nombre}` : p.nombre,
+      sublabel: `Base: ${money(p.precio_base)}`,
+      keywords: `${p.codigo} ${p.nombre}`,
+    }))
+  }, [clientPricesData])
+
+  function handlePriceProductChange(nextProdId: string) {
+    setPriceProdId(nextProdId)
+    setPriceError("")
+    const prod = clientPricesData?.productos.find((p) => String(p.id) === nextProdId)
+    if (!prod) {
+      setPriceManual("")
+      return
+    }
+    if (priceTier !== "manual" && clientPricesData) {
+      const tierObj = clientPricesData.niveles_precio.find((n) => String(n.nivel) === priceTier)
+      if (tierObj) {
+        const pct = Number(tierObj.descuento_porcentaje) || 0
+        const calc = (Number(prod.precio_base) * (1 - pct / 100)).toFixed(2)
+        setPriceManual(calc)
+        return
+      }
+    }
+    setPriceManual(prod.precio_base)
+  }
+
+  function handlePriceTierChange(nextTier: string) {
+    setPriceTier(nextTier)
+    setPriceError("")
+    if (nextTier === "manual" || !priceProdId || !clientPricesData) return
+    const prod = clientPricesData.productos.find((p) => String(p.id) === priceProdId)
+    const tierObj = clientPricesData.niveles_precio.find((n) => String(n.nivel) === nextTier)
+    if (prod && tierObj) {
+      const pct = Number(tierObj.descuento_porcentaje) || 0
+      setPriceManual((Number(prod.precio_base) * (1 - pct / 100)).toFixed(2))
+    }
+  }
+
+  async function onAssignClientPrice(e: FormEvent) {
+    e.preventDefault()
+    if (!editing || !priceProdId || !priceManual) return
+    setPriceSaving(true)
+    setPriceError("")
+    try {
+      await api(`/api/productos/${priceProdId}/precios/`, {
+        method: "POST",
+        body: JSON.stringify({
+          cliente_id: editing.id,
+          precio: priceManual,
+        }),
+      })
+      setPriceProdId("")
+      setPriceTier("manual")
+      setPriceManual("")
+      await loadClientPrices(editing.id)
+    } catch (cause: unknown) {
+      setPriceError(cause instanceof ApiError ? cause.message : "No se pudo asignar el precio especial.")
+    } finally {
+      setPriceSaving(false)
+    }
+  }
+
+  async function onRemoveClientPrice(item: ClientePrecioItem) {
+    if (!editing) return
+    setPriceSaving(true)
+    setPriceError("")
+    try {
+      await api(`/api/productos/${item.producto_id}/precios/${item.id}/`, {
+        method: "DELETE",
+      })
+      await loadClientPrices(editing.id)
+    } catch (cause: unknown) {
+      setPriceError(cause instanceof ApiError ? cause.message : "No se pudo quitar el descuento.")
+    } finally {
+      setPriceSaving(false)
+    }
   }
 
   async function onSaveClient(event: FormEvent) {
@@ -559,6 +719,143 @@ export function ClientsPage() {
                   </button>
                 </div>
               </form>
+
+              {editing ? (
+                <div
+                  style={{
+                    marginTop: "1.25rem",
+                    paddingTop: "1rem",
+                    borderTop: "1px solid var(--line)",
+                  }}
+                >
+                  <h3 style={{ margin: "0 0 0.5rem", fontSize: "1rem" }}>
+                    Productos con descuento / precio especial asignado
+                  </h3>
+                  {priceError ? <p className="error-banner">{priceError}</p> : null}
+
+                  {canPrice ? (
+                    <form
+                      onSubmit={onAssignClientPrice}
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "minmax(200px, 2fr) minmax(150px, 1.2fr) minmax(110px, 0.8fr) auto",
+                        gap: "0.5rem",
+                        alignItems: "end",
+                        marginBottom: "0.75rem",
+                        padding: "0.65rem",
+                        background: "#f8fafc",
+                        borderRadius: 8,
+                        border: "1px solid var(--line)",
+                      }}
+                    >
+                      <label style={{ margin: 0 }}>
+                        Producto
+                        <SearchableSelect
+                          options={productSelectOptions}
+                          value={priceProdId}
+                          onChange={handlePriceProductChange}
+                          placeholder="Buscar producto…"
+                          searchPlaceholder="Código o nombre…"
+                        />
+                      </label>
+                      <label style={{ margin: 0 }}>
+                        Categoría de descuento
+                        <select value={priceTier} onChange={(e) => handlePriceTierChange(e.target.value)}>
+                          <option value="manual">Precio manual</option>
+                          {(clientPricesData?.niveles_precio || []).map((n) => {
+                            const pct = Number(n.descuento_porcentaje) || 0
+                            return (
+                              <option key={n.id} value={String(n.nivel)}>
+                                {pct === 0 ? `Cat. ${n.nivel} (Base)` : `Cat. ${n.nivel} (-${pct}%)`}
+                              </option>
+                            )
+                          })}
+                        </select>
+                      </label>
+                      <label style={{ margin: 0 }}>
+                        Precio (L)
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0.01"
+                          value={priceManual}
+                          onChange={(e) => {
+                            setPriceManual(e.target.value)
+                            setPriceTier("manual")
+                          }}
+                          placeholder="0.00"
+                          required
+                        />
+                      </label>
+                      <button
+                        type="submit"
+                        className="button"
+                        disabled={priceSaving || !priceProdId || !priceManual}
+                      >
+                        {priceSaving ? "…" : "+ Asignar"}
+                      </button>
+                    </form>
+                  ) : null}
+
+                  {loadingPrices ? (
+                    <p className="perm-help">Cargando descuentos asignados…</p>
+                  ) : !clientPricesData || clientPricesData.precios.length === 0 ? (
+                    <p className="perm-help">Este cliente no tiene precios especiales asignados; usa el precio base en todos los productos.</p>
+                  ) : (
+                    <div className="table-scroll" style={{ maxHeight: 240 }}>
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Producto</th>
+                            <th className="num">Precio Base</th>
+                            <th className="num">Precio Especial</th>
+                            <th>Categoría</th>
+                            {canPrice ? <th>Acción</th> : null}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {clientPricesData.precios.map((item) => {
+                            const catLabel = detectDiscountCategory(
+                              item.precio_base,
+                              item.precio,
+                              clientPricesData.niveles_precio,
+                            )
+                            return (
+                              <tr key={item.id}>
+                                <td>
+                                  {item.producto_codigo ? (
+                                    <span className="code-mono" style={{ marginRight: "0.35rem" }}>
+                                      {item.producto_codigo}
+                                    </span>
+                                  ) : null}
+                                  <strong>{item.producto_nombre}</strong>
+                                </td>
+                                <td className="num muted">{money(item.precio_base)}</td>
+                                <td className="num"><strong>{money(item.precio)}</strong></td>
+                                <td>
+                                  <span className="pill">{catLabel}</span>
+                                </td>
+                                {canPrice ? (
+                                  <td>
+                                    <button
+                                      type="button"
+                                      className="button button-quiet"
+                                      disabled={priceSaving}
+                                      onClick={() => void onRemoveClientPrice(item)}
+                                    >
+                                      Quitar
+                                    </button>
+                                  </td>
+                                ) : null}
+                              </tr>
+                            )
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              ) : null}
           </Modal>
 
           <section className="panel">

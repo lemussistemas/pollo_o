@@ -1,0 +1,943 @@
+import { useCallback, useEffect, useState } from "react"
+import type { FormEvent } from "react"
+import { Navigate } from "react-router-dom"
+
+import { ApiError, api } from "../api.ts"
+import { useAuth } from "../auth/useAuth.ts"
+
+type PuntoAdmin = {
+  id: number
+  code: string
+  name: string
+  sort_order: number
+  activo: boolean
+  tiene_historial: boolean
+}
+
+type ZonaAdmin = {
+  id: number
+  codigo: string
+  nombre: string
+  activa: boolean
+  tiene_historial: boolean
+}
+
+type RutaAdmin = {
+  id: number
+  codigo: string
+  nombre: string
+  descripcion: string
+  activa: boolean
+  tiene_historial: boolean
+}
+
+type ProveedorAdmin = {
+  id: number
+  nombre: string
+  rtn: string
+  contacto: string
+  telefono: string
+  condicion_pago: "contado" | "credito" | string
+  condicion_label: string
+  dias_credito: number
+  activo: boolean
+}
+
+type FlotaVehiculo = {
+  id: number
+  codigo: string
+  nombre: string
+  tipo_label: string
+  vendedor_nombre: string
+  disponible: boolean
+  en_mantenimiento: boolean
+  motivo_mantenimiento: string
+  estado_flota: string
+  estado_flota_label: string
+  estado_color: string
+}
+
+type SettingsTab = "puntos" | "rutas_zonas" | "proveedores" | "flota"
+
+export function QuickSettingsPage() {
+  const { user } = useAuth()
+  const isGerencia = user?.role?.code === "gerencia"
+
+  const [tab, setTab] = useState<SettingsTab>("puntos")
+  const [error, setError] = useState("")
+  const [success, setSuccess] = useState("")
+  const [saving, setSaving] = useState(false)
+
+  // Puntos de Venta
+  const [puntos, setPuntos] = useState<PuntoAdmin[]>([])
+  const [nuevoPunto, setNuevoPunto] = useState("")
+  const [editPuntoId, setEditPuntoId] = useState<number | null>(null)
+  const [editPuntoName, setEditPuntoName] = useState("")
+
+  // Rutas y Zonas
+  const [rutas, setRutas] = useState<RutaAdmin[]>([])
+  const [nuevaRuta, setNuevaRuta] = useState("")
+  const [nuevaRutaDesc, setNuevaRutaDesc] = useState("")
+  const [editRutaId, setEditRutaId] = useState<number | null>(null)
+  const [editRutaNombre, setEditRutaNombre] = useState("")
+  const [editRutaDesc, setEditRutaDesc] = useState("")
+
+  const [zonas, setZonas] = useState<ZonaAdmin[]>([])
+  const [nuevaZona, setNuevaZona] = useState("")
+  const [editZonaId, setEditZonaId] = useState<number | null>(null)
+  const [editZonaNombre, setEditZonaNombre] = useState("")
+
+  // Proveedores
+  const [proveedores, setProveedores] = useState<ProveedorAdmin[]>([])
+  const [provDiasDraft, setProvDiasDraft] = useState<Record<number, string>>({})
+
+  // Flota
+  const [flota, setFlota] = useState<FlotaVehiculo[]>([])
+  const [mantMotivoDraft, setMantMotivoDraft] = useState<Record<number, string>>({})
+
+  const loadAll = useCallback(async () => {
+    if (!isGerencia) return
+    const [pRes, rRes, zRes, provRes, flotaRes] = await Promise.all([
+      api<{ puntos: PuntoAdmin[] }>("/api/clientes/puntos/"),
+      api<RutaAdmin[]>("/api/distribucion/rutas/?incluir_inactivas=1"),
+      api<{ zonas: ZonaAdmin[] }>("/api/clientes/zonas/"),
+      api<{ proveedores: ProveedorAdmin[] }>("/api/proveedores/"),
+      api<{ flota: FlotaVehiculo[] }>("/api/distribucion/chequeos/"),
+    ])
+    setPuntos(pRes.puntos)
+    setRutas(rRes)
+    setZonas(zRes.zonas)
+    setProveedores(provRes.proveedores)
+    const diasMap: Record<number, string> = {}
+    for (const p of provRes.proveedores) {
+      diasMap[p.id] = String(p.dias_credito ?? 0)
+    }
+    setProvDiasDraft(diasMap)
+    setFlota(flotaRes.flota)
+  }, [isGerencia])
+
+  useEffect(() => {
+    void loadAll().catch((e: unknown) => {
+      setError(e instanceof ApiError ? e.message : "No se pudieron cargar los ajustes rápidos.")
+    })
+  }, [loadAll])
+
+  if (!isGerencia) {
+    return <Navigate to="/" replace />
+  }
+
+  // --- Puntos de Venta ---
+  async function onCreatePunto(e: FormEvent) {
+    e.preventDefault()
+    if (!nuevoPunto.trim()) return
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      await api("/api/clientes/puntos/", {
+        method: "POST",
+        body: JSON.stringify({ name: nuevoPunto.trim() }),
+      })
+      setNuevoPunto("")
+      setSuccess("Punto de venta agregado correctamente.")
+      await loadAll()
+    } catch (e: unknown) {
+      setError(e instanceof ApiError ? e.message : "No se pudo agregar el punto de venta.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function onRenamePunto(id: number) {
+    if (!editPuntoName.trim()) return
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      await api(`/api/clientes/puntos/${id}/`, {
+        method: "PATCH",
+        body: JSON.stringify({ name: editPuntoName.trim() }),
+      })
+      setEditPuntoId(null)
+      setSuccess("Punto de venta renombrado.")
+      await loadAll()
+    } catch (e: unknown) {
+      setError(e instanceof ApiError ? e.message : "No se pudo renombrar el punto de venta.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function onTogglePuntoActivo(p: PuntoAdmin) {
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      if (p.activo) {
+        const res = await api<{ detail: string }>(`/api/clientes/puntos/${p.id}/`, { method: "DELETE" })
+        setSuccess(res.detail)
+      } else {
+        await api(`/api/clientes/puntos/${p.id}/`, {
+          method: "PATCH",
+          body: JSON.stringify({ activo: true }),
+        })
+        setSuccess(`Punto de venta "${p.name}" reactivado.`)
+      }
+      await loadAll()
+    } catch (e: unknown) {
+      setError(e instanceof ApiError ? e.message : "No se pudo actualizar el punto de venta.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  // --- Rutas ---
+  async function onCreateRuta(e: FormEvent) {
+    e.preventDefault()
+    if (!nuevaRuta.trim()) return
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      await api("/api/distribucion/rutas/", {
+        method: "POST",
+        body: JSON.stringify({ nombre: nuevaRuta.trim(), descripcion: nuevaRutaDesc.trim() }),
+      })
+      setNuevaRuta("")
+      setNuevaRutaDesc("")
+      setSuccess("Ruta agregada correctamente.")
+      await loadAll()
+    } catch (e: unknown) {
+      setError(e instanceof ApiError ? e.message : "No se pudo agregar la ruta.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function onSaveEditRuta(id: number) {
+    if (!editRutaNombre.trim()) return
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      await api(`/api/distribucion/rutas/${id}/`, {
+        method: "PATCH",
+        body: JSON.stringify({ nombre: editRutaNombre.trim(), descripcion: editRutaDesc.trim() }),
+      })
+      setEditRutaId(null)
+      setSuccess("Ruta actualizada.")
+      await loadAll()
+    } catch (e: unknown) {
+      setError(e instanceof ApiError ? e.message : "No se pudo actualizar la ruta.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function onToggleRutaActiva(r: RutaAdmin) {
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      if (r.activa) {
+        const res = await api<{ detail: string }>(`/api/distribucion/rutas/${r.id}/`, { method: "DELETE" })
+        setSuccess(res.detail)
+      } else {
+        await api(`/api/distribucion/rutas/${r.id}/`, {
+          method: "PATCH",
+          body: JSON.stringify({ activa: true }),
+        })
+        setSuccess(`Ruta "${r.nombre}" reactivada.`)
+      }
+      await loadAll()
+    } catch (e: unknown) {
+      setError(e instanceof ApiError ? e.message : "No se pudo cambiar el estado de la ruta.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  // --- Zonas ---
+  async function onCreateZona(e: FormEvent) {
+    e.preventDefault()
+    if (!nuevaZona.trim()) return
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      await api("/api/clientes/zonas/", {
+        method: "POST",
+        body: JSON.stringify({ nombre: nuevaZona.trim() }),
+      })
+      setNuevaZona("")
+      setSuccess("Zona agregada correctamente.")
+      await loadAll()
+    } catch (e: unknown) {
+      setError(e instanceof ApiError ? e.message : "No se pudo agregar la zona.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function onSaveEditZona(id: number) {
+    if (!editZonaNombre.trim()) return
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      await api(`/api/clientes/zonas/${id}/`, {
+        method: "PATCH",
+        body: JSON.stringify({ nombre: editZonaNombre.trim() }),
+      })
+      setEditZonaId(null)
+      setSuccess("Zona actualizada.")
+      await loadAll()
+    } catch (e: unknown) {
+      setError(e instanceof ApiError ? e.message : "No se pudo actualizar la zona.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function onToggleZonaActiva(z: ZonaAdmin) {
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      if (z.activa) {
+        const res = await api<{ detail: string }>(`/api/clientes/zonas/${z.id}/`, { method: "DELETE" })
+        setSuccess(res.detail)
+      } else {
+        await api(`/api/clientes/zonas/${z.id}/`, {
+          method: "PATCH",
+          body: JSON.stringify({ activa: true }),
+        })
+        setSuccess(`Zona "${z.nombre}" reactivada.`)
+      }
+      await loadAll()
+    } catch (e: unknown) {
+      setError(e instanceof ApiError ? e.message : "No se pudo cambiar el estado de la zona.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  // --- Proveedores ---
+  async function onToggleProveedorCondicion(p: ProveedorAdmin, nextCondicion: "contado" | "credito") {
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    const dias = nextCondicion === "credito" ? Math.max(Number(provDiasDraft[p.id] || p.dias_credito || 15), 1) : 0
+    try {
+      await api(`/api/proveedores/${p.id}/`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          condicion_pago: nextCondicion,
+          dias_credito: dias,
+        }),
+      })
+      setSuccess(
+        `${p.nombre}: ${nextCondicion === "contado" ? "Solo Contado" : `Crédito (${dias} días)`}.`,
+      )
+      await loadAll()
+    } catch (e: unknown) {
+      setError(e instanceof ApiError ? e.message : "No se pudo actualizar la condición del proveedor.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function onSaveProveedorDias(p: ProveedorAdmin) {
+    const dias = Math.max(Number(provDiasDraft[p.id] ?? p.dias_credito ?? 0), 0)
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      await api(`/api/proveedores/${p.id}/`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          condicion_pago: "credito",
+          dias_credito: dias,
+        }),
+      })
+      setSuccess(`${p.nombre}: plazo actualizado a ${dias} días.`)
+      await loadAll()
+    } catch (e: unknown) {
+      setError(e instanceof ApiError ? e.message : "No se pudo guardar los días de crédito.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  // --- Flota ---
+  async function onToggleMantenimiento(v: FlotaVehiculo) {
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    const nextMant = !v.en_mantenimiento
+    const motivo = (mantMotivoDraft[v.id] || "").trim() || (nextMant ? "Mantenimiento preventivo" : "")
+    try {
+      await api(`/api/distribucion/vehiculos/${v.id}/mantenimiento/`, {
+        method: "POST",
+        body: JSON.stringify({
+          en_mantenimiento: nextMant,
+          motivo,
+        }),
+      })
+      setSuccess(`${v.nombre} marcado como ${nextMant ? "En mantenimiento" : "Disponible"}.`)
+      await loadAll()
+    } catch (e: unknown) {
+      setError(e instanceof ApiError ? e.message : "No se pudo cambiar el estado del vehículo.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function onRestablecerVehiculo(v: FlotaVehiculo) {
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      await api(`/api/distribucion/vehiculos/${v.id}/restablecer/`, {
+        method: "POST",
+        body: JSON.stringify({ motivo: "Restablecido desde Ajustes Rápidos de Gerencia" }),
+      })
+      setSuccess(`${v.nombre} restablecido a Disponible.`)
+      await loadAll()
+    } catch (e: unknown) {
+      setError(e instanceof ApiError ? e.message : "No se pudo restablecer el vehículo.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="page">
+      <header className="page-header">
+        <div>
+          <p className="eyebrow">Gerencia · Control central</p>
+          <h1>Ajustes Rápidos</h1>
+        </div>
+      </header>
+
+      {error ? <p className="error-banner">{error}</p> : null}
+      {success ? <p className="success-banner">{success}</p> : null}
+
+      <div className="tabs">
+        <button
+          type="button"
+          className={tab === "puntos" ? "tab-btn tab-active" : "tab-btn"}
+          onClick={() => setTab("puntos")}
+        >
+          Puntos de Venta ({puntos.filter((p) => p.activo).length})
+        </button>
+        <button
+          type="button"
+          className={tab === "rutas_zonas" ? "tab-btn tab-active" : "tab-btn"}
+          onClick={() => setTab("rutas_zonas")}
+        >
+          Rutas y Zonas ({rutas.filter((r) => r.activa).length} / {zonas.filter((z) => z.activa).length})
+        </button>
+        <button
+          type="button"
+          className={tab === "proveedores" ? "tab-btn tab-active" : "tab-btn"}
+          onClick={() => setTab("proveedores")}
+        >
+          Condición de Proveedores ({proveedores.length})
+        </button>
+        <button
+          type="button"
+          className={tab === "flota" ? "tab-btn tab-active" : "tab-btn"}
+          onClick={() => setTab("flota")}
+        >
+          Flota ({flota.length})
+        </button>
+      </div>
+
+      {tab === "puntos" ? (
+        <section className="panel stack">
+          <div>
+            <h2>Puntos de Venta</h2>
+            <p className="perm-help">
+              Administra sucursales y canales de venta. Los cambios actualizan automáticamente los selectores de Caja, Facturas y Clientes. Si un punto ya tiene historial, se desactiva de forma segura (`activo = False`).
+            </p>
+          </div>
+
+          <form
+            onSubmit={onCreatePunto}
+            style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "end" }}
+          >
+            <label style={{ flex: "1 1 260px", margin: 0 }}>
+              Nuevo punto de venta
+              <input
+                value={nuevoPunto}
+                onChange={(e) => setNuevoPunto(e.target.value)}
+                placeholder="Ej. Sucursal Centro, Canal Mayorista…"
+                required
+              />
+            </label>
+            <button type="submit" className="button" disabled={saving || !nuevoPunto.trim()}>
+              + Agregar punto
+            </button>
+          </form>
+
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Nombre</th>
+                  <th>Código</th>
+                  <th>Estado</th>
+                  <th>Historial</th>
+                  <th>Acciones</th>
+                </tr>
+              </thead>
+              <tbody>
+                {puntos.map((p) => (
+                  <tr key={p.id} style={p.activo ? undefined : { opacity: 0.6 }}>
+                    <td>
+                      {editPuntoId === p.id ? (
+                        <div style={{ display: "flex", gap: "0.35rem" }}>
+                          <input
+                            value={editPuntoName}
+                            onChange={(e) => setEditPuntoName(e.target.value)}
+                            style={{ maxWidth: 220 }}
+                          />
+                          <button
+                            type="button"
+                            className="button"
+                            disabled={saving}
+                            onClick={() => void onRenamePunto(p.id)}
+                          >
+                            Guardar
+                          </button>
+                          <button
+                            type="button"
+                            className="button button-quiet"
+                            onClick={() => setEditPuntoId(null)}
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      ) : (
+                        <strong>{p.name}</strong>
+                      )}
+                    </td>
+                    <td className="code-mono">{p.code}</td>
+                    <td>
+                      <span className="pill">{p.activo ? "Activo" : "Inactivo"}</span>
+                    </td>
+                    <td className="perm-help">{p.tiene_historial ? "Con registros" : "Sin uso"}</td>
+                    <td>
+                      <div className="actions">
+                        <button
+                          type="button"
+                          className="button button-quiet"
+                          disabled={saving}
+                          onClick={() => {
+                            setEditPuntoId(p.id)
+                            setEditPuntoName(p.name)
+                          }}
+                        >
+                          Renombrar
+                        </button>
+                        <button
+                          type="button"
+                          className="button button-quiet"
+                          disabled={saving}
+                          onClick={() => void onTogglePuntoActivo(p)}
+                        >
+                          {p.activo ? (p.tiene_historial ? "Desactivar" : "Eliminar") : "Reactivar"}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
+
+      {tab === "rutas_zonas" ? (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(360px, 1fr))", gap: "1rem" }}>
+          <section className="panel stack">
+            <div>
+              <h2>Rutas de reparto y clientes</h2>
+              <p className="perm-help">Se reflejan en Despacho y en la ficha de Clientes.</p>
+            </div>
+            <form onSubmit={onCreateRuta} className="filter-grid">
+              <label>
+                Nombre de ruta *
+                <input
+                  value={nuevaRuta}
+                  onChange={(e) => setNuevaRuta(e.target.value)}
+                  placeholder="Ej. Sabá / Tocoa"
+                  required
+                />
+              </label>
+              <label>
+                Descripción (opcional)
+                <input
+                  value={nuevaRutaDesc}
+                  onChange={(e) => setNuevaRutaDesc(e.target.value)}
+                  placeholder="Referencia…"
+                />
+              </label>
+              <div style={{ display: "flex", alignItems: "end" }}>
+                <button type="submit" className="button" disabled={saving || !nuevaRuta.trim()}>
+                  + Agregar ruta
+                </button>
+              </div>
+            </form>
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Ruta</th>
+                    <th>Estado</th>
+                    <th>Acciones</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rutas.map((r) => (
+                    <tr key={r.id} style={r.activa ? undefined : { opacity: 0.6 }}>
+                      <td>
+                        {editRutaId === r.id ? (
+                          <div className="stack" style={{ gap: "0.35rem" }}>
+                            <input
+                              value={editRutaNombre}
+                              onChange={(e) => setEditRutaNombre(e.target.value)}
+                              placeholder="Nombre"
+                            />
+                            <input
+                              value={editRutaDesc}
+                              onChange={(e) => setEditRutaDesc(e.target.value)}
+                              placeholder="Descripción"
+                            />
+                            <div className="actions">
+                              <button
+                                type="button"
+                                className="button"
+                                disabled={saving}
+                                onClick={() => void onSaveEditRuta(r.id)}
+                              >
+                                Guardar
+                              </button>
+                              <button
+                                type="button"
+                                className="button button-quiet"
+                                onClick={() => setEditRutaId(null)}
+                              >
+                                Cancelar
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <strong>{r.nombre}</strong>
+                            {r.descripcion ? <div className="perm-help">{r.descripcion}</div> : null}
+                          </>
+                        )}
+                      </td>
+                      <td>
+                        <span className="pill">{r.activa ? "Activa" : "Inactiva"}</span>
+                      </td>
+                      <td>
+                        <div className="actions">
+                          <button
+                            type="button"
+                            className="button button-quiet"
+                            disabled={saving}
+                            onClick={() => {
+                              setEditRutaId(r.id)
+                              setEditRutaNombre(r.nombre)
+                              setEditRutaDesc(r.descripcion || "")
+                            }}
+                          >
+                            Editar
+                          </button>
+                          <button
+                            type="button"
+                            className="button button-quiet"
+                            disabled={saving}
+                            onClick={() => void onToggleRutaActiva(r)}
+                          >
+                            {r.activa ? (r.tiene_historial ? "Desactivar" : "Eliminar") : "Reactivar"}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="panel stack">
+            <div>
+              <h2>Zonas de clientes</h2>
+              <p className="perm-help">Agrupaciones geográficas disponibles al crear o filtrar clientes.</p>
+            </div>
+            <form
+              onSubmit={onCreateZona}
+              style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "end" }}
+            >
+              <label style={{ flex: "1 1 200px", margin: 0 }}>
+                Nombre de zona *
+                <input
+                  value={nuevaZona}
+                  onChange={(e) => setNuevaZona(e.target.value)}
+                  placeholder="Ej. Barrio El Centro"
+                  required
+                />
+              </label>
+              <button type="submit" className="button" disabled={saving || !nuevaZona.trim()}>
+                + Agregar zona
+              </button>
+            </form>
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Zona</th>
+                    <th>Estado</th>
+                    <th>Acciones</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {zonas.map((z) => (
+                    <tr key={z.id} style={z.activa ? undefined : { opacity: 0.6 }}>
+                      <td>
+                        {editZonaId === z.id ? (
+                          <div style={{ display: "flex", gap: "0.35rem" }}>
+                            <input
+                              value={editZonaNombre}
+                              onChange={(e) => setEditZonaNombre(e.target.value)}
+                            />
+                            <button
+                              type="button"
+                              className="button"
+                              disabled={saving}
+                              onClick={() => void onSaveEditZona(z.id)}
+                            >
+                              Guardar
+                            </button>
+                            <button
+                              type="button"
+                              className="button button-quiet"
+                              onClick={() => setEditZonaId(null)}
+                            >
+                              Cancelar
+                            </button>
+                          </div>
+                        ) : (
+                          <strong>{z.nombre}</strong>
+                        )}
+                      </td>
+                      <td>
+                        <span className="pill">{z.activa ? "Activa" : "Inactiva"}</span>
+                      </td>
+                      <td>
+                        <div className="actions">
+                          <button
+                            type="button"
+                            className="button button-quiet"
+                            disabled={saving}
+                            onClick={() => {
+                              setEditZonaId(z.id)
+                              setEditZonaNombre(z.nombre)
+                            }}
+                          >
+                            Editar
+                          </button>
+                          <button
+                            type="button"
+                            className="button button-quiet"
+                            disabled={saving}
+                            onClick={() => void onToggleZonaActiva(z)}
+                          >
+                            {z.activa ? (z.tiene_historial ? "Desactivar" : "Eliminar") : "Reactivar"}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      ) : null}
+
+      {tab === "proveedores" ? (
+        <section className="panel stack">
+          <div>
+            <h2>Condición de Proveedores</h2>
+            <p className="perm-help">
+              Cambia en un clic si un proveedor opera Solo Contado o Acepta Crédito y ajusta sus días de plazo.
+            </p>
+          </div>
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Proveedor</th>
+                  <th>RTN / Contacto</th>
+                  <th>Condición rápida</th>
+                  <th>Días de crédito</th>
+                </tr>
+              </thead>
+              <tbody>
+                {proveedores.length === 0 ? (
+                  <tr>
+                    <td colSpan={4}>Sin proveedores registrados.</td>
+                  </tr>
+                ) : (
+                  proveedores.map((p) => {
+                    const isContado = p.condicion_pago === "contado"
+                    return (
+                      <tr key={p.id}>
+                        <td><strong>{p.nombre}</strong></td>
+                        <td>
+                          <div className="code-mono">{p.rtn || "—"}</div>
+                          <div className="perm-help">{p.telefono || p.contacto || "—"}</div>
+                        </td>
+                        <td>
+                          <div className="actions">
+                            <button
+                              type="button"
+                              className={isContado ? "button" : "button button-quiet"}
+                              disabled={saving || isContado}
+                              onClick={() => void onToggleProveedorCondicion(p, "contado")}
+                            >
+                              Solo Contado
+                            </button>
+                            <button
+                              type="button"
+                              className={!isContado ? "button" : "button button-quiet"}
+                              disabled={saving || !isContado}
+                              onClick={() => void onToggleProveedorCondicion(p, "credito")}
+                            >
+                              Acepta Crédito
+                            </button>
+                          </div>
+                        </td>
+                        <td>
+                          {isContado ? (
+                            <span className="muted">No aplica (0 días)</span>
+                          ) : (
+                            <div style={{ display: "flex", gap: "0.35rem", alignItems: "center" }}>
+                              <input
+                                type="number"
+                                min="0"
+                                max="365"
+                                value={provDiasDraft[p.id] ?? String(p.dias_credito ?? 0)}
+                                onChange={(e) =>
+                                  setProvDiasDraft((prev) => ({ ...prev, [p.id]: e.target.value }))
+                                }
+                                style={{ width: 80 }}
+                              />
+                              <button
+                                type="button"
+                                className="button button-quiet"
+                                disabled={saving}
+                                onClick={() => void onSaveProveedorDias(p)}
+                              >
+                                Guardar
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    )
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
+
+      {tab === "flota" ? (
+        <section className="panel stack">
+          <div>
+            <h2>Flota · Estado rápido</h2>
+            <p className="perm-help">
+              Alterna rápidamente entre Disponible y En mantenimiento, o restablece un bloqueo operativo.
+            </p>
+          </div>
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Vehículo</th>
+                  <th>Vendedor</th>
+                  <th>Estado actual</th>
+                  <th>Motivo mantenimiento</th>
+                  <th>Acción rápida</th>
+                </tr>
+              </thead>
+              <tbody>
+                {flota.length === 0 ? (
+                  <tr>
+                    <td colSpan={5}>No hay vehículos registrados.</td>
+                  </tr>
+                ) : (
+                  flota.map((v) => (
+                    <tr key={v.id}>
+                      <td>
+                        <strong>{v.nombre}</strong>
+                        <div className="perm-help">{v.tipo_label}</div>
+                      </td>
+                      <td>{v.vendedor_nombre}</td>
+                      <td>
+                        <span className="pill">{v.estado_flota_label}</span>
+                      </td>
+                      <td>
+                        {v.en_mantenimiento ? (
+                          <span className="perm-help">{v.motivo_mantenimiento || "En taller"}</span>
+                        ) : (
+                          <input
+                            value={mantMotivoDraft[v.id] ?? ""}
+                            onChange={(e) =>
+                              setMantMotivoDraft((prev) => ({ ...prev, [v.id]: e.target.value }))
+                            }
+                            placeholder="Motivo opcional…"
+                            style={{ maxWidth: 200 }}
+                          />
+                        )}
+                      </td>
+                      <td>
+                        <div className="actions">
+                          <button
+                            type="button"
+                            className={v.en_mantenimiento ? "button" : "button button-quiet"}
+                            disabled={saving}
+                            onClick={() => void onToggleMantenimiento(v)}
+                          >
+                            {v.en_mantenimiento ? "Marcar Disponible" : "En mantenimiento"}
+                          </button>
+                          {!v.disponible && !v.en_mantenimiento ? (
+                            <button
+                              type="button"
+                              className="button button-quiet"
+                              disabled={saving}
+                              onClick={() => void onRestablecerVehiculo(v)}
+                            >
+                              Restablecer bloqueo
+                            </button>
+                          ) : null}
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
+    </div>
+  )
+}

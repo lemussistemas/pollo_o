@@ -294,7 +294,7 @@ def _caja_abierta_resumen(punto):
 
 def _dia(punto_id, cliente_id):
     payload = {
-        "puntos": [{"id": point.id, "code": point.code, "name": point.name} for point in PuntoVenta.objects.all()],
+        "puntos": [{"id": point.id, "code": point.code, "name": point.name} for point in PuntoVenta.objects.filter(activo=True)],
         "clientes": [],
         "pendientes": [],
         "facturas": [],
@@ -910,7 +910,7 @@ class FacturaHistoricoView(APIView):
         return Response(
             {
                 "empresa": empresa,
-                "puntos": [{"id": p.id, "code": p.code, "name": p.name} for p in PuntoVenta.objects.all()],
+                "puntos": [{"id": p.id, "code": p.code, "name": p.name} for p in PuntoVenta.objects.filter(activo=True)],
                 "total_count": qs.count(),
                 "facturas": [_factura(f) for f in qs[:50]],
             }

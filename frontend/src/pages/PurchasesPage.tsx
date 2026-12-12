@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { ChangeEvent, FormEvent } from "react"
 
 import { ApiError, api } from "../api.ts"
+import { useAuth } from "../auth/useAuth.ts"
 import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
 import { VouchersBancosPanel } from "../components/VouchersBancosPanel.tsx"
 import { BANCOS_HONDURAS, TIPOS_PAGO_BANCO } from "../constants/bancos.ts"
@@ -135,6 +136,8 @@ function fmtDate(val: string | null | undefined) {
 }
 
 export function PurchasesPage() {
+  const { user } = useAuth()
+  const isGerencia = user?.role?.code === "gerencia"
   const [tab, setTab] = useState<"compras" | "cxp" | "proveedores">("compras")
   const [data, setData] = useState<ComprasPayload | null>(null)
   const [cxp, setCxp] = useState<CxPPayload | null>(null)
@@ -183,6 +186,15 @@ export function PurchasesPage() {
   const [pCondicion, setPCondicion] = useState("credito")
   const [pDias, setPDias] = useState("15")
 
+  // Modal: Editar proveedor (solo Gerencia)
+  const [editProvTarget, setEditProvTarget] = useState<Proveedor | null>(null)
+  const [editProvCondicion, setEditProvCondicion] = useState("credito")
+  const [editProvDias, setEditProvDias] = useState("15")
+  const [editProvRtn, setEditProvRtn] = useState("")
+  const [editProvContacto, setEditProvContacto] = useState("")
+  const [editProvTelefono, setEditProvTelefono] = useState("")
+  const [editProvError, setEditProvError] = useState("")
+
   // Modal: Abono CxP
   const [abonoTarget, setAbonoTarget] = useState<CompraItem | null>(null)
   const [abonoMonto, setAbonoMonto] = useState("")
@@ -205,6 +217,9 @@ export function PurchasesPage() {
     }
     if (!provId && cRes.proveedores.length > 0) {
       setProvId(String(cRes.proveedores[0].id))
+      if (cRes.proveedores[0].condicion_pago === "contado") {
+        setCondicion("contado")
+      }
     }
   }, [ubicacionId, provId])
 
@@ -213,6 +228,19 @@ export function PurchasesPage() {
       setError(e instanceof ApiError ? e.message : "No se pudieron cargar compras y cuentas por pagar."),
     )
   }, [loadAll])
+
+  const selectedProveedor = useMemo(
+    () => data?.proveedores.find((p) => String(p.id) === provId) ?? null,
+    [data, provId],
+  )
+
+  function handleSelectProveedor(nextId: string) {
+    setProvId(nextId)
+    const found = data?.proveedores.find((p) => String(p.id) === nextId)
+    if (found?.condicion_pago === "contado") {
+      setCondicion("contado")
+    }
+  }
 
   const lineaListaParaAgregar = Boolean(data && selProd && Number(selCant) > 0 && Number(selCosto) > 0)
 
@@ -303,12 +331,19 @@ export function PurchasesPage() {
 
       const d = res.datos
       setAiProvSugerido(d.proveedor || "")
-      if (d.proveedor_id) setProvId(String(d.proveedor_id))
-      if (d.numero_factura) setNumFactura(d.numero_factura)
-      if (d.fecha) setFechaCompra(d.fecha)
-      if (d.condicion_pago === "contado" || d.condicion_pago === "credito") {
+      if (d.proveedor_id) {
+        setProvId(String(d.proveedor_id))
+        const provObj = data?.proveedores.find((p) => p.id === d.proveedor_id)
+        if (provObj?.condicion_pago === "contado") {
+          setCondicion("contado")
+        } else if (d.condicion_pago === "contado" || d.condicion_pago === "credito") {
+          setCondicion(d.condicion_pago)
+        }
+      } else if (d.condicion_pago === "contado" || d.condicion_pago === "credito") {
         setCondicion(d.condicion_pago)
       }
+      if (d.numero_factura) setNumFactura(d.numero_factura)
+      if (d.fecha) setFechaCompra(d.fecha)
       setCestasFacturadas(String(d.cestas ?? 0))
       setTotalFacturaDeclarado(d.total_factura ?? "")
       if (d.nota) setNotaCompra(d.nota)
@@ -567,6 +602,44 @@ export function PurchasesPage() {
       await loadAll()
     } catch (cause: unknown) {
       setError(cause instanceof ApiError ? cause.message : "No se pudo crear el proveedor.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  function openEditProveedor(p: Proveedor) {
+    setEditProvTarget(p)
+    setEditProvCondicion(p.condicion_pago === "contado" ? "contado" : "credito")
+    setEditProvDias(String(p.dias_credito ?? 0))
+    setEditProvRtn(p.rtn || "")
+    setEditProvContacto(p.contacto || "")
+    setEditProvTelefono(p.telefono || "")
+    setEditProvError("")
+  }
+
+  async function onSaveEditProveedor(e: FormEvent) {
+    e.preventDefault()
+    if (!editProvTarget) return
+    setSaving(true)
+    setEditProvError("")
+    setError("")
+    setSuccess("")
+    try {
+      await api(`/api/proveedores/${editProvTarget.id}/`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          condicion_pago: editProvCondicion,
+          dias_credito: editProvCondicion === "credito" ? Math.max(Number(editProvDias || 0), 0) : 0,
+          rtn: editProvRtn.trim(),
+          contacto: editProvContacto.trim(),
+          telefono: editProvTelefono.trim(),
+        }),
+      })
+      setSuccess(`Proveedor "${editProvTarget.nombre}" actualizado correctamente.`)
+      setEditProvTarget(null)
+      await loadAll()
+    } catch (cause: unknown) {
+      setEditProvError(cause instanceof ApiError ? cause.message : "No se pudo actualizar el proveedor.")
     } finally {
       setSaving(false)
     }
@@ -890,12 +963,13 @@ export function PurchasesPage() {
                   <th>Condición</th>
                   <th className="num">Total comprado</th>
                   <th className="num">Saldo CxP</th>
+                  {isGerencia ? <th>Acción</th> : null}
                 </tr>
               </thead>
               <tbody>
                 {!data || data.proveedores.length === 0 ? (
                   <tr>
-                    <td colSpan={7}>Sin proveedores registrados.</td>
+                    <td colSpan={isGerencia ? 8 : 7}>Sin proveedores registrados.</td>
                   </tr>
                 ) : (
                   data.proveedores.map((p, idx) => (
@@ -907,9 +981,26 @@ export function PurchasesPage() {
                         <div>{p.contacto || "—"}</div>
                         <div className="perm-help">{p.telefono || "—"}</div>
                       </td>
-                      <td>{p.condicion_label} ({p.dias_credito} días)</td>
+                      <td>
+                        {p.condicion_pago === "contado" ? (
+                          <span className="pill">Solo Contado</span>
+                        ) : (
+                          <span>{p.condicion_label} ({p.dias_credito} días)</span>
+                        )}
+                      </td>
                       <td className="num">{money(p.total_comprado)}</td>
                       <td className="num"><strong>{money(p.saldo_cxp)}</strong></td>
+                      {isGerencia ? (
+                        <td>
+                          <button
+                            type="button"
+                            className="button button-quiet"
+                            onClick={() => openEditProveedor(p)}
+                          >
+                            Editar
+                          </button>
+                        </td>
+                      ) : null}
                     </tr>
                   ))
                 )}
@@ -999,10 +1090,12 @@ export function PurchasesPage() {
                 <div className="filter-grid">
                   <label>
                     Proveedor *
-                    <select ref={provRef} value={provId} onChange={(e) => setProvId(e.target.value)}>
+                    <select ref={provRef} value={provId} onChange={(e) => handleSelectProveedor(e.target.value)}>
                       <option value="">Selecciona proveedor…</option>
                       {data.proveedores.map((p) => (
-                        <option key={p.id} value={p.id}>{p.nombre}</option>
+                        <option key={p.id} value={p.id}>
+                          {p.nombre} {p.condicion_pago === "contado" ? "(Solo Contado)" : ""}
+                        </option>
                       ))}
                     </select>
                   </label>
@@ -1058,6 +1151,12 @@ export function PurchasesPage() {
                     />
                   </label>
                 </div>
+
+                {selectedProveedor?.condicion_pago === "contado" && condicion === "credito" ? (
+                  <p className="warning-banner">
+                    Aviso: <strong>{selectedProveedor.nombre}</strong> está configurado como <strong>Solo Contado</strong>. Verifica con Gerencia antes de registrar esta factura a crédito.
+                  </p>
+                ) : null}
 
                 <div style={{ padding: "0.75rem", background: "#f8fafc", borderRadius: 8, border: "1px solid var(--line)" }}>
                   <p style={{ fontWeight: 700, marginBottom: "0.5rem" }}>Agregar productos de la factura / guía</p>
@@ -1419,6 +1518,58 @@ export function PurchasesPage() {
           </div>
         </div>
       ) : null}
+      <Modal
+        open={Boolean(editProvTarget)}
+        onClose={() => setEditProvTarget(null)}
+        title={editProvTarget ? `Editar proveedor: ${editProvTarget.nombre}` : "Editar proveedor"}
+        maxWidthClass="max-w-lg"
+      >
+        <form className="stack" onSubmit={onSaveEditProveedor}>
+          {editProvError ? <p className="error-banner">{editProvError}</p> : null}
+          <div className="filter-grid">
+            <label>
+              Condición de pago *
+              <select value={editProvCondicion} onChange={(e) => setEditProvCondicion(e.target.value)}>
+                <option value="contado">Solo Contado</option>
+                <option value="credito">Acepta Crédito</option>
+              </select>
+            </label>
+            {editProvCondicion === "credito" ? (
+              <label>
+                Días de crédito
+                <input
+                  type="number"
+                  min="0"
+                  max="365"
+                  value={editProvDias}
+                  onChange={(e) => setEditProvDias(e.target.value)}
+                />
+              </label>
+            ) : null}
+            <label>
+              RTN
+              <input value={editProvRtn} onChange={(e) => setEditProvRtn(e.target.value)} placeholder="Opcional" />
+            </label>
+            <label>
+              Contacto
+              <input value={editProvContacto} onChange={(e) => setEditProvContacto(e.target.value)} placeholder="Nombre de contacto" />
+            </label>
+            <label>
+              Teléfono
+              <input value={editProvTelefono} onChange={(e) => setEditProvTelefono(e.target.value)} placeholder="Ej. 9988-7766" />
+            </label>
+          </div>
+          <div className="actions" style={{ justifyContent: "flex-end" }}>
+            <button type="button" className="button button-quiet" onClick={() => setEditProvTarget(null)}>
+              Cancelar
+            </button>
+            <button type="submit" className="button" disabled={saving}>
+              {saving ? "Guardando…" : "Guardar cambios"}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
       <VouchersBancosPanel mode="proveedores" title="Vouchers y Transferencias de Pagos a Proveedores" />
     </div>
   )

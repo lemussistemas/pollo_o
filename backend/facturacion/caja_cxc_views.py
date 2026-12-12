@@ -123,7 +123,7 @@ class TurnoCajaListCreateView(APIView):
             .prefetch_related("movimientos")
             .order_by("-fecha_apertura", "-id")[:30]
         )
-        puntos = [{"id": p.id, "code": p.code, "name": p.name} for p in PuntoVenta.objects.all()]
+        puntos = [{"id": p.id, "code": p.code, "name": p.name} for p in PuntoVenta.objects.filter(activo=True)]
         return Response(
             {
                 "denominaciones": list(DENOMINACIONES_BILLETES),

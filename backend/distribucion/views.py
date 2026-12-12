@@ -705,8 +705,9 @@ class RutaListCreateView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        rutas = Ruta.objects.filter(activa=True).order_by("nombre")
-        return Response([_serializar_ruta(r) for r in rutas])
+        incluir_inactivas = request.query_params.get("incluir_inactivas") == "1"
+        rutas = Ruta.objects.all() if incluir_inactivas else Ruta.objects.filter(activa=True)
+        return Response([_serializar_ruta(r) for r in rutas.order_by("nombre")])
 
     def post(self, request):
         if not _es_gerencia(request.user):
@@ -744,6 +745,24 @@ class RutaListCreateView(APIView):
 
 class RutaDetailView(APIView):
     permission_classes = [IsAuthenticated]
+
+    def patch(self, request, pk):
+        if not _es_gerencia(request.user):
+            raise PermissionDenied("Solo Gerencia puede editar rutas.")
+        ruta = get_object_or_404(Ruta, pk=pk)
+        if "nombre" in request.data:
+            nombre = (request.data.get("nombre") or "").strip()[:80]
+            if len(nombre) < 2:
+                raise ValidationError({"nombre": "Indica el nombre de la ruta."})
+            if Ruta.objects.filter(nombre__iexact=nombre).exclude(pk=ruta.pk).exists():
+                raise ValidationError({"nombre": f"Ya existe otra ruta llamada '{nombre}'."})
+            ruta.nombre = nombre
+        if "descripcion" in request.data:
+            ruta.descripcion = (request.data.get("descripcion") or "").strip()[:200]
+        if "activa" in request.data:
+            ruta.activa = bool(request.data.get("activa"))
+        ruta.save()
+        return Response(_serializar_ruta(ruta))
 
     def delete(self, request, pk):
         if not _es_gerencia(request.user):
