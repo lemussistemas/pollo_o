@@ -96,6 +96,14 @@ class User(AbstractUser):
         related_name="users",
     )
     phone = models.CharField("teléfono", max_length=32, blank=True)
+    vehiculo_asignado = models.ForeignKey(
+        "distribucion.Vehiculo",
+        verbose_name="camión asignado",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="vendedores_asignados",
+    )
 
     objects = UserManager()
 

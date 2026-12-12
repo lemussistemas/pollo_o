@@ -27,7 +27,7 @@ from .models import (
     RangoFiscal,
     TurnoCaja,
 )
-from .services import FacturaError, _facturado, abonar, anular, emitir_nota, en_camion, facturar, facturar_ruta, abrir_rango, saldos_de
+from .services import FacturaError, _facturado, abonar, anular, compensar_factura, emitir_nota, en_camion, facturar, facturar_ruta, abrir_rango, saldos_de
 
 
 def _origen(line):
@@ -133,6 +133,7 @@ def _factura(factura):
                 "libras": line.libras,
                 "acreditado": acreditado.get(line.id, Decimal("0")),
                 "precio": line.precio,
+                "precio_base": _origen(line).producto.precio_base,
                 "descuento": line.descuento,
                 "tasa_impuesto": line.tasa_impuesto,
                 "base_imponible": line.base_imponible,
@@ -220,6 +221,7 @@ def _pendientes(punto, cliente):
                 "facturado": usado,
                 "pendiente": queda,
                 "precio": precio,
+                "precio_base": row.linea.producto.precio_base,
                 "tipo_impuesto": row.linea.producto.tipo_impuesto,
                 "tasa_impuesto": f"{row.linea.producto.tasa_impuesto:.2f}",
             }
@@ -256,6 +258,7 @@ def _pendientes(punto, cliente):
                 "facturado": Decimal("0"),
                 "pendiente": ex.cantidad,
                 "precio": precio,
+                "precio_base": ex.producto.precio_base,
                 "tipo_impuesto": ex.producto.tipo_impuesto,
                 "tasa_impuesto": f"{ex.producto.tasa_impuesto:.2f}",
             }
@@ -319,7 +322,7 @@ def _dia(punto_id, cliente_id):
         }
         for item in clientes
     ]
-    cliente = clientes.filter(pk=cliente_id).first() if cliente_id else None
+    cliente = Cliente.objects.filter(pk=cliente_id, activo=True).first() if cliente_id else None
     payload["pendientes"] = _pendientes(punto, cliente)
     payload["facturas"] = _facturas_de(punto)
     payload["rangos"] = [_rango(rango) for rango in RangoFiscal.objects.filter(punto=punto)]
@@ -460,16 +463,31 @@ class FacturaAbonoView(APIView):
 
     def post(self, request, factura_id):
         factura = get_object_or_404(Factura.objects.select_related("punto", "cliente"), pk=factura_id)
+        pagos_list = request.data.get("pagos")
         try:
-            abonar(
-                factura,
-                request.data.get("forma"),
-                _decimal(request.data.get("monto"), "monto", "Indica el abono."),
-                request.user,
-                request.data.get("referencia") or "",
-                desglose_entrada=request.data.get("desglose_entrada"),
-                desglose_salida=request.data.get("desglose_salida"),
-            )
+            if isinstance(pagos_list, list) and len(pagos_list) > 0:
+                for p in pagos_list:
+                    abonar(
+                        factura,
+                        p.get("forma"),
+                        _decimal(p.get("monto"), "monto", "Indica el abono."),
+                        request.user,
+                        p.get("referencia") or "",
+                        banco=p.get("banco") or "",
+                        desglose_entrada=request.data.get("desglose_entrada") if p.get("forma") == "efectivo" else None,
+                        desglose_salida=request.data.get("desglose_salida") if p.get("forma") == "efectivo" else None,
+                    )
+            else:
+                abonar(
+                    factura,
+                    request.data.get("forma"),
+                    _decimal(request.data.get("monto"), "monto", "Indica el abono."),
+                    request.user,
+                    request.data.get("referencia") or "",
+                    banco=request.data.get("banco") or "",
+                    desglose_entrada=request.data.get("desglose_entrada"),
+                    desglose_salida=request.data.get("desglose_salida"),
+                )
         except FacturaError as exc:
             raise ValidationError({"detail": exc.message}) from exc
         return Response(_dia(factura.punto_id, factura.cliente_id), status=status.HTTP_201_CREATED)
@@ -485,16 +503,23 @@ class FacturaAnularView(APIView):
 
     def post(self, request, factura_id):
         if not _es_gerencia_o_contabilidad(request.user):
-            raise PermissionDenied("Solo Gerencia o Contabilidad pueden anular facturas emitidas.")
+            raise PermissionDenied("Solo Gerencia o Contabilidad pueden anular o compensar facturas emitidas.")
         motivo = (request.data.get("motivo") or "").strip()
         if not motivo:
-            raise ValidationError({"motivo": "Debes indicar un motivo obligatorio para anular la factura."})
+            raise ValidationError({"motivo": "Debes indicar un motivo obligatorio para continuar."})
+        accion = (request.data.get("accion") or "anular").strip().lower()
+        fecha_aplicacion = (request.data.get("fecha_aplicacion") or "actual").strip().lower()
         factura = get_object_or_404(Factura.objects.select_related("punto", "cliente"), pk=factura_id)
+        punto_id = factura.punto_id
+        cliente_id = factura.cliente_id
         try:
-            anular(factura, request.user, motivo)
+            if accion == "compensar":
+                compensar_factura(factura, request.user, motivo, fecha_aplicacion=fecha_aplicacion)
+            else:
+                anular(factura, request.user, motivo, modo=accion)
         except FacturaError as exc:
             raise ValidationError({"detail": exc.message}) from exc
-        return Response(_dia(factura.punto_id, factura.cliente_id))
+        return Response(_dia(punto_id, cliente_id))
 
 
 def vehiculos_ruta(user):
@@ -589,7 +614,7 @@ def _ruta(user, vehiculo_id, fecha, cliente_id):
         carga = carga_query.order_by("-fecha", "-id").first()
     if carga is None:
         return payload
-    cliente = clientes.filter(pk=cliente_id).first() if cliente_id else None
+    cliente = Cliente.objects.filter(pk=cliente_id, activo=True).first() if cliente_id else None
     payload["regreso"] = getattr(carga, "retorno", None) is not None
     payload["carga"] = {
         "id": carga.id,
@@ -718,14 +743,19 @@ class RutaAnularView(APIView):
 
     def post(self, request, factura_id):
         if not _es_gerencia_o_contabilidad(request.user):
-            raise PermissionDenied("Solo Gerencia o Contabilidad pueden anular facturas emitidas.")
+            raise PermissionDenied("Solo Gerencia o Contabilidad pueden anular o compensar facturas emitidas.")
         motivo = (request.data.get("motivo") or "").strip()
         if not motivo:
-            raise ValidationError({"motivo": "Debes indicar un motivo obligatorio para anular la factura."})
+            raise ValidationError({"motivo": "Debes indicar un motivo obligatorio para continuar."})
+        accion = (request.data.get("accion") or "anular").strip().lower()
+        fecha_aplicacion = (request.data.get("fecha_aplicacion") or "actual").strip().lower()
         factura = get_object_or_404(Factura.objects.select_related("cliente"), pk=factura_id)
         carga = factura.lineas.select_related("carga_linea__carga").first().carga_linea.carga
         try:
-            anular(factura, request.user, motivo)
+            if accion == "compensar":
+                compensar_factura(factura, request.user, motivo, fecha_aplicacion=fecha_aplicacion)
+            else:
+                anular(factura, request.user, motivo, modo=accion)
         except FacturaError as exc:
             raise ValidationError({"detail": exc.message}) from exc
         return Response(_ruta(request.user, carga.vehiculo_id, carga.fecha.isoformat(), factura.cliente_id))

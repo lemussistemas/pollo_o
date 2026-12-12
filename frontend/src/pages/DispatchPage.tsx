@@ -4,6 +4,7 @@ import { Link, Navigate, useSearchParams } from "react-router-dom"
 
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import { SearchableSelect } from "../components/SearchableSelect.tsx"
 import {
   EncargosGerenciaPanel,
   HistorialTransicionesPanel,
@@ -40,34 +41,54 @@ type FlotaItem = {
   solicitud_activa_id: number | null
   hora_salida: string | null
   hora_regreso: string | null
+  en_mantenimiento?: boolean
+  motivo_mantenimiento?: string
+  estado_desde?: string | null
+  horas_en_estado?: number
+  alerta_24h?: boolean
 }
 
 type CargaResumen = {
   id: number
+  origen_pendiente?: "carga" | "solicitud"
+  solicitud_id?: number
+  codigo?: string
   vehiculo_id: number
   vehiculo_nombre: string
-  ruta_label: string
+  ruta_label?: string
+  ruta_autorizada?: string
   modalidad_label?: string
   vendedor_nombre: string
   fecha: string
   estado_operativo: string
-  estado_label: string
+  estado_label?: string
+  estado_operativo_label?: string
   regreso_declarado_en?: string | null
   regreso_declarado_por_nombre?: string
   declaracion_regreso?: { observaciones?: string } | null
   lineas_count: number
-  total_cargado: string
-  total_sobrante: string
+  total_cargado?: string
+  total_sobrante?: string
   lineas: {
     id: number
     producto_nombre: string
     unidad: string
     lote: string
-    cargado: string
+    cargado?: string
+    cantidad?: string
     despachado: string
-    vendido: string
-    sobrante: string
+    vendido?: string
+    sobrante?: string
   }[]
+}
+
+type AlertaDetenido = {
+  vehiculo_id: number
+  vehiculo_nombre: string
+  estado_flota: string
+  estado_flota_label: string
+  horas_en_estado: number
+  estado_desde?: string | null
 }
 
 type ChequeosData = {
@@ -75,6 +96,7 @@ type ChequeosData = {
   en_ruta: CargaResumen[]
   pendiente_regreso: CargaResumen[]
   flota: FlotaItem[]
+  alertas_vehiculos_detenidos?: AlertaDetenido[]
   vendedores?: { id: number; nombre: string }[]
   ultimos_movimientos: CargaResumen[]
 }
@@ -194,7 +216,9 @@ export function DispatchPage() {
     const data = await api<ChequeosData>("/api/distribucion/chequeos/")
     setChequeos(data)
     if (!vehiculoId && data.flota.length > 0) {
-      setVehiculoId(String(data.flota[0].id))
+      const assigned = (user as { vehiculo_asignado?: number | null } | null)?.vehiculo_asignado
+      const found = assigned ? data.flota.find((v) => v.id === assigned) : null
+      setVehiculoId(String(found ? found.id : data.flota[0].id))
     }
   }, [vehiculoId])
 
@@ -267,11 +291,69 @@ export function DispatchPage() {
     setError("")
     setSuccess("")
     try {
-      await api(`/api/distribucion/cargas/${carga.id}/aprobar-salida/`, { method: "POST" })
+      if (carga.origen_pendiente === "solicitud") {
+        const solId = carga.solicitud_id ?? carga.id
+        await api(`/api/distribucion/solicitudes/${solId}/chequear-salida/`, {
+          method: "POST",
+          body: JSON.stringify({}),
+        })
+      } else {
+        await api(`/api/distribucion/cargas/${carga.id}/aprobar-salida/`, { method: "POST" })
+      }
       setSuccess(`Chequeo de salida aprobado para ${carga.vehiculo_nombre} (${fmtDate(carga.fecha)}). El camión está en ruta.`)
       await Promise.all([loadChequeos(), loadDespacho()])
     } catch (cause: unknown) {
       setError(cause instanceof ApiError ? cause.message : "No se pudo aprobar el chequeo de salida.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function onRestablecerVehiculo(vehId: number, nombre: string) {
+    const motivo = window.prompt(
+      `¿Restablecer ${nombre} a Disponible? Esto cancelará cualquier carga/solicitud pendiente y devolverá el inventario no despachado a Bodega Principal.\n\nMotivo:`,
+      "Cancelación operativa",
+    )
+    if (motivo === null) return
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      await api(`/api/distribucion/vehiculos/${vehId}/restablecer/`, {
+        method: "POST",
+        body: JSON.stringify({ motivo }),
+      })
+      setSuccess(`${nombre} fue restablecido a Disponible.`)
+      await Promise.all([loadChequeos(), loadDespacho()])
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo restablecer el vehículo.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function onToggleMantenimiento(vehId: number, activar: boolean, nombre: string) {
+    let motivo = ""
+    if (activar) {
+      const input = window.prompt(
+        `Motivo de mantenimiento / taller para ${nombre} (opcional):`,
+        "Revisión mecánica en taller",
+      )
+      if (input === null) return
+      motivo = input
+    }
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      await api(`/api/distribucion/vehiculos/${vehId}/mantenimiento/`, {
+        method: "POST",
+        body: JSON.stringify({ en_mantenimiento: activar, motivo }),
+      })
+      setSuccess(activar ? `${nombre} marcado En mantenimiento.` : `${nombre} liberado de mantenimiento.`)
+      await Promise.all([loadChequeos(), loadDespacho()])
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo cambiar el estado de mantenimiento.")
     } finally {
       setSaving(false)
     }
@@ -459,6 +541,56 @@ export function DispatchPage() {
                 Cada vehículo muestra un único estado operativo sin contradicciones. Al finalizar ruta desde Android o web pasa a chequeo físico de regreso y solo vuelve a Disponible cuando Bodega cierra su descarga.
               </p>
               <div className="kpi-strip">
+                {isGerencia && (chequeos.alertas_vehiculos_detenidos?.length ?? 0) > 0 ? (
+                  <div
+                    className="notice"
+                    role="alert"
+                    style={{
+                      gridColumn: "1 / -1",
+                      background: "rgba(220, 38, 38, 0.1)",
+                      borderColor: "#dc2626",
+                    }}
+                  >
+                    <strong>Alerta prioritaria: Vehículos detenidos (+24 horas)</strong>
+                    <div style={{ display: "grid", gap: "0.5rem", marginTop: "0.5rem" }}>
+                      {chequeos.alertas_vehiculos_detenidos!.map((a) => (
+                        <div
+                          key={a.vehiculo_id}
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            gap: "0.5rem",
+                            flexWrap: "wrap",
+                          }}
+                        >
+                          <span>
+                            <strong>{a.vehiculo_nombre}</strong> lleva <strong>{a.horas_en_estado.toFixed(1)} horas</strong>{" "}
+                            en estado <em>{a.estado_flota_label}</em>.
+                          </span>
+                          <div style={{ display: "flex", gap: "0.4rem" }}>
+                            <button
+                              type="button"
+                              className="button button-quiet"
+                              disabled={saving}
+                              onClick={() => void onRestablecerVehiculo(a.vehiculo_id, a.vehiculo_nombre)}
+                            >
+                              Restablecer a Disponible
+                            </button>
+                            <button
+                              type="button"
+                              className="button button-quiet"
+                              disabled={saving}
+                              onClick={() => void onToggleMantenimiento(a.vehiculo_id, true, a.vehiculo_nombre)}
+                            >
+                              Pasar a En mantenimiento
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
                 {chequeos.flota.map((v) => (
                   <div
                     key={v.id}
@@ -471,19 +603,31 @@ export function DispatchPage() {
                     }
                   >
                     <p className="kpi-label">{v.nombre}</p>
-                    <div style={{ margin: "0.35rem 0" }}>
+                    <div style={{ margin: "0.35rem 0", display: "flex", gap: "0.35rem", flexWrap: "wrap" }}>
                       <span
                         className={
                           v.disponible
                             ? "badge-pill badge-ok"
-                            : v.estado_color === "amber" || v.estado_color === "yellow"
-                              ? "badge-pill badge-warn"
-                              : "badge-pill badge-info"
+                            : v.en_mantenimiento
+                              ? "badge-pill badge-muted"
+                              : v.estado_color === "amber" || v.estado_color === "yellow"
+                                ? "badge-pill badge-warn"
+                                : "badge-pill badge-info"
                         }
                       >
                         {v.estado_flota_label}
                       </span>
+                      {v.alerta_24h && !v.en_mantenimiento ? (
+                        <span className="badge-pill" style={{ background: "#dc2626", color: "#fff" }}>
+                          +{Math.floor(v.horas_en_estado ?? 24)}h detenido
+                        </span>
+                      ) : null}
                     </div>
+                    {v.en_mantenimiento && v.motivo_mantenimiento ? (
+                      <p className="perm-help" style={{ color: "#b45309" }}>
+                        Taller / Motivo: {v.motivo_mantenimiento}
+                      </p>
+                    ) : null}
                     <p className="perm-help">Ruta autorizada: <strong>{v.ruta_autorizada_label}</strong></p>
                     {v.hora_salida ? <p className="perm-help">Salida: {fmtDateTime(v.hora_salida)}</p> : null}
                     {v.hora_regreso ? <p className="perm-help">Regreso declarado: {fmtDateTime(v.hora_regreso)}</p> : null}
@@ -525,6 +669,26 @@ export function DispatchPage() {
                             )}
                           </select>
                         </label>
+                        <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap", marginTop: "0.5rem" }}>
+                          <button
+                            type="button"
+                            className="button button-quiet"
+                            disabled={saving}
+                            onClick={() => void onToggleMantenimiento(v.id, !v.en_mantenimiento, v.nombre)}
+                          >
+                            {v.en_mantenimiento ? "Salir de mantenimiento" : "En mantenimiento"}
+                          </button>
+                          {!v.disponible && !v.en_mantenimiento ? (
+                            <button
+                              type="button"
+                              className="button button-danger"
+                              disabled={saving}
+                              onClick={() => void onRestablecerVehiculo(v.id, v.nombre)}
+                            >
+                              Restablecer a Disponible
+                            </button>
+                          ) : null}
+                        </div>
                       </>
                     ) : (
                       <p className="perm-help">Vendedor: {v.vendedor_nombre}</p>
@@ -561,18 +725,18 @@ export function DispatchPage() {
                     </tr>
                   ) : (
                     chequeos.pendiente_salida.map((c, idx) => (
-                      <tr key={c.id}>
+                      <tr key={`${c.origen_pendiente ?? "carga"}-${c.id}`}>
                         <td className="muted">{idx + 1}</td>
                         <td>{fmtDate(c.fecha)}</td>
                         <td>
                           <strong>{c.vehiculo_nombre}</strong>
                         </td>
-                        <td>{c.ruta_label}</td>
+                        <td>{c.ruta_label || c.ruta_autorizada || "—"}</td>
                         <td>{c.vendedor_nombre}</td>
                         <td>
                           {c.lineas.map((l) => (
                             <div key={l.id} className="perm-help">
-                              {l.producto_nombre} ({fmtQty(l.cargado, l.unidad)})
+                              {l.producto_nombre} ({fmtQty(l.cargado ?? l.cantidad ?? "0", l.unidad)})
                             </div>
                           ))}
                         </td>
@@ -636,7 +800,7 @@ export function DispatchPage() {
                         <td>
                           {c.lineas.map((l) => (
                             <div key={l.id} className="perm-help">
-                              {l.producto_nombre}: <strong>{fmtQty(l.sobrante, l.unidad)}</strong> sobrante
+                              {l.producto_nombre}: <strong>{fmtQty(l.sobrante ?? "0", l.unidad)}</strong> sobrante
                             </div>
                           ))}
                         </td>
@@ -705,7 +869,7 @@ export function DispatchPage() {
                             <div key={l.id} className="perm-help">
                               {l.producto_nombre}:{" "}
                               <strong style={Number(l.sobrante) < 0 ? { color: "#b91c1c" } : undefined}>
-                                {Number(l.sobrante) < 0 ? "0 LB (desfase offline)" : `${fmtQty(l.sobrante, l.unidad)} sobrante`}
+                                {Number(l.sobrante ?? "0") < 0 ? "0 LB (desfase offline)" : `${fmtQty(l.sobrante ?? "0", l.unidad)} sobrante`}
                               </strong>
                             </div>
                           ))}
@@ -787,15 +951,18 @@ export function DispatchPage() {
                 </label>
                 <label>
                   Producto disponible en origen *
-                  <select value={existenciaId} onChange={(e) => setExistenciaId(e.target.value)} required>
-                    <option value="">Elige un producto…</option>
-                    {(trasladoData?.existencias ?? []).map((ex) => (
-                      <option key={ex.id} value={ex.id}>
-                        {ex.producto_codigo ? `[${ex.producto_codigo}] ` : ""}
-                        {ex.producto_nombre} {ex.lote ? `· Lote ${ex.lote}` : ""} (Disp: {fmtQty(ex.cantidad, ex.unidad)})
-                      </option>
-                    ))}
-                  </select>
+                  <SearchableSelect
+                    value={existenciaId}
+                    onChange={(val) => setExistenciaId(val)}
+                    placeholder="Elige un producto…"
+                    searchPlaceholder="Buscar por nombre o código…"
+                    options={(trasladoData?.existencias ?? []).map((ex) => ({
+                      value: String(ex.id),
+                      label: ex.producto_nombre,
+                      sublabel: `${ex.lote ? `Lote ${ex.lote} · ` : ""}Disp: ${fmtQty(ex.cantidad, ex.unidad)}`,
+                      keywords: ex.producto_codigo ?? "",
+                    }))}
+                  />
                 </label>
                 <label>
                   Cantidad a trasladar *

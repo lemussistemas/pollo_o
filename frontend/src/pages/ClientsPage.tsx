@@ -4,6 +4,7 @@ import { Navigate } from "react-router-dom"
 
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import { Modal } from "../components/Modal.tsx"
 import type { Cliente, ClienteOpciones, Paginated, SolicitudCredito } from "../types.ts"
 
 function money(val: string | number | null) {
@@ -423,15 +424,13 @@ export function ClientsPage() {
 
       {tab === "clientes" ? (
         <div className="stack">
-          {showForm && canManage ? (
-            <section className="panel">
-              <div className="page-head">
-                <h2>{editing ? `Editar cliente: ${editing.nombre}` : "Registrar cliente nuevo"}</h2>
-                <button type="button" className="button button-quiet" onClick={() => setShowForm(false)}>
-                  Cerrar
-                </button>
-              </div>
-              <form className="stack" onSubmit={onSaveClient}>
+          <Modal
+            open={showForm && canManage}
+            onClose={() => setShowForm(false)}
+            title={editing ? `Editar cliente: ${editing.nombre}` : "Registrar cliente nuevo"}
+            maxWidthClass="max-w-3xl"
+          >
+            <form className="stack" onSubmit={onSaveClient}>
                 <div className="filter-grid">
                   <label>
                     Nombre del cliente *
@@ -560,8 +559,7 @@ export function ClientsPage() {
                   </button>
                 </div>
               </form>
-            </section>
-          ) : null}
+          </Modal>
 
           <section className="panel">
             <div className="filter-grid">

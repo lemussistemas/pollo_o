@@ -4,6 +4,7 @@ import { Link, Navigate } from "react-router-dom"
 
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import { SearchableSelect } from "../components/SearchableSelect.tsx"
 import {
   emptyDesglose,
   hasAnyDesglose,
@@ -11,6 +12,7 @@ import {
 } from "../components/BillDenominationInputs.tsx"
 import { CheckoutModal } from "../components/CheckoutModal.tsx"
 import { InvoiceSheet, type Documento } from "../components/InvoiceSheet.tsx"
+import { AnularCompensarModal, type AnularCompensarPayload } from "../components/AnularCompensarModal.tsx"
 
 type Punto = { id: number; code: string; name: string }
 
@@ -43,6 +45,7 @@ type PendienteItem = {
   facturado: string
   pendiente: string
   precio: string | null
+  precio_base?: string | null
   tipo_impuesto?: string
   tasa_impuesto?: string
 }
@@ -171,10 +174,18 @@ export function InvoicesPage() {
   const [histHasta, setHistHasta] = useState("")
   const [histOrden, setHistOrden] = useState<"fecha_desc" | "fecha_asc">("fecha_desc")
   const [selectedDoc, setSelectedDoc] = useState<Documento | null>(null)
+  const [histAnularTarget, setHistAnularTarget] = useState<(Documento & { canal?: string }) | null>(null)
+  const [histAnularBusy, setHistAnularBusy] = useState(false)
+  const [barcodeScan, setBarcodeScan] = useState("")
+  const [vouchersExtra, setVouchersExtra] = useState<
+    { forma: string; banco: string; monto: string; referencia: string }[]
+  >([])
 
   // New PDV invoice view
   const [puntoId, setPuntoId] = useState("")
   const [clienteId, setClienteId] = useState("")
+  const [searchAllClients, setSearchAllClients] = useState(false)
+  const [allClients, setAllClients] = useState<ClienteOpt[]>([])
   const [fecha, setFecha] = useState(() => new Date().toISOString().slice(0, 10))
   const [dia, setDia] = useState<DiaPayload | null>(null)
   const [prodSearch, setProdSearch] = useState("")
@@ -222,9 +233,41 @@ export function InvoicesPage() {
     const data = await api<HistoricoPayload>(`/api/facturacion/historico/${qs ? `?${qs}` : ""}`)
     setHistorico(data)
     if (!puntoId && data.puntos.length > 0) {
-      setPuntoId(String(data.puntos[0].id))
+      const userObj = user as (typeof user & { punto_venta_id?: number; punto_venta?: { id: number } }) | null
+      const assignedId = userObj?.punto_venta_id ?? userObj?.punto_venta?.id
+      const isGerencia = Boolean(user?.role?.name?.toLowerCase().includes("gerencia"))
+      const savedId = window.localStorage.getItem("pollo_o_last_punto_id")
+
+      let chosen = ""
+      if (!isGerencia && assignedId && data.puntos.some((p) => p.id === assignedId)) {
+        chosen = String(assignedId)
+      } else if (savedId && data.puntos.some((p) => String(p.id) === savedId)) {
+        chosen = savedId
+      } else {
+        const sala = data.puntos.find((p) => p.name.toLowerCase().includes("sala de ventas"))
+        chosen = String((sala ?? data.puntos[0]).id)
+      }
+      setPuntoId(chosen)
     }
-  }, [histQ, histPunto, histCanal, histEstado, histDesde, histHasta, histOrden, puntoId])
+  }, [histQ, histPunto, histCanal, histEstado, histDesde, histHasta, histOrden, puntoId, user])
+
+  useEffect(() => {
+    if (puntoId) {
+      window.localStorage.setItem("pollo_o_last_punto_id", puntoId)
+    }
+  }, [puntoId])
+
+  useEffect(() => {
+    if (!searchAllClients || allClients.length > 0) return
+    void api<{ results?: ClienteOpt[] } | ClienteOpt[]>("/api/clientes/?page_size=500")
+      .then((res) => {
+        const list = Array.isArray(res) ? res : (res.results ?? [])
+        setAllClients(list)
+      })
+      .catch(() => {
+        // Fallback silencioso a clientes del punto
+      })
+  }, [searchAllClients, allClients.length])
 
   const loadDia = useCallback(async () => {
     if (!can("facturacion.pdv") || !puntoId) return
@@ -257,8 +300,13 @@ export function InvoicesPage() {
 
   if (!allowed) return <Navigate to="/" replace />
 
+  const activeClientes = searchAllClients && allClients.length > 0 ? allClients : (dia?.clientes ?? [])
   const selectedPuntoName = dia?.puntos.find((p) => String(p.id) === puntoId)?.name || "este punto"
-  const selectedCliente = dia?.clientes.find((c) => String(c.id) === clienteId) || null
+  const selectedCliente =
+    activeClientes.find((c) => String(c.id) === clienteId) ??
+    allClients.find((c) => String(c.id) === clienteId) ??
+    dia?.clientes.find((c) => String(c.id) === clienteId) ??
+    null
   const esConsumidorFinal = Boolean(selectedCliente?.es_consumidor_final)
   const limiteCredito = Number(selectedCliente?.limite_credito || 0)
   const creditoDisponible = Boolean(!esConsumidorFinal && selectedCliente?.credito_habilitado && limiteCredito > 0)
@@ -288,10 +336,12 @@ export function InvoicesPage() {
   )
 
   const transferNum = Number(transferencia) || 0
-  const faltanteEfectivo = Math.max(0, Math.round((totalCalculado - transferNum) * 100) / 100)
+  const vouchersExtraTotal = vouchersExtra.reduce((acc, v) => acc + (Number(v.monto) || 0), 0)
+  const transferTotal = transferNum + vouchersExtraTotal
+  const faltanteEfectivo = Math.max(0, Math.round((totalCalculado - transferTotal) * 100) / 100)
   const efectivoRecibido = Number(efectivo) || 0
   const efectivoAplicado = Math.min(efectivoRecibido, faltanteEfectivo)
-  const pagoTotal = Math.round((efectivoAplicado + transferNum) * 100) / 100
+  const pagoTotal = Math.round((efectivoAplicado + transferTotal) * 100) / 100
   const saldoCalculado = Math.max(0, Math.round((totalCalculado - pagoTotal) * 100) / 100)
 
   async function onSelectConsumidorFinal() {
@@ -418,10 +468,21 @@ export function InvoicesPage() {
       )
       return
     }
-    const pagos: { forma: string; monto: string; referencia?: string }[] = []
+    const pagos: { forma: string; monto: string; referencia?: string; banco?: string }[] = []
     if (efectivoAplicado > 0) pagos.push({ forma: "efectivo", monto: efectivoAplicado.toFixed(2) })
     if (transferNum > 0) {
       pagos.push({ forma: "transferencia", monto: transferNum.toFixed(2), referencia: refTransferencia })
+    }
+    for (const v of vouchersExtra) {
+      const m = Number(v.monto) || 0
+      if (m > 0) {
+        pagos.push({
+          forma: v.forma || "voucher",
+          banco: v.banco || "atlantida",
+          monto: m.toFixed(2),
+          referencia: v.referencia,
+        })
+      }
     }
 
     setSaving(true)
@@ -503,12 +564,21 @@ export function InvoicesPage() {
     }
   }
 
-  async function onAnular(id: number, motivo: string) {
+  async function onAnular(id: number, payload: AnularCompensarPayload, isRouteOverride?: boolean) {
     setError("")
-    const isRoute = selectedDoc && (selectedDoc as Documento & { canal?: string }).canal === "ruta"
+    const isRoute =
+      isRouteOverride !== undefined
+        ? isRouteOverride
+        : Boolean(selectedDoc && (selectedDoc as Documento & { canal?: string }).canal === "ruta")
     const url = isRoute ? `/api/facturacion/ruta/${id}/anular/` : `/api/facturacion/facturas/${id}/anular/`
-    await api(url, { method: "POST", body: JSON.stringify({ motivo }) })
-    setSuccess("Factura anulada.")
+    await api(url, { method: "POST", body: JSON.stringify(payload) })
+    setSuccess(
+      payload.accion === "compensar"
+        ? "Compensación / Nota de Ajuste generada."
+        : payload.accion === "eliminar"
+          ? "Comprobante interno eliminado."
+          : "Factura anulada.",
+    )
     setSelectedDoc(null)
     await loadHistorico()
   }
@@ -711,10 +781,19 @@ export function InvoicesPage() {
                             {fac.estado === "vigente" ? "Vigente" : "Anulada"}
                           </span>
                         </td>
-                        <td>
+                        <td style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }}>
                           <button type="button" className="button button-quiet" onClick={() => setSelectedDoc(fac)}>
                             Ver / Imprimir
                           </button>
+                          {isGerenciaOrContabilidad && fac.estado === "vigente" ? (
+                            <button
+                              type="button"
+                              className="button button-danger"
+                              onClick={() => setHistAnularTarget(fac as Documento & { canal?: string })}
+                            >
+                              Anular / Compensar
+                            </button>
+                          ) : null}
                         </td>
                       </tr>
                     ))
@@ -812,28 +891,43 @@ export function InvoicesPage() {
                   ))}
                 </select>
               </label>
-              <label>
-                Cliente *
-                <select
+              <div className="stack" style={{ gap: "0.35rem" }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem", flexWrap: "nowrap" }}>
+                  <span style={{ fontSize: "0.875rem", fontWeight: 500, whiteSpace: "nowrap" }}>Cliente *</span>
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem", fontSize: "0.8rem", cursor: "pointer", whiteSpace: "nowrap", margin: 0 }}>
+                    <input
+                      type="checkbox"
+                      style={{ width: "auto", margin: 0 }}
+                      checked={searchAllClients}
+                      onChange={(e) => setSearchAllClients(e.target.checked)}
+                    />
+                    Buscar en todos los clientes
+                  </label>
+                </div>
+                <SearchableSelect
                   value={clienteId}
-                  onChange={(e) => {
-                    setClienteId(e.target.value)
+                  onChange={(val) => {
+                    setClienteId(val)
                     setCondicionVenta("contado")
                   }}
-                >
-                  <option value="">Elige un cliente de {selectedPuntoName}…</option>
-                  {dia?.clientes.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.nombre}
-                      {c.es_consumidor_final
-                        ? " — RTN 00000000000000 (Contado)"
-                        : c.credito_habilitado
-                          ? ` (Crédito L ${c.limite_credito})`
-                          : " (Contado)"}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  placeholder={
+                    searchAllClients
+                      ? "Buscar en todos los clientes…"
+                      : `Elige un cliente de ${selectedPuntoName}…`
+                  }
+                  searchPlaceholder="Buscar por nombre, código o RTN…"
+                  options={activeClientes.map((c) => ({
+                    value: String(c.id),
+                    label: c.nombre,
+                    sublabel: c.es_consumidor_final
+                      ? "RTN 00000000000000 (Contado)"
+                      : c.credito_habilitado
+                        ? `Crédito L ${c.limite_credito}`
+                        : "Contado",
+                    keywords: `${(c as ClienteOpt & { rtn?: string; codigo?: string }).rtn ?? ""} ${(c as ClienteOpt & { codigo?: string }).codigo ?? ""}`,
+                  }))}
+                />
+              </div>
               <label>
                 Fecha de factura
                 <input type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} />
@@ -900,6 +994,52 @@ export function InvoicesPage() {
                     + Solicitar producto a Gerencia
                   </button>
                 </div>
+              </div>
+
+              <div style={{ marginBottom: "0.75rem" }}>
+                <label>
+                  Escanear código de barras (USB/Bluetooth)
+                  <input
+                    autoFocus
+                    value={barcodeScan}
+                    onChange={(e) => setBarcodeScan(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key !== "Enter") return
+                      e.preventDefault()
+                      const code = barcodeScan.trim().toLowerCase()
+                      if (!code || !dia) return
+                      const match = dia.pendientes.find((item) => {
+                        const it = item as unknown as {
+                          codigo_barra?: string
+                          producto_codigo?: string
+                          codigo?: string
+                        }
+                        return (
+                          (it.codigo_barra || "").toLowerCase() === code ||
+                          (it.producto_codigo || "").toLowerCase() === code ||
+                          (it.codigo || "").toLowerCase() === code
+                        )
+                      })
+                      if (!match) {
+                        setError(`Producto con código "${barcodeScan.trim()}" no encontrado en ${selectedPuntoName}.`)
+                        setBarcodeScan("")
+                        return
+                      }
+                      const key = String(match.id)
+                      const cur = Number(qtys[key] || "0") || 0
+                      const disp = Number((match as unknown as { saldo?: string; disponible?: string }).saldo ?? (match as unknown as { disponible?: string }).disponible ?? "0") || 0
+                      if (cur + 1 > disp) {
+                        setError(`Stock insuficiente para ${match.producto_nombre} (disponible: ${disp}).`)
+                        setBarcodeScan("")
+                        return
+                      }
+                      setError("")
+                      setQtys((prev) => ({ ...prev, [key]: String(cur + 1) }))
+                      setBarcodeScan("")
+                    }}
+                    placeholder="Escanear código de barras..."
+                  />
+                </label>
               </div>
 
               <div className="table-scroll">
@@ -982,7 +1122,29 @@ export function InvoicesPage() {
                                 {item.unidad === "libra" ? "LB" : "UN"}
                               </span>
                             </td>
-                            <td className="num">{item.precio ? money(item.precio) : "Elige cliente"}</td>
+                            <td className="num">
+                              {item.precio ? (
+                                item.precio_base && Number(item.precio_base) > Number(item.precio) ? (
+                                  <span>
+                                    <span
+                                      style={{
+                                        textDecoration: "line-through",
+                                        color: "#64748b",
+                                        fontSize: "0.82rem",
+                                        marginRight: "0.35rem",
+                                      }}
+                                    >
+                                      {money(item.precio_base)}
+                                    </span>
+                                    <strong style={{ color: "#059669" }}>{money(item.precio)}</strong>
+                                  </span>
+                                ) : (
+                                  money(item.precio)
+                                )
+                              ) : (
+                                "Elige cliente"
+                              )}
+                            </td>
                             <td className="num">
                               <input
                                 type="number"
@@ -1015,11 +1177,11 @@ export function InvoicesPage() {
               </div>
 
               {reabData && reabData.solicitudes.length > 0 ? (
-                <div style={{ marginTop: "1rem", paddingTop: "0.85rem", borderTop: "1px solid #f1f5f9" }}>
-                  <p style={{ fontWeight: 700, marginBottom: "0.5rem", fontSize: "0.92rem" }}>
-                    Solicitudes recientes de reabastecimiento ({selectedPuntoName})
-                  </p>
-                  <div style={{ display: "grid", gap: "0.45rem" }}>
+                <details style={{ marginTop: "0.85rem", paddingTop: "0.75rem", borderTop: "1px solid #f1f5f9" }}>
+                  <summary style={{ cursor: "pointer", fontWeight: 700, fontSize: "0.9rem", color: "#334155" }}>
+                    Solicitudes recientes de reabastecimiento ({reabData.solicitudes.length})
+                  </summary>
+                  <div style={{ display: "grid", gap: "0.45rem", marginTop: "0.55rem" }}>
                     {reabData.solicitudes.slice(0, 5).map((sol) => (
                       <div
                         key={sol.id}
@@ -1063,7 +1225,7 @@ export function InvoicesPage() {
                       </div>
                     ))}
                   </div>
-                </div>
+                </details>
               ) : null}
             </section>
 
@@ -1114,6 +1276,8 @@ export function InvoicesPage() {
             onSubmit={onEmitInvoice}
             saving={saving}
             canOperate={canOperate}
+            vouchersExtra={vouchersExtra}
+            setVouchersExtra={setVouchersExtra}
             selectedPuntoName={selectedPuntoName}
             selectedClienteNombre={selectedCliente?.nombre || "Cliente"}
             esConsumidorFinal={esConsumidorFinal}
@@ -1301,6 +1465,33 @@ export function InvoicesPage() {
           ) : null}
         </div>
       ) : null}
+      <AnularCompensarModal
+        open={Boolean(histAnularTarget)}
+        facturaCodigo={
+          histAnularTarget
+            ? histAnularTarget.lleva_cai && histAnularTarget.numero
+              ? `${histAnularTarget.serie}-${histAnularTarget.numero}`
+              : histAnularTarget.codigo
+            : ""
+        }
+        facturaFecha={histAnularTarget?.fecha || ""}
+        esFiscal={Boolean(
+          histAnularTarget?.lleva_cai ||
+            (histAnularTarget?.cai && histAnularTarget?.serie && histAnularTarget?.numero),
+        )}
+        busy={histAnularBusy}
+        onClose={() => setHistAnularTarget(null)}
+        onConfirm={async (payload) => {
+          if (!histAnularTarget) return
+          setHistAnularBusy(true)
+          try {
+            await onAnular(histAnularTarget.id, payload, histAnularTarget.canal === "ruta")
+            setHistAnularTarget(null)
+          } finally {
+            setHistAnularBusy(false)
+          }
+        }}
+      />
     </div>
   )
 }

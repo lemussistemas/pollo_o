@@ -4,6 +4,7 @@ import { Navigate } from "react-router-dom"
 
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import { Modal } from "../components/Modal.tsx"
 import type { Role, User } from "../types.ts"
 
 type Draft = {
@@ -16,6 +17,7 @@ type Draft = {
   email: string
   phone: string
   role_id: string
+  vehiculo_asignado: string
   is_active: boolean
 }
 
@@ -29,6 +31,7 @@ const EMPTY: Draft = {
   email: "",
   phone: "",
   role_id: "",
+  vehiculo_asignado: "",
   is_active: true,
 }
 
@@ -43,6 +46,9 @@ function draftFrom(user: User): Draft {
     email: user.email,
     phone: user.phone,
     role_id: user.role ? String(user.role.id) : "",
+    vehiculo_asignado: (user as { vehiculo_asignado?: number | null }).vehiculo_asignado
+      ? String((user as { vehiculo_asignado?: number | null }).vehiculo_asignado)
+      : "",
     is_active: user.is_active,
   }
 }
@@ -53,7 +59,9 @@ export function UsersPage() {
   const allowed = can("usuarios.ver") || canManage
   const [users, setUsers] = useState<User[]>([])
   const [roles, setRoles] = useState<Role[]>([])
+  const [flota, setFlota] = useState<{ id: number; nombre: string; placa?: string }[]>([])
   const [draft, setDraft] = useState<Draft>(EMPTY)
+  const [showForm, setShowForm] = useState(false)
   const [query, setQuery] = useState("")
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
@@ -71,11 +79,18 @@ export function UsersPage() {
   useEffect(() => {
     if (!allowed) return
     let cancel = false
-    Promise.all([api<User[]>("/api/usuarios/"), api<Role[]>("/api/roles/")])
-      .then(([nextUsers, nextRoles]) => {
+    Promise.all([
+      api<User[]>("/api/usuarios/"),
+      api<Role[]>("/api/roles/"),
+      api<{ flota?: { id: number; nombre: string; placa?: string }[] }>("/api/distribucion/chequeos/").catch(() => ({
+        flota: [],
+      })),
+    ])
+      .then(([nextUsers, nextRoles, chequeos]) => {
         if (cancel) return
         setUsers(nextUsers)
         setRoles(nextRoles)
+        setFlota(chequeos.flota ?? [])
       })
       .catch((cause: unknown) => {
         if (cancel) return
@@ -109,6 +124,7 @@ export function UsersPage() {
       email: draft.email,
       phone: draft.phone,
       role_id: Number(draft.role_id),
+      vehiculo_asignado: draft.vehiculo_asignado ? Number(draft.vehiculo_asignado) : null,
       is_active: draft.is_active,
     }
     if (draft.password) payload.password = draft.password
@@ -130,6 +146,7 @@ export function UsersPage() {
         setDraft(EMPTY)
       }
       await load()
+      setShowForm(false)
     } catch (cause) {
       setError(cause instanceof ApiError ? cause.message : "No se pudo guardar el usuario.")
     } finally {
@@ -170,7 +187,14 @@ export function UsersPage() {
               <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Nombre, usuario o rol" />
             </label>
             {canManage ? (
-              <button type="button" className="button button-secondary" onClick={() => setDraft(EMPTY)}>
+              <button
+                type="button"
+                className="button button-secondary"
+                onClick={() => {
+                  setDraft(EMPTY)
+                  setShowForm(true)
+                }}
+              >
                 Nuevo usuario
               </button>
             ) : (
@@ -201,7 +225,14 @@ export function UsersPage() {
                     <td>{item.is_active ? "Activo" : "Inactivo"}</td>
                     {canManage ? (
                       <td>
-                        <button type="button" className="button button-quiet" onClick={() => setDraft(draftFrom(item))}>
+                        <button
+                          type="button"
+                          className="button button-quiet"
+                          onClick={() => {
+                            setDraft(draftFrom(item))
+                            setShowForm(true)
+                          }}
+                        >
                           Editar
                         </button>
                       </td>
@@ -217,9 +248,13 @@ export function UsersPage() {
             </table>
           </div>
         </section>
-        {canManage ? (
+        <Modal
+          open={showForm && canManage}
+          onClose={() => setShowForm(false)}
+          title={draft.id ? "Editar usuario" : "Nuevo usuario"}
+          maxWidthClass="max-w-xl"
+        >
           <form className="user-form" onSubmit={onSubmit}>
-            <h2>{draft.id ? "Editar usuario" : "Nuevo usuario"}</h2>
             <label>
               Usuario
               <input
@@ -255,6 +290,21 @@ export function UsersPage() {
                 {roles.map((role) => (
                   <option key={role.id} value={role.id}>
                     {role.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Camión asignado (Vendedor / Rutero)
+              <select
+                value={draft.vehiculo_asignado}
+                onChange={(event) => update("vehiculo_asignado", event.target.value)}
+              >
+                <option value="">Sin camión fijo</option>
+                {flota.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.nombre}
+                    {v.placa ? ` (${v.placa})` : ""}
                   </option>
                 ))}
               </select>
@@ -309,7 +359,7 @@ export function UsersPage() {
               {pending ? "Guardando…" : "Guardar"}
             </button>
           </form>
-        ) : null}
+        </Modal>
       </div>
     </div>
   )

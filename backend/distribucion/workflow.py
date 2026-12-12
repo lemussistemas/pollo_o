@@ -2,6 +2,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import uuid
 
 from django.db import transaction
+from django.db.models import Sum
 from django.utils import timezone
 
 from bodega.models import Existencia
@@ -124,6 +125,8 @@ def crear_solicitud_carga(
 
     if not vehiculo.activo:
         raise WorkflowError("El vehículo seleccionado está inactivo.")
+    if vehiculo.en_mantenimiento:
+        raise WorkflowError("Este vehículo está en mantenimiento y no puede recibir cargas ni rutas.")
 
     ruta = (ruta_solicitada or vehiculo.ruta_predeterminada or "olanchito").strip()
     if ruta not in RUTAS_VALIDAS:
@@ -650,11 +653,39 @@ def actualizar_estado_encargo(
     return encargo
 
 
+def _meta_tiempo_estado(desde_dt, *, es_detenible=True):
+    if desde_dt is None:
+        return {"estado_desde": None, "horas_en_estado": 0.0, "alerta_24h": False}
+    delta_horas = max(0.0, (timezone.now() - desde_dt).total_seconds() / 3600.0)
+    horas = round(delta_horas, 1)
+    return {
+        "estado_desde": desde_dt.isoformat(),
+        "horas_en_estado": horas,
+        "alerta_24h": bool(es_detenible and delta_horas >= 24.0),
+    }
+
+
 def estado_unico_vehiculo(vehiculo):
     """
     Devuelve un único estado operativo no contradictorio para el vehículo,
-    priorizando: carga abierta > solicitud activa > encargo en ejecución > disponible.
+    priorizando: mantenimiento > carga abierta > solicitud activa > encargo en ejecución > disponible.
     """
+    if vehiculo.en_mantenimiento:
+        desde = vehiculo.mantenimiento_desde
+        return {
+            "codigo": "en_mantenimiento",
+            "etiqueta": "En mantenimiento",
+            "color": "gray",
+            "carga_id": None,
+            "solicitud_id": None,
+            "ruta_autorizada": vehiculo.ruta_predeterminada,
+            "modalidad_jornada": ModalidadJornada.RUTA_COMERCIAL,
+            "hora_salida": None,
+            "hora_regreso": None,
+            "motivo_mantenimiento": vehiculo.motivo_mantenimiento or "",
+            **_meta_tiempo_estado(desde, es_detenible=False),
+        }
+
     carga_abierta = (
         Carga.objects.filter(vehiculo=vehiculo)
         .exclude(estado__in=[EstadoCarga.CERRADA, EstadoCarga.CANCELADA])
@@ -673,6 +704,20 @@ def estado_unico_vehiculo(vehiculo):
             if carga_abierta.regreso_declarado_en
             else None
         )
+        if carga_abierta.estado == EstadoCarga.PENDIENTE_APROBACION:
+            return {
+                "codigo": "pendiente_aprobacion",
+                "etiqueta": "Pendiente aprobación Gerencia",
+                "color": "purple",
+                "carga_id": carga_abierta.id,
+                "solicitud_id": None,
+                "ruta_autorizada": ruta,
+                "modalidad_jornada": carga_abierta.modalidad_jornada,
+                "hora_salida": hora_salida,
+                "hora_regreso": None,
+                "motivo_mantenimiento": "",
+                **_meta_tiempo_estado(carga_abierta.creado_en),
+            }
         if carga_abierta.estado == EstadoCarga.PENDIENTE_AUTORIZACION_CIERRE:
             return {
                 "codigo": "pendiente_autorizacion_cierre",
@@ -684,6 +729,8 @@ def estado_unico_vehiculo(vehiculo):
                 "modalidad_jornada": carga_abierta.modalidad_jornada,
                 "hora_salida": hora_salida,
                 "hora_regreso": hora_regreso,
+                "motivo_mantenimiento": "",
+                **_meta_tiempo_estado(carga_abierta.regreso_declarado_en or carga_abierta.creado_en),
             }
         if carga_abierta.estado == EstadoCarga.REGRESO_PENDIENTE_CHEQUEO:
             return {
@@ -696,6 +743,8 @@ def estado_unico_vehiculo(vehiculo):
                 "modalidad_jornada": carga_abierta.modalidad_jornada,
                 "hora_salida": hora_salida,
                 "hora_regreso": hora_regreso,
+                "motivo_mantenimiento": "",
+                **_meta_tiempo_estado(carga_abierta.regreso_declarado_en or carga_abierta.creado_en),
             }
         if not carga_abierta.chequeo_salida_aprobado and carga_abierta.estado in {
             EstadoCarga.CONFIRMADA,
@@ -712,6 +761,8 @@ def estado_unico_vehiculo(vehiculo):
                 "modalidad_jornada": carga_abierta.modalidad_jornada,
                 "hora_salida": hora_salida,
                 "hora_regreso": None,
+                "motivo_mantenimiento": "",
+                **_meta_tiempo_estado(carga_abierta.confirmada_en or carga_abierta.creado_en),
             }
         return {
             "codigo": "en_ruta",
@@ -723,6 +774,8 @@ def estado_unico_vehiculo(vehiculo):
             "modalidad_jornada": carga_abierta.modalidad_jornada,
             "hora_salida": hora_salida,
             "hora_regreso": hora_regreso,
+            "motivo_mantenimiento": "",
+            **_meta_tiempo_estado(carga_abierta.chequeo_salida_en or carga_abierta.confirmada_en or carga_abierta.creado_en),
         }
 
     solicitud_activa = (
@@ -751,6 +804,8 @@ def estado_unico_vehiculo(vehiculo):
                 "modalidad_jornada": solicitud_activa.modalidad_jornada,
                 "hora_salida": None,
                 "hora_regreso": None,
+                "motivo_mantenimiento": "",
+                **_meta_tiempo_estado(solicitud_activa.creado_en),
             }
         return {
             "codigo": "aprobada_pendiente_bodega",
@@ -762,6 +817,8 @@ def estado_unico_vehiculo(vehiculo):
             "modalidad_jornada": solicitud_activa.modalidad_jornada,
             "hora_salida": None,
             "hora_regreso": None,
+            "motivo_mantenimiento": "",
+            **_meta_tiempo_estado(solicitud_activa.revisado_en or solicitud_activa.creado_en),
         }
 
     encargo_activo = (
@@ -783,6 +840,8 @@ def estado_unico_vehiculo(vehiculo):
             "modalidad_jornada": ModalidadJornada.ENCARGO_GERENCIA,
             "hora_salida": encargo_activo.recibido_en.isoformat() if encargo_activo.recibido_en else None,
             "hora_regreso": None,
+            "motivo_mantenimiento": "",
+            **_meta_tiempo_estado(encargo_activo.recibido_en or encargo_activo.creado_en),
         }
 
     return {
@@ -795,4 +854,134 @@ def estado_unico_vehiculo(vehiculo):
         "modalidad_jornada": ModalidadJornada.RUTA_COMERCIAL,
         "hora_salida": None,
         "hora_regreso": None,
+        "motivo_mantenimiento": "",
+        **_meta_tiempo_estado(None, es_detenible=False),
     }
+
+
+def _devolver_inventario_carga(carga, usuario, nota_motivo):
+    from bodega.models import Movimiento, TipoMovimiento
+    from bodega.services import aplicar_movimiento
+
+    for linea in carga.lineas.select_related("producto").all():
+        repartido = linea.repartos.aggregate(total=Sum("cantidad"))["total"] or Decimal("0")
+        restante = linea.cantidad - repartido
+        if restante > Decimal("0"):
+            mov = Movimiento.objects.create(
+                tipo=TipoMovimiento.RETORNO,
+                producto=linea.producto,
+                lote=linea.lote,
+                fecha_vencimiento=linea.fecha_vencimiento,
+                cantidad=restante,
+                nota=f"{carga.vehiculo.nombre} · {nota_motivo}"[:200],
+                creado_por=usuario,
+            )
+            aplicar_movimiento(mov)
+
+
+@transaction.atomic
+def decidir_salida_carga(*, carga, decision, usuario, motivo=""):
+    carga = Carga.objects.select_for_update().select_related("vehiculo").get(pk=carga.pk)
+    decision = (decision or "").strip().lower()
+    if decision not in {"aprobar", "rechazar"}:
+        raise WorkflowError("La decisión debe ser 'aprobar' o 'rechazar'.")
+    if carga.estado in {EstadoCarga.CERRADA, EstadoCarga.CANCELADA}:
+        raise WorkflowError("Esta carga ya fue cerrada o cancelada.")
+
+    estado_anterior = carga.estado
+    if decision == "aprobar":
+        carga.estado = EstadoCarga.PENDIENTE_CHEQUEO_SALIDA
+        carga.confirmada_por = usuario
+        carga.confirmada_en = timezone.now()
+        carga.save(update_fields=["estado", "confirmada_por", "confirmada_en"])
+        registrar_transicion(
+            entidad="carga",
+            entidad_id=carga.id,
+            estado_anterior=estado_anterior,
+            estado_nuevo=EstadoCarga.PENDIENTE_CHEQUEO_SALIDA,
+            usuario=usuario,
+            origen="web",
+            observaciones=f"Salida aprobada por Gerencia. {motivo}".strip(),
+        )
+        return carga
+
+    motivo_limpio = (motivo or "").strip()
+    if len(motivo_limpio) < 3:
+        raise WorkflowError("Indica el motivo del rechazo de la carga.")
+
+    _devolver_inventario_carga(carga, usuario, f"Rechazo Gerencia: {motivo_limpio}")
+    carga.estado = EstadoCarga.CANCELADA
+    carga.nota = f"{carga.nota} | Rechazada por Gerencia: {motivo_limpio}".strip(" |")[:200]
+    carga.save(update_fields=["estado", "nota"])
+    SolicitudCarga.objects.filter(carga=carga).update(
+        estado=EstadoSolicitudCarga.RECHAZADA,
+        comentario_gerencia=motivo_limpio[:240],
+        revisado_por=usuario,
+        revisado_en=timezone.now(),
+    )
+    registrar_transicion(
+        entidad="carga",
+        entidad_id=carga.id,
+        estado_anterior=estado_anterior,
+        estado_nuevo=EstadoCarga.CANCELADA,
+        usuario=usuario,
+        origen="web",
+        observaciones=f"Carga rechazada por Gerencia (inventario devuelto a Bodega Principal): {motivo_limpio}",
+    )
+    return carga
+
+
+@transaction.atomic
+def restablecer_vehiculo_disponible(*, vehiculo, usuario, motivo="Cancelación operativa por Gerencia"):
+    vehiculo = Vehiculo.objects.select_for_update().get(pk=vehiculo.pk)
+    motivo_limpio = (motivo or "Cancelación operativa por Gerencia").strip()[:200]
+
+    cargas_abiertas = list(
+        Carga.objects.select_for_update()
+        .filter(vehiculo=vehiculo)
+        .exclude(estado__in=[EstadoCarga.CERRADA, EstadoCarga.CANCELADA])
+    )
+    for carga in cargas_abiertas:
+        estado_ant = carga.estado
+        _devolver_inventario_carga(carga, usuario, f"Restablecimiento Gerencia: {motivo_limpio}")
+        carga.estado = EstadoCarga.CANCELADA
+        carga.nota = f"{carga.nota} | Restablecida: {motivo_limpio}".strip(" |")[:200]
+        carga.save(update_fields=["estado", "nota"])
+        registrar_transicion(
+            entidad="carga",
+            entidad_id=carga.id,
+            estado_anterior=estado_ant,
+            estado_nuevo=EstadoCarga.CANCELADA,
+            usuario=usuario,
+            origen="web",
+            observaciones=f"Vehículo restablecido a Disponible por Gerencia: {motivo_limpio}",
+        )
+
+    SolicitudCarga.objects.select_for_update().filter(
+        vehiculo=vehiculo,
+        estado__in=[
+            EstadoSolicitudCarga.PENDIENTE_APROBACION,
+            EstadoSolicitudCarga.APROBADA,
+            EstadoSolicitudCarga.EN_PREPARACION,
+            EstadoSolicitudCarga.PENDIENTE_CHEQUEO_BODEGA,
+            EstadoSolicitudCarga.LISTA_PARA_SALIDA,
+        ],
+    ).update(
+        estado=EstadoSolicitudCarga.CANCELADA,
+        comentario_gerencia=f"Restablecido a Disponible: {motivo_limpio}"[:240],
+        revisado_por=usuario,
+        revisado_en=timezone.now(),
+    )
+
+    EncargoGerencia.objects.select_for_update().filter(
+        vehiculo=vehiculo,
+        estado__in=[EstadoEncargo.RECIBIDO, EstadoEncargo.EN_EJECUCION],
+    ).update(estado=EstadoEncargo.CANCELADO)
+
+    if vehiculo.en_mantenimiento:
+        vehiculo.en_mantenimiento = False
+        vehiculo.motivo_mantenimiento = ""
+        vehiculo.mantenimiento_desde = None
+        vehiculo.save(update_fields=["en_mantenimiento", "motivo_mantenimiento", "mantenimiento_desde"])
+
+    return vehiculo

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react"
 import type { FormEvent } from "react"
 
 import { formatMoneyBlur, sanitizeMoneyInput } from "../money.ts"
+import { BANCOS_HONDURAS, TIPOS_PAGO_BANCO } from "../constants/bancos.ts"
 import {
   DENOMINACIONES,
   emptyDesglose,
@@ -45,6 +46,8 @@ type Props = {
   transferencia: string
   setTransferencia: (v: string) => void
   refTransferencia: string
+  vouchersExtra?: { forma: string; banco: string; monto: string; referencia: string }[]
+  setVouchersExtra?: (rows: { forma: string; banco: string; monto: string; referencia: string }[]) => void
   setRefTransferencia: (v: string) => void
   onPagoExacto: () => void
   cajaAbierta: CajaAbierta | null
@@ -123,6 +126,8 @@ export function CheckoutModal({
   transferencia,
   setTransferencia,
   refTransferencia,
+  vouchersExtra = [],
+  setVouchersExtra,
   setRefTransferencia,
   onPagoExacto,
   cajaAbierta,
@@ -329,6 +334,96 @@ export function CheckoutModal({
               />
             </label>
           </div>
+
+          {setVouchersExtra ? (
+            <div style={{ border: "1px solid var(--border, #e5e7eb)", borderRadius: 8, padding: "0.65rem" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.4rem" }}>
+                <strong style={{ fontSize: "0.88rem" }}>Vouchers / Transferencias / Depósitos por banco</strong>
+                <button
+                  type="button"
+                  className="button button-quiet"
+                  onClick={() =>
+                    setVouchersExtra([
+                      ...vouchersExtra,
+                      { forma: "voucher", banco: "atlantida", monto: "", referencia: "" },
+                    ])
+                  }
+                >
+                  + Agregar banco
+                </button>
+              </div>
+              {vouchersExtra.map((v, idx) => (
+                <div key={idx} className="filter-grid" style={{ marginBottom: "0.4rem", alignItems: "end" }}>
+                  <label>
+                    Tipo
+                    <select
+                      value={v.forma}
+                      onChange={(e) => {
+                        const next = [...vouchersExtra]
+                        next[idx] = { ...v, forma: e.target.value }
+                        setVouchersExtra(next)
+                      }}
+                    >
+                      {TIPOS_PAGO_BANCO.map((t) => (
+                        <option key={t.code} value={t.code}>
+                          {t.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Banco
+                    <select
+                      value={v.banco}
+                      onChange={(e) => {
+                        const next = [...vouchersExtra]
+                        next[idx] = { ...v, banco: e.target.value }
+                        setVouchersExtra(next)
+                      }}
+                    >
+                      {BANCOS_HONDURAS.map((b) => (
+                        <option key={b.code} value={b.code}>
+                          {b.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Monto (L)
+                    <input
+                      inputMode="decimal"
+                      placeholder="0.00"
+                      value={v.monto}
+                      onChange={(e) => {
+                        const next = [...vouchersExtra]
+                        next[idx] = { ...v, monto: sanitizeMoneyInput(e.target.value) }
+                        setVouchersExtra(next)
+                      }}
+                    />
+                  </label>
+                  <label>
+                    Referencia
+                    <input
+                      placeholder="# Voucher / Ref"
+                      value={v.referencia}
+                      onChange={(e) => {
+                        const next = [...vouchersExtra]
+                        next[idx] = { ...v, referencia: e.target.value }
+                        setVouchersExtra(next)
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="button button-quiet"
+                    onClick={() => setVouchersExtra(vouchersExtra.filter((_, i) => i !== idx))}
+                  >
+                    Quitar
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : null}
 
           {/* Barra rápida de billetes recibidos */}
           <div>

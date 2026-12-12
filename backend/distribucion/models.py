@@ -42,6 +42,9 @@ class Vehiculo(models.Model):
         related_name="vehiculos",
     )
     activo = models.BooleanField("activo", default=True)
+    en_mantenimiento = models.BooleanField("en mantenimiento", default=False)
+    motivo_mantenimiento = models.CharField("motivo de mantenimiento / taller", max_length=240, blank=True, default="")
+    mantenimiento_desde = models.DateTimeField("en mantenimiento desde", null=True, blank=True)
 
     class Meta:
         ordering = ["codigo"]

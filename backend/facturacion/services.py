@@ -88,14 +88,17 @@ def en_camion(linea):
 def _preparar_pagos(cliente, total, pagos):
     pagado = Decimal("0.00")
     limpios = []
+    formas_validas = (FormaPago.EFECTIVO, FormaPago.TRANSFERENCIA, FormaPago.VOUCHER, FormaPago.DEPOSITO)
     for pago in pagos:
-        if pago["forma"] not in (FormaPago.EFECTIVO, FormaPago.TRANSFERENCIA):
-            raise FacturaError("La forma de pago es efectivo o transferencia.")
+        if pago["forma"] not in formas_validas:
+            raise FacturaError("Forma de pago inválida.")
         monto = dinero(pago["monto"])
         if monto <= 0:
             raise FacturaError("El pago tiene que ser mayor que cero.")
         pagado += monto
-        limpios.append((pago["forma"], monto))
+        banco = (pago.get("banco") or "").strip()[:40]
+        referencia = (pago.get("referencia") or "").strip()[:80]
+        limpios.append((pago["forma"], monto, banco, referencia))
     if pagado > total:
         raise FacturaError("El pago pasa el total de la factura.")
     saldo = total - pagado
@@ -375,8 +378,6 @@ def _facturar_atomic(
     desglose_salida=None,
 ):
     cliente_bloqueado = cliente.__class__.objects.select_for_update().get(pk=cliente.pk)
-    if cliente_bloqueado.punto_id != punto.id:
-        raise FacturaError("Ese cliente no pertenece a este punto.")
     if not cliente_bloqueado.activo:
         raise FacturaError("Ese cliente no está activo.")
     if not lineas:
@@ -451,7 +452,7 @@ def _facturar_atomic(
 
     limpios = _preparar_pagos(cliente_bloqueado, total, pagos)
 
-    cobra_efectivo = any(forma == FormaPago.EFECTIVO and monto > 0 for forma, monto in limpios)
+    cobra_efectivo = any(forma == FormaPago.EFECTIVO and monto > 0 for forma, monto, _, _ in limpios)
     if cobra_efectivo and not TurnoCaja.objects.filter(punto=punto, estado=EstadoTurnoCaja.ABIERTA).exists():
         raise FacturaError(
             f"No hay una caja abierta en {punto.name}. Abre un turno de caja en 'Caja y CxC' antes de facturar en efectivo."
@@ -487,10 +488,11 @@ def _facturar_atomic(
                 factura=factura,
                 forma=forma,
                 monto=monto,
-                referencia=(pago.get("referencia") or "")[:80],
+                banco=banco,
+                referencia=referencia,
                 creado_por=usuario,
             )
-            for (forma, monto), pago in zip(limpios, pagos, strict=True)
+            for forma, monto, banco, referencia in limpios
         ]
     )
     if lleva_cai:
@@ -515,7 +517,7 @@ def _facturar_atomic(
     return factura
 
 
-def abonar(factura, forma, monto, usuario, referencia="", desglose_entrada=None, desglose_salida=None):
+def abonar(factura, forma, monto, usuario, referencia="", banco="", desglose_entrada=None, desglose_salida=None):
     try:
         verificar_periodo_abierto(factura.fecha, usuario, "facturacion", factura.codigo, "registrar_abono")
     except PeriodoCerradoError as exc:
@@ -526,18 +528,19 @@ def abonar(factura, forma, monto, usuario, referencia="", desglose_entrada=None,
         monto,
         usuario,
         referencia,
+        banco=banco,
         desglose_entrada=desglose_entrada,
         desglose_salida=desglose_salida,
     )
 
 
 @transaction.atomic
-def _abonar_atomic(factura, forma, monto, usuario, referencia="", desglose_entrada=None, desglose_salida=None):
+def _abonar_atomic(factura, forma, monto, usuario, referencia="", banco="", desglose_entrada=None, desglose_salida=None):
     factura = Factura.objects.select_for_update().get(pk=factura.pk)
     if factura.estado != EstadoFactura.VIGENTE:
         raise FacturaError("Esta factura está anulada.")
-    if forma not in (FormaPago.EFECTIVO, FormaPago.TRANSFERENCIA):
-        raise FacturaError("La forma de pago es efectivo o transferencia.")
+    if forma not in (FormaPago.EFECTIVO, FormaPago.TRANSFERENCIA, FormaPago.VOUCHER, FormaPago.DEPOSITO):
+        raise FacturaError("Forma de pago inválida.")
     monto = dinero(monto)
     if monto <= 0:
         raise FacturaError("El abono tiene que ser mayor que cero.")
@@ -546,6 +549,7 @@ def _abonar_atomic(factura, forma, monto, usuario, referencia="", desglose_entra
     pago = Pago.objects.create(
         factura=factura,
         forma=forma,
+        banco=(banco or "").strip()[:40],
         monto=monto,
         referencia=(referencia or "")[:80],
         creado_por=usuario,
@@ -570,16 +574,25 @@ def _abonar_atomic(factura, forma, monto, usuario, referencia="", desglose_entra
     return pago
 
 
-def anular(factura, usuario, motivo):
+def _marcar_cierre_revision(fecha, motivo_texto):
+    from libros.models import CierreDiario
+
+    CierreDiario.objects.filter(fecha=fecha).update(
+        requiere_revision=True,
+        motivo_revision=motivo_texto[:240],
+    )
+
+
+def anular(factura, usuario, motivo, modo="anular"):
     try:
         verificar_periodo_abierto(factura.fecha, usuario, "facturacion", factura.codigo, "anular_factura")
     except PeriodoCerradoError as exc:
         raise FacturaError(exc.message) from exc
-    return _anular_atomic(factura, usuario, motivo)
+    return _anular_atomic(factura, usuario, motivo, modo=modo)
 
 
 @transaction.atomic
-def _anular_atomic(factura, usuario, motivo):
+def _anular_atomic(factura, usuario, motivo, modo="anular"):
     factura = Factura.objects.select_for_update().get(pk=factura.pk)
     motivo = (motivo or "").strip()
     if len(motivo) < 5:
@@ -590,11 +603,36 @@ def _anular_atomic(factura, usuario, motivo):
         raise FacturaError("Esta factura tiene una nota de crédito.")
     if factura.canal == CanalFactura.RUTA and Retorno.objects.filter(carga__lineas__facturas_ruta__factura=factura).exists():
         raise FacturaError("Esta carga ya regresó. Esa factura ya no se puede anular.")
+
+    es_fiscal = bool(factura.lleva_cai or factura.es_documento_fiscal)
+    if es_fiscal and modo == "eliminar":
+        raise FacturaError("Las facturas fiscales (CAI) no se pueden eliminar físicamente para proteger los correlativos SAR.")
+
+    if not es_fiscal and modo == "eliminar":
+        codigo = factura.codigo
+        fecha = factura.fecha
+        registrar_trazabilidad(
+            usuario=usuario,
+            modulo="facturacion",
+            accion="comprobante_eliminado",
+            referencia=codigo,
+            detalle=f"Comprobante interno {codigo} eliminado definitivamente. Motivo: {motivo[:200]}",
+            datos_anteriores={"estado": "vigente", "fecha": fecha.isoformat()},
+            datos_nuevos={"eliminado": True, "motivo": motivo[:200]},
+        )
+        _marcar_cierre_revision(fecha, f"Comprobante interno {codigo} eliminado; requiere recálculo de cierre.")
+        factura.delete()
+        return None
+
     factura.estado = EstadoFactura.ANULADA
     factura.motivo_anulacion = motivo[:200]
     factura.anulado_por = usuario
     factura.anulado_en = timezone.now()
     factura.save(update_fields=["estado", "motivo_anulacion", "anulado_por", "anulado_en"])
+    _marcar_cierre_revision(
+        factura.fecha,
+        f"Factura {'fiscal ' if es_fiscal else ''}{factura.codigo} anulada ({factura.motivo_anulacion}).",
+    )
     registrar_trazabilidad(
         usuario=usuario,
         modulo="facturacion",
@@ -605,6 +643,62 @@ def _anular_atomic(factura, usuario, motivo):
         datos_nuevos={"estado": "anulada", "motivo": factura.motivo_anulacion},
     )
     return factura
+
+
+@transaction.atomic
+def compensar_factura(factura, usuario, motivo, fecha_aplicacion="actual"):
+    factura = Factura.objects.select_for_update().get(pk=factura.pk)
+    if factura.estado != EstadoFactura.VIGENTE:
+        raise FacturaError("Esta factura está anulada.")
+    motivo = (motivo or "").strip()
+    if len(motivo) < 5:
+        raise FacturaError("Indica el motivo de la compensación.")
+    fecha_nota = timezone.localdate() if fecha_aplicacion == "actual" else factura.fecha
+    try:
+        verificar_periodo_abierto(fecha_nota, usuario, "facturacion", factura.codigo, "compensar_factura")
+    except PeriodoCerradoError as exc:
+        raise FacturaError(exc.message) from exc
+
+    preparadas = []
+    total = Decimal("0.00")
+    for row in FacturaLinea.objects.select_for_update().filter(factura=factura):
+        usado = (
+            NotaCreditoLinea.objects.filter(factura_linea=row, nota__estado=EstadoNota.VIGENTE).aggregate(total=Sum("cantidad"))[
+                "total"
+            ]
+            or Decimal("0")
+        )
+        disponible = row.cantidad - usado
+        if disponible > 0:
+            importe = dinero(disponible * row.precio)
+            total += importe
+            preparadas.append((row, disponible, importe))
+    if not preparadas:
+        raise FacturaError("Esta factura ya fue compensada o acreditada en su totalidad.")
+
+    nota = NotaCredito.objects.create(
+        factura=factura,
+        fecha=fecha_nota,
+        motivo=f"Compensación: {motivo}"[:200],
+        total=total,
+        creado_por=usuario,
+    )
+    NotaCreditoLinea.objects.bulk_create(
+        [
+            NotaCreditoLinea(nota=nota, factura_linea=row, cantidad=cantidad, importe=importe)
+            for row, cantidad, importe in preparadas
+        ]
+    )
+    cerrar_documento(factura)
+    registrar_trazabilidad(
+        usuario=usuario,
+        modulo="facturacion",
+        accion="factura_compensada",
+        referencia=factura.codigo,
+        detalle=f"Compensación {nota.codigo} por L {total:.2f} aplicada con fecha {fecha_nota.isoformat()}. Motivo: {motivo[:200]}",
+        datos_nuevos={"nota_id": nota.id, "nota_codigo": nota.codigo, "fecha": fecha_nota.isoformat(), "total": f"{total:.2f}"},
+    )
+    return nota
 
 
 @transaction.atomic
@@ -725,7 +819,7 @@ def facturar_ruta(cliente, fecha, lineas, pagos, usuario, lleva_cai=False):
         raise FacturaError("La factura tiene que ser mayor que cero.")
     limpios = _preparar_pagos(cliente_bloqueado, total, pagos)
 
-    cobra_efectivo = any(forma == FormaPago.EFECTIVO and monto > 0 for forma, monto in limpios)
+    cobra_efectivo = any(forma == FormaPago.EFECTIVO and monto > 0 for forma, monto, _, _ in limpios)
     if cobra_efectivo and not TurnoCaja.objects.filter(punto=punto, estado=EstadoTurnoCaja.ABIERTA).exists():
         raise FacturaError(
             f"No hay una caja abierta en {punto.name}. Abre un turno de caja en 'Caja y CxC' antes de facturar en efectivo."
@@ -760,10 +854,11 @@ def facturar_ruta(cliente, fecha, lineas, pagos, usuario, lleva_cai=False):
                 factura=factura,
                 forma=forma,
                 monto=monto,
-                referencia=(pago.get("referencia") or "")[:80],
+                banco=banco,
+                referencia=referencia,
                 creado_por=usuario,
             )
-            for (forma, monto), pago in zip(limpios, pagos, strict=True)
+            for forma, monto, banco, referencia in limpios
         ]
     )
     if lleva_cai:

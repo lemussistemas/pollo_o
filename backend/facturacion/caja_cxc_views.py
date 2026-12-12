@@ -439,3 +439,123 @@ class CxCListView(APIView):
                 "cuentas": cartera,
             }
         )
+
+
+class VouchersClientesView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if not (request.user.has_access("facturacion.pdv") or request.user.has_access("contabilidad.libros")):
+            raise PermissionDenied("No tienes permiso para ver vouchers y transferencias de clientes.")
+        qs = Pago.objects.select_related("factura", "factura__cliente", "creado_por").filter(
+            forma__in=["transferencia", "voucher", "deposito"]
+        )
+        fecha_desde = request.query_params.get("fecha_desde")
+        fecha_hasta = request.query_params.get("fecha_hasta")
+        banco = (request.query_params.get("banco") or "").strip()
+        estado = (request.query_params.get("estado") or "").strip()
+        if fecha_desde:
+            qs = qs.filter(creado_en__date__gte=fecha_desde)
+        if fecha_hasta:
+            qs = qs.filter(creado_en__date__lte=fecha_hasta)
+        if banco:
+            qs = qs.filter(banco=banco)
+        if estado:
+            qs = qs.filter(estado_conciliacion=estado)
+        items = [
+            {
+                "id": p.id,
+                "fecha": p.creado_en.date().isoformat(),
+                "factura_id": p.factura_id,
+                "factura_codigo": p.factura.codigo,
+                "cliente_nombre": p.factura.cliente.nombre,
+                "tipo": p.forma,
+                "banco": p.banco,
+                "referencia": p.referencia,
+                "monto": f"{p.monto:.2f}",
+                "estado_conciliacion": p.estado_conciliacion,
+                "comprobante_url": p.comprobante.url if p.comprobante else None,
+            }
+            for p in qs.order_by("-creado_en", "-id")[:200]
+        ]
+        return Response({"items": items})
+
+    def patch(self, request, pago_id):
+        if not (request.user.has_access("facturacion.pdv", "operate") or request.user.has_access("contabilidad.libros", "operate")):
+            raise PermissionDenied("No tienes permiso para conciliar o adjuntar comprobantes.")
+        pago = get_object_or_404(Pago, pk=pago_id)
+        estado = request.data.get("estado_conciliacion")
+        if estado in ("pendiente", "conciliado", "observado"):
+            pago.estado_conciliacion = estado
+        if "comprobante" in request.FILES:
+            pago.comprobante = request.FILES["comprobante"]
+        pago.save()
+        return Response(
+            {
+                "id": pago.id,
+                "estado_conciliacion": pago.estado_conciliacion,
+                "comprobante_url": pago.comprobante.url if pago.comprobante else None,
+            }
+        )
+
+
+class VouchersProveedoresView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if not (request.user.has_access("inventario.ingreso") or request.user.has_access("contabilidad.libros")):
+            raise PermissionDenied("No tienes permiso para ver pagos a proveedores.")
+        from bodega.models import PagoProveedor
+
+        qs = PagoProveedor.objects.select_related("compra", "compra__proveedor", "creado_por").filter(
+            forma_pago__in=["transferencia", "voucher", "deposito", "cheque"]
+        )
+        fecha_desde = request.query_params.get("fecha_desde")
+        fecha_hasta = request.query_params.get("fecha_hasta")
+        banco = (request.query_params.get("banco") or "").strip()
+        estado = (request.query_params.get("estado") or "").strip()
+        if fecha_desde:
+            qs = qs.filter(fecha__gte=fecha_desde)
+        if fecha_hasta:
+            qs = qs.filter(fecha__lte=fecha_hasta)
+        if banco:
+            qs = qs.filter(banco=banco)
+        if estado:
+            qs = qs.filter(estado_conciliacion=estado)
+        items = [
+            {
+                "id": p.id,
+                "fecha": p.fecha.isoformat(),
+                "compra_id": p.compra_id,
+                "compra_codigo": p.compra.numero_factura or f"COMP-{p.compra_id}",
+                "proveedor_nombre": p.compra.proveedor.nombre,
+                "tipo": p.forma_pago,
+                "banco": p.banco,
+                "referencia": p.referencia,
+                "monto": f"{p.monto:.2f}",
+                "estado_conciliacion": p.estado_conciliacion,
+                "comprobante_url": p.comprobante.url if p.comprobante else None,
+            }
+            for p in qs.order_by("-fecha", "-id")[:200]
+        ]
+        return Response({"items": items})
+
+    def patch(self, request, pago_id):
+        if not (request.user.has_access("inventario.ingreso", "operate") or request.user.has_access("contabilidad.libros", "operate")):
+            raise PermissionDenied("No tienes permiso para conciliar o adjuntar comprobantes.")
+        from bodega.models import PagoProveedor
+
+        pago = get_object_or_404(PagoProveedor, pk=pago_id)
+        estado = request.data.get("estado_conciliacion")
+        if estado in ("pendiente", "conciliado", "observado"):
+            pago.estado_conciliacion = estado
+        if "comprobante" in request.FILES:
+            pago.comprobante = request.FILES["comprobante"]
+        pago.save()
+        return Response(
+            {
+                "id": pago.id,
+                "estado_conciliacion": pago.estado_conciliacion,
+                "comprobante_url": pago.comprobante.url if pago.comprobante else None,
+            }
+        )

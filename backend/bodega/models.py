@@ -133,6 +133,7 @@ class Movimiento(models.Model):
 
 class EstadoCompra(models.TextChoices):
     BORRADOR = "borrador", "Borrador"
+    PENDIENTE_BODEGA = "pendiente_bodega", "Pendiente de comprobación en Bodega"
     CONFIRMADA = "confirmada", "Confirmada"
     ANULADA = "anulada", "Anulada"
 
@@ -162,13 +163,37 @@ class Compra(models.Model):
     )
     estado = models.CharField(
         "estado",
-        max_length=16,
+        max_length=24,
         choices=EstadoCompra.choices,
-        default=EstadoCompra.CONFIRMADA,
+        default=EstadoCompra.PENDIENTE_BODEGA,
     )
     subtotal = models.DecimalField("subtotal", max_digits=14, decimal_places=2, default=0)
     impuesto = models.DecimalField("ISV", max_digits=14, decimal_places=2, default=0)
     total = models.DecimalField("total", max_digits=14, decimal_places=2, default=0)
+    total_factura_declarado = models.DecimalField(
+        "total declarado en factura",
+        max_digits=14,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    cestas_facturadas = models.PositiveIntegerField("cestas facturadas", default=0)
+    cestas_recibidas = models.PositiveIntegerField("cestas recibidas", null=True, blank=True)
+    anomalias_detectadas = models.JSONField("anomalías detectadas", default=list, blank=True)
+    aprobada_con_anomalias = models.BooleanField(
+        "guardada con anomalías bajo responsabilidad",
+        default=False,
+    )
+    recibido_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="compras_comprobadas_bodega",
+    )
+    recibido_en = models.DateTimeField("comprobada en bodega", null=True, blank=True)
+    nota_recepcion = models.TextField("observaciones de recepción física", blank=True, default="")
+    tiene_discrepancias = models.BooleanField("tiene discrepancias en recepción", default=False)
     nota = models.CharField("nota", max_length=255, blank=True, default="")
     creado_por = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -221,6 +246,14 @@ class CompraLinea(models.Model):
     total_linea = models.DecimalField("total línea", max_digits=14, decimal_places=2, default=0)
     lote = models.CharField("lote", max_length=40, blank=True, default="")
     fecha_vencimiento = models.DateField("vencimiento", null=True, blank=True)
+    unidades_facturadas = models.DecimalField("unidades facturadas", max_digits=14, decimal_places=3, default=0)
+    peso_libras_facturado = models.DecimalField("peso facturado (lb)", max_digits=14, decimal_places=3, default=0)
+    unidades_recibidas = models.DecimalField("unidades recibidas", max_digits=14, decimal_places=3, null=True, blank=True)
+    peso_libras_recibido = models.DecimalField("peso recibido (lb)", max_digits=14, decimal_places=3, null=True, blank=True)
+    cantidad_recibida = models.DecimalField("cantidad recibida (kardex)", max_digits=14, decimal_places=3, null=True, blank=True)
+    lote_recibido = models.CharField("lote recibido", max_length=40, blank=True, default="")
+    fecha_vencimiento_recibida = models.DateField("vencimiento recibido", null=True, blank=True)
+    discrepancia_nota = models.CharField("nota de discrepancia", max_length=255, blank=True, default="")
 
     class Meta:
         ordering = ["id"]
@@ -234,11 +267,25 @@ class PagoProveedor(models.Model):
     forma_pago = models.CharField(
         "forma de pago",
         max_length=20,
-        choices=[("efectivo", "Efectivo"), ("transferencia", "Transferencia"), ("cheque", "Cheque")],
+        choices=[
+            ("efectivo", "Efectivo"),
+            ("transferencia", "Transferencia"),
+            ("voucher", "Voucher (POS/Tarjeta)"),
+            ("deposito", "Depósito"),
+            ("cheque", "Cheque"),
+        ],
         default="transferencia",
     )
+    banco = models.CharField("banco", max_length=40, blank=True, default="")
     monto = models.DecimalField("monto", max_digits=14, decimal_places=2)
     referencia = models.CharField("referencia / comprobante", max_length=80, blank=True, default="")
+    estado_conciliacion = models.CharField(
+        "estado de conciliación",
+        max_length=20,
+        choices=[("pendiente", "Pendiente"), ("conciliado", "Conciliado"), ("observado", "Observado")],
+        default="pendiente",
+    )
+    comprobante = models.FileField("comprobante", upload_to="comprobantes/proveedores/", null=True, blank=True)
     nota = models.CharField("nota", max_length=200, blank=True, default="")
     creado_por = models.ForeignKey(
         settings.AUTH_USER_MODEL,

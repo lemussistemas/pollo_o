@@ -3,6 +3,7 @@ import type { FormEvent } from "react"
 
 import { useAuth } from "../auth/useAuth.ts"
 import { numeroALetrasLempiras } from "../money.ts"
+import { AnularCompensarModal, type AnularCompensarPayload } from "./AnularCompensarModal.tsx"
 
 export type Documento = {
   id: number
@@ -65,6 +66,7 @@ export type Documento = {
     libras?: string
     acreditado: string
     precio: string
+    precio_base?: string
     descuento?: string
     tasa_impuesto?: string
     base_imponible?: string
@@ -129,12 +131,13 @@ export function InvoiceSheet({
   factura: Documento
   empresa: string
   canAct: boolean
-  onAnular: (id: number, motivo: string) => Promise<void>
+  onAnular: (id: number, payload: AnularCompensarPayload) => Promise<void>
   onAbono: (id: number, forma: string, monto: string, referencia: string) => Promise<void>
   onNota: (id: number, motivo: string, lineas: { factura_linea_id: number; cantidad: string }[]) => Promise<void>
 }) {
   const { user } = useAuth()
-  const [motivo, setMotivo] = useState("")
+  const [showAnularModal, setShowAnularModal] = useState(false)
+  const [anularBusy, setAnularBusy] = useState(false)
   const [forma, setForma] = useState("efectivo")
   const [monto, setMonto] = useState("")
   const [referencia, setReferencia] = useState("")
@@ -168,9 +171,14 @@ export function InvoiceSheet({
     window.print()
   }
 
-  function anular(event: FormEvent) {
-    event.preventDefault()
-    void onAnular(factura.id, motivo)
+  async function handleAnularConfirm(payload: AnularCompensarPayload) {
+    setAnularBusy(true)
+    try {
+      await onAnular(factura.id, payload)
+      setShowAnularModal(false)
+    } finally {
+      setAnularBusy(false)
+    }
   }
 
   function abonar(event: FormEvent) {
@@ -323,9 +331,16 @@ export function InvoiceSheet({
               const librasNum = Number(line.libras ?? (line.unidad === "libra" ? line.cantidad : 0))
               const cantNum = Number(line.cantidad)
               const precioNum = Number(line.precio)
-              const descNum = Number(line.descuento ?? 0)
+              const precioBaseNum = line.precio_base !== undefined ? Number(line.precio_base) : precioNum
+              const tieneRebajaNivel = precioBaseNum > precioNum
+              const pUnitMostrar = tieneRebajaNivel ? precioBaseNum : precioNum
+              const descExplicit = Number(line.descuento ?? 0)
+              const descRebaja = tieneRebajaNivel
+                ? Math.round((precioBaseNum - precioNum) * cantNum * 100) / 100
+                : 0
+              const descMostrar = Math.round((descExplicit + descRebaja) * 100) / 100
               const impTotal = Number(line.importe)
-              const brutoSinIsv = Math.round((cantNum * precioNum - descNum) * 100) / 100
+              const brutoSinIsv = Math.round((cantNum * precioNum - descExplicit) * 100) / 100
               const baseNeto =
                 line.base_imponible !== undefined && Number(line.base_imponible) > 0
                   ? Number(line.base_imponible)
@@ -353,9 +368,9 @@ export function InvoiceSheet({
                       <div className="perm-help">Acreditado: {cantidad(line.acreditado, line.unidad)}</div>
                     ) : null}
                   </td>
-                  <td className="money">{num2(precioNum)}</td>
+                  <td className="money">{num2(pUnitMostrar)}</td>
                   <td className="money">{esExenta ? num2(baseNeto) : "0.00"}</td>
-                  <td className="money">{num2(descNum)}</td>
+                  <td className="money">{num2(descMostrar)}</td>
                   <td className="money">0.00</td>
                   <td className="money">{!esExenta ? num2(baseNeto) : "0.00"}</td>
                 </tr>
@@ -415,7 +430,24 @@ export function InvoiceSheet({
               </tr>
               <tr>
                 <td>Descuento</td>
-                <td className="money">{lempiras(factura.descuento)}</td>
+                <td className="money">
+                  {lempiras(
+                    Math.max(
+                      Number(factura.descuento || 0),
+                      factura.lineas.reduce((acc, line) => {
+                        const cantNum = Number(line.cantidad)
+                        const precioNum = Number(line.precio)
+                        const precioBaseNum = line.precio_base !== undefined ? Number(line.precio_base) : precioNum
+                        const descExplicit = Number(line.descuento ?? 0)
+                        const descRebaja =
+                          precioBaseNum > precioNum
+                            ? Math.round((precioBaseNum - precioNum) * cantNum * 100) / 100
+                            : 0
+                        return Math.round((acc + descExplicit + descRebaja) * 100) / 100
+                      }, 0),
+                    ),
+                  )}
+                </td>
               </tr>
               <tr>
                 <td>Rebajas</td>
@@ -517,17 +549,27 @@ export function InvoiceSheet({
       ) : null}
 
       {canAnular ? (
-        <form className="invoice-actions" onSubmit={anular}>
-          <h3>Anular documento</h3>
-          <label>
-            Motivo
-            <input value={motivo} onChange={(event) => setMotivo(event.target.value)} />
-          </label>
-          <button type="submit" className="button button-quiet">
-            Anular
+        <div className="invoice-actions">
+          <h3>Anulación y Compensación (Gerencia / Contabilidad)</h3>
+          <button
+            type="button"
+            className="button button-danger"
+            onClick={() => setShowAnularModal(true)}
+          >
+            Anular / Compensar factura
           </button>
-        </form>
+        </div>
       ) : null}
+
+      <AnularCompensarModal
+        open={showAnularModal}
+        facturaCodigo={correlativoDocumento}
+        facturaFecha={factura.fecha}
+        esFiscal={esFiscal}
+        busy={anularBusy}
+        onClose={() => setShowAnularModal(false)}
+        onConfirm={handleAnularConfirm}
+      />
     </article>
   )
 }

@@ -7,14 +7,18 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts.models import RoleCode
 from accounts.permissions import require_access
 from libros.accounting import registrar_trazabilidad
 from libros.models import CondicionProveedor, Proveedor
 from productos.models import Producto
+
+from .gemini_invoice import analizar_factura_con_gemini
 
 from .models import (
     Compra,
@@ -107,9 +111,20 @@ def _serializar_compra(c):
         "ubicacion_id": c.ubicacion_destino_id,
         "ubicacion_nombre": c.ubicacion_destino.nombre,
         "estado": c.estado,
+        "estado_label": c.get_estado_display(),
+        "pendiente_bodega": c.estado == EstadoCompra.PENDIENTE_BODEGA,
         "subtotal": f"{c.subtotal:.2f}",
         "impuesto": f"{c.impuesto:.2f}",
         "total": f"{c.total:.2f}",
+        "total_factura_declarado": f"{c.total_factura_declarado:.2f}" if c.total_factura_declarado is not None else None,
+        "cestas_facturadas": c.cestas_facturadas,
+        "cestas_recibidas": c.cestas_recibidas,
+        "anomalias_detectadas": c.anomalias_detectadas or [],
+        "aprobada_con_anomalias": c.aprobada_con_anomalias,
+        "recibido_por_nombre": (c.recibido_por.get_full_name().strip() or c.recibido_por.username) if c.recibido_por_id else "",
+        "recibido_en": c.recibido_en.isoformat() if c.recibido_en else None,
+        "nota_recepcion": c.nota_recepcion,
+        "tiene_discrepancias": c.tiene_discrepancias,
         "pagado": f"{pagado:.2f}",
         "saldo_pendiente": f"{saldo:.2f}",
         "vencida": vencida,
@@ -125,6 +140,11 @@ def _serializar_compra(c):
                 "producto_nombre": l.producto.nombre,
                 "unidad": l.producto.unidad,
                 "cantidad": f"{l.cantidad:.3f}",
+                "unidades_facturadas": f"{l.unidades_facturadas:.3f}",
+                "peso_libras_facturado": f"{l.peso_libras_facturado:.3f}",
+                "unidades_recibidas": f"{l.unidades_recibidas:.3f}" if l.unidades_recibidas is not None else None,
+                "peso_libras_recibido": f"{l.peso_libras_recibido:.3f}" if l.peso_libras_recibido is not None else None,
+                "cantidad_recibida": f"{l.cantidad_recibida:.3f}" if l.cantidad_recibida is not None else None,
                 "costo_unitario": f"{l.costo_unitario:.4f}",
                 "tasa_impuesto": f"{l.tasa_impuesto:.2f}",
                 "base_imponible": f"{l.base_imponible:.2f}",
@@ -132,6 +152,9 @@ def _serializar_compra(c):
                 "total_linea": f"{l.total_linea:.2f}",
                 "lote": l.lote,
                 "fecha_vencimiento": l.fecha_vencimiento.isoformat() if l.fecha_vencimiento else None,
+                "lote_recibido": l.lote_recibido,
+                "fecha_vencimiento_recibida": l.fecha_vencimiento_recibida.isoformat() if l.fecha_vencimiento_recibida else None,
+                "discrepancia_nota": l.discrepancia_nota,
             }
             for l in c.lineas.all()
         ],
@@ -400,7 +423,7 @@ class CompraListCreateView(APIView):
             defaults={"nombre": "Cuarto Frío", "tipo": TipoUbicacion.CUARTO_FRIO},
         )
         qs = (
-            Compra.objects.select_related("proveedor", "ubicacion_destino", "creado_por")
+            Compra.objects.select_related("proveedor", "ubicacion_destino", "creado_por", "recibido_por")
             .prefetch_related("lineas__producto", "pagos")
             .order_by("-fecha", "-id")
         )
@@ -411,8 +434,10 @@ class CompraListCreateView(APIView):
             activa=True,
             tipo__in=[TipoUbicacion.BODEGA_PRINCIPAL, TipoUbicacion.CUARTO_FRIO],
         ).order_by("nombre")
+        pendientes_bodega_count = Compra.objects.filter(estado=EstadoCompra.PENDIENTE_BODEGA).count()
         return Response(
             {
+                "pendientes_bodega_count": pendientes_bodega_count,
                 "compras": [_serializar_compra(c) for c in qs[:60]],
                 "proveedores": [_serializar_proveedor(p) for p in Proveedor.objects.filter(activo=True).order_by("nombre")],
                 "ubicaciones": [{"id": u.id, "nombre": u.nombre, "tipo": u.tipo} for u in ubicaciones_recepcion],
@@ -477,6 +502,17 @@ class CompraListCreateView(APIView):
         if not isinstance(raw_lineas, list) or not raw_lineas:
             raise ValidationError({"lineas": "Debes agregar al menos un producto a la factura de compra."})
 
+        try:
+            cestas_facturadas = max(int(request.data.get("cestas_facturadas") or 0), 0)
+        except (TypeError, ValueError) as exc:
+            raise ValidationError({"cestas_facturadas": "Cantidad de cestas inválida."}) from exc
+
+        raw_total_decl = request.data.get("total_factura_declarado")
+        total_declarado = _d2(raw_total_decl) if raw_total_decl not in (None, "") else None
+        raw_anomalias = request.data.get("anomalias_detectadas") or []
+        anomalias_clean = [str(a)[:240] for a in raw_anomalias if str(a).strip()] if isinstance(raw_anomalias, list) else []
+        aprobada_con_anomalias = bool(request.data.get("aprobada_con_anomalias"))
+
         lineas_prep = []
         subtotal_acc = Decimal("0.00")
         impuesto_acc = Decimal("0.00")
@@ -489,16 +525,26 @@ class CompraListCreateView(APIView):
                 raise ValidationError({"lineas": f"Línea {idx + 1}: cantidad debe ser mayor que cero."})
             if costo <= 0:
                 raise ValidationError({"lineas": f"Línea {idx + 1}: costo unitario debe ser mayor que cero."})
+            raw_unid = item.get("unidades_facturadas")
+            raw_peso = item.get("peso_libras_facturado")
+            if raw_unid not in (None, ""):
+                unidades_fact = max(_d3(raw_unid), Decimal("0.000"))
+            else:
+                unidades_fact = cant if prod.unidad != "libra" else Decimal("0.000")
+            if raw_peso not in (None, ""):
+                peso_fact = max(_d3(raw_peso), Decimal("0.000"))
+            else:
+                peso_fact = cant if prod.unidad == "libra" else Decimal("0.000")
             tasa = prod.tasa_impuesto
             base = _d2(cant * costo)
             imp = _d2(base * tasa / Decimal("100"))
             tot = base + imp
-            lote = (item.get("lote") or "").strip()
+            lote = (item.get("lote") or "").strip()[:40]
             vence = _fecha(item.get("fecha_vencimiento")) if item.get("fecha_vencimiento") else None
             subtotal_acc += base
             impuesto_acc += imp
             total_acc += tot
-            lineas_prep.append((prod, cant, costo, tasa, base, imp, tot, lote, vence))
+            lineas_prep.append((prod, cant, unidades_fact, peso_fact, costo, tasa, base, imp, tot, lote, vence))
 
         try:
             with transaction.atomic():
@@ -509,18 +555,24 @@ class CompraListCreateView(APIView):
                     fecha_vencimiento=fecha_venc,
                     condicion_pago=condicion,
                     ubicacion_destino=ubicacion,
-                    estado=EstadoCompra.CONFIRMADA,
+                    estado=EstadoCompra.PENDIENTE_BODEGA,
                     subtotal=subtotal_acc,
                     impuesto=impuesto_acc,
                     total=total_acc,
+                    total_factura_declarado=total_declarado,
+                    cestas_facturadas=cestas_facturadas,
+                    anomalias_detectadas=anomalias_clean,
+                    aprobada_con_anomalias=aprobada_con_anomalias,
                     nota=(request.data.get("nota") or "").strip()[:255],
                     creado_por=request.user,
                 )
-                for prod, cant, costo, tasa, base, imp, tot, lote, vence in lineas_prep:
+                for prod, cant, unidades_fact, peso_fact, costo, tasa, base, imp, tot, lote, vence in lineas_prep:
                     CompraLinea.objects.create(
                         compra=compra,
                         producto=prod,
                         cantidad=cant,
+                        unidades_facturadas=unidades_fact,
+                        peso_libras_facturado=peso_fact,
                         costo_unitario=costo,
                         tasa_impuesto=tasa,
                         base_imponible=base,
@@ -529,18 +581,6 @@ class CompraListCreateView(APIView):
                         lote=lote,
                         fecha_vencimiento=vence,
                     )
-                    mov = Movimiento.objects.create(
-                        ubicacion=ubicacion,
-                        tipo=TipoMovimiento.INGRESO,
-                        producto=prod,
-                        lote=lote,
-                        fecha_vencimiento=vence,
-                        cantidad=cant,
-                        costo_unitario=costo,
-                        nota=f"Compra {compra.codigo} · {proveedor.nombre} · Fact {numero_factura}"[:200],
-                        creado_por=request.user,
-                    )
-                    aplicar_movimiento(mov)
 
                 if condicion == CondicionCompra.CONTADO:
                     PagoProveedor.objects.create(
@@ -560,13 +600,23 @@ class CompraListCreateView(APIView):
         registrar_trazabilidad(
             usuario=request.user,
             modulo="compras",
-            accion="compra_registrada",
+            accion="compra_registrada_pendiente_bodega",
             referencia=compra.codigo,
-            detalle=f"Compra {compra.codigo} ({proveedor.nombre}, Fact {numero_factura}) recibida en {ubicacion.nombre} por L {total_acc:.2f}.",
-            datos_nuevos={"compra_id": compra.id, "total": f"{total_acc:.2f}", "condicion": condicion},
+            detalle=(
+                f"Compra {compra.codigo} ({proveedor.nombre}, Fact {numero_factura}) registrada en estado "
+                f"Pendiente de comprobación en Bodega ({ubicacion.nombre}) por L {total_acc:.2f}."
+            ),
+            datos_nuevos={
+                "compra_id": compra.id,
+                "total": f"{total_acc:.2f}",
+                "condicion": condicion,
+                "estado": compra.estado,
+                "cestas_facturadas": cestas_facturadas,
+                "aprobada_con_anomalias": aprobada_con_anomalias,
+            },
         )
         compra = (
-            Compra.objects.select_related("proveedor", "ubicacion_destino", "creado_por")
+            Compra.objects.select_related("proveedor", "ubicacion_destino", "creado_por", "recibido_por")
             .prefetch_related("lineas__producto", "pagos")
             .get(pk=compra.pk)
         )
@@ -613,8 +663,9 @@ class CxPAbonoCreateView(APIView):
         if monto <= 0:
             raise ValidationError({"monto": "El monto del abono debe ser mayor que cero."})
         forma = (request.data.get("forma_pago") or "transferencia").strip()
-        if forma not in {"efectivo", "transferencia", "cheque"}:
-            raise ValidationError({"forma_pago": "Forma de pago inválida (efectivo, transferencia o cheque)."})
+        if forma not in {"efectivo", "transferencia", "voucher", "deposito", "cheque"}:
+            raise ValidationError({"forma_pago": "Forma de pago inválida."})
+        banco = (request.data.get("banco") or "").strip()[:40]
 
         with transaction.atomic():
             compra = get_object_or_404(Compra.objects.select_for_update(), pk=compra_id)
@@ -629,6 +680,7 @@ class CxPAbonoCreateView(APIView):
                 compra=compra,
                 fecha=_fecha(request.data.get("fecha")),
                 forma_pago=forma,
+                banco=banco,
                 monto=monto,
                 referencia=(request.data.get("referencia") or "").strip()[:80],
                 nota=(request.data.get("nota") or "").strip()[:200],
@@ -986,3 +1038,254 @@ class SolicitudReabastecimientoDecidirView(APIView):
             )
 
         return Response({"id": sol.id, "codigo": sol.codigo, "estado": sol.estado})
+
+
+class CompraAnalizarFacturaView(APIView):
+    """
+    Endpoint para lectura inteligente de facturas/guías de proveedor usando Gemini 2.5 Flash
+    vía REST directo (urllib.request). Si GEMINI_API_KEY no está configurada, responde con
+    fallback limpio para captura manual.
+    """
+
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser]
+
+    def post(self, request):
+        if not (request.user.has_access("inventario.ingreso", "operate") or request.user.has_access("contabilidad.libros", "operate")):
+            raise PermissionDenied("No tienes permiso para analizar facturas de compra.")
+        archivo = request.FILES.get("archivo") or request.FILES.get("file")
+        if not archivo:
+            raise ValidationError({"archivo": "Debes subir un archivo JPG, PNG o PDF de la factura o guía."})
+        resultado = analizar_factura_con_gemini(archivo)
+        return Response(resultado, status=status.HTTP_200_OK)
+
+
+def _puede_verificar_bodega(user) -> bool:
+    role_code = user.role.code if user.role_id else ""
+    if role_code in (RoleCode.INVENTARIO, RoleCode.GERENCIA):
+        return True
+    return user.has_access("inventario.ingreso", "operate")
+
+
+class BodegaRecepcionesPendientesView(APIView):
+    """
+    Lista las compras en estado Pendiente de comprobación en Bodega y el conteo para badges.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if not (request.user.has_access("inventario.ingreso") or _puede_verificar_bodega(request.user)):
+            raise PermissionDenied("No tienes permiso para ver recepciones de bodega.")
+
+        pendientes_qs = (
+            Compra.objects.filter(estado=EstadoCompra.PENDIENTE_BODEGA)
+            .select_related("proveedor", "ubicacion_destino", "creado_por", "recibido_por")
+            .prefetch_related("lineas__producto", "pagos")
+            .order_by("fecha", "id")
+        )
+        pendientes_count = pendientes_qs.count()
+        if request.query_params.get("solo_conteo") == "1":
+            return Response({"pendientes_count": pendientes_count})
+
+        recientes_qs = (
+            Compra.objects.filter(estado=EstadoCompra.CONFIRMADA, recibido_en__isnull=False)
+            .select_related("proveedor", "ubicacion_destino", "creado_por", "recibido_por")
+            .prefetch_related("lineas__producto", "pagos")
+            .order_by("-recibido_en", "-id")[:15]
+        )
+        return Response(
+            {
+                "pendientes_count": pendientes_count,
+                "puede_confirmar": _puede_verificar_bodega(request.user),
+                "pendientes": [_serializar_compra(c) for c in pendientes_qs],
+                "recientes_confirmadas": [_serializar_compra(c) for c in recientes_qs],
+            }
+        )
+
+
+class BodegaConfirmarRecepcionView(APIView):
+    """
+    Confirmación física obligatoria por Bodega o Gerencia:
+    Compara facturado vs recibido físicamente (unidades, peso en libras, lote, vencimiento, cestas),
+    registra discrepancias e ingresa oficialmente el inventario al Kárdex.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, compra_id):
+        if not _puede_verificar_bodega(request.user):
+            raise PermissionDenied("Solo Bodega o Gerencia pueden confirmar la recepción física.")
+
+        raw_lineas = request.data.get("lineas") or []
+        if not isinstance(raw_lineas, list):
+            raise ValidationError({"lineas": "Formato de líneas inválido."})
+        lineas_by_id = {}
+        for item in raw_lineas:
+            if isinstance(item, dict) and item.get("linea_id"):
+                lineas_by_id[int(item["linea_id"])] = item
+
+        raw_cestas = request.data.get("cestas_recibidas")
+        nota_recepcion = (request.data.get("nota_recepcion") or "").strip()[:1000]
+
+        with transaction.atomic():
+            compra = get_object_or_404(
+                Compra.objects.select_for_update()
+                .select_related("proveedor", "ubicacion_destino", "creado_por", "recibido_por")
+                .prefetch_related("lineas__producto", "pagos"),
+                pk=compra_id,
+            )
+            if compra.estado != EstadoCompra.PENDIENTE_BODEGA:
+                raise ValidationError(
+                    {"detail": f"Esta compra ya no está pendiente de comprobación (estado actual: {compra.get_estado_display()})."}
+                )
+
+            if raw_cestas in (None, ""):
+                cestas_recibidas = compra.cestas_facturadas
+            else:
+                try:
+                    cestas_recibidas = max(int(raw_cestas), 0)
+                except (TypeError, ValueError) as exc:
+                    raise ValidationError({"cestas_recibidas": "Número de cestas recibidas inválido."}) from exc
+
+            discrepancias_resumen = []
+            if cestas_recibidas != compra.cestas_facturadas:
+                discrepancias_resumen.append(
+                    f"Cestas: facturadas {compra.cestas_facturadas}, recibidas {cestas_recibidas}"
+                )
+
+            for linea in compra.lineas.all():
+                payload = lineas_by_id.get(linea.id, {})
+                prod = linea.producto
+
+                raw_u = payload.get("unidades_recibidas")
+                raw_p = payload.get("peso_libras_recibido")
+                raw_c = payload.get("cantidad_recibida")
+
+                unidades_rec = (
+                    max(_d3(raw_u), Decimal("0.000"))
+                    if raw_u not in (None, "")
+                    else linea.unidades_facturadas
+                )
+                peso_rec = (
+                    max(_d3(raw_p), Decimal("0.000"))
+                    if raw_p not in (None, "")
+                    else linea.peso_libras_facturado
+                )
+                if raw_c not in (None, ""):
+                    cant_kardex = max(_d3(raw_c), Decimal("0.000"))
+                elif prod.unidad == "libra":
+                    cant_kardex = peso_rec if peso_rec > 0 or linea.peso_libras_facturado > 0 else linea.cantidad
+                else:
+                    cant_kardex = unidades_rec if unidades_rec > 0 or linea.unidades_facturadas > 0 else linea.cantidad
+
+                lote_rec = (
+                    (payload.get("lote_recibido") or "").strip()[:40]
+                    if "lote_recibido" in payload
+                    else linea.lote
+                )
+                raw_vence_rec = payload.get("fecha_vencimiento_recibida")
+                if "fecha_vencimiento_recibida" in payload:
+                    vence_rec = _fecha(raw_vence_rec) if raw_vence_rec else None
+                else:
+                    vence_rec = linea.fecha_vencimiento
+
+                disc_nota = (payload.get("discrepancia_nota") or "").strip()[:255]
+
+                linea.unidades_recibidas = unidades_rec
+                linea.peso_libras_recibido = peso_rec
+                linea.cantidad_recibida = cant_kardex
+                linea.lote_recibido = lote_rec
+                linea.fecha_vencimiento_recibida = vence_rec
+                linea.discrepancia_nota = disc_nota
+                linea.save(
+                    update_fields=[
+                        "unidades_recibidas",
+                        "peso_libras_recibido",
+                        "cantidad_recibida",
+                        "lote_recibido",
+                        "fecha_vencimiento_recibida",
+                        "discrepancia_nota",
+                    ]
+                )
+
+                linea_diffs = []
+                if unidades_rec != linea.unidades_facturadas:
+                    linea_diffs.append(f"unid {linea.unidades_facturadas} -> {unidades_rec}")
+                if peso_rec != linea.peso_libras_facturado:
+                    linea_diffs.append(f"lb {linea.peso_libras_facturado} -> {peso_rec}")
+                if lote_rec != (linea.lote or ""):
+                    linea_diffs.append(f"lote '{linea.lote}' -> '{lote_rec}'")
+                if vence_rec != linea.fecha_vencimiento:
+                    linea_diffs.append(f"vence {linea.fecha_vencimiento} -> {vence_rec}")
+                if disc_nota:
+                    linea_diffs.append(disc_nota)
+                if linea_diffs:
+                    discrepancias_resumen.append(f"{prod.nombre}: {', '.join(linea_diffs)}")
+
+                if cant_kardex > 0:
+                    nota_mov = f"Recepción física {compra.codigo} · {compra.proveedor.nombre} · Fact {compra.numero_factura}"
+                    if disc_nota:
+                        nota_mov = f"{nota_mov} · {disc_nota}"
+                    mov = Movimiento.objects.create(
+                        ubicacion=compra.ubicacion_destino,
+                        tipo=TipoMovimiento.INGRESO,
+                        producto=prod,
+                        lote=lote_rec,
+                        fecha_vencimiento=vence_rec,
+                        cantidad=cant_kardex,
+                        costo_unitario=linea.costo_unitario,
+                        nota=nota_mov[:200],
+                        creado_por=request.user,
+                    )
+                    aplicar_movimiento(mov)
+
+            tiene_discrepancias = bool(discrepancias_resumen or nota_recepcion)
+            compra.estado = EstadoCompra.CONFIRMADA
+            compra.cestas_recibidas = cestas_recibidas
+            compra.nota_recepcion = nota_recepcion
+            compra.tiene_discrepancias = tiene_discrepancias
+            compra.recibido_por = request.user
+            compra.recibido_en = timezone.now()
+            compra.save(
+                update_fields=[
+                    "estado",
+                    "cestas_recibidas",
+                    "nota_recepcion",
+                    "tiene_discrepancias",
+                    "recibido_por",
+                    "recibido_en",
+                ]
+            )
+
+            registrar_trazabilidad(
+                usuario=request.user,
+                modulo="bodega",
+                accion="recepcion_bodega_confirmada",
+                referencia=compra.codigo,
+                detalle=(
+                    f"Recepción física confirmada para {compra.codigo} ({compra.proveedor.nombre}, Fact {compra.numero_factura}) "
+                    f"en {compra.ubicacion_destino.nombre}. "
+                    + (f"Discrepancias: {'; '.join(discrepancias_resumen)}" if discrepancias_resumen else "Sin discrepancias.")
+                )[:500],
+                datos_nuevos={
+                    "compra_id": compra.id,
+                    "cestas_recibidas": cestas_recibidas,
+                    "tiene_discrepancias": tiene_discrepancias,
+                    "discrepancias": discrepancias_resumen,
+                },
+            )
+
+        compra = (
+            Compra.objects.select_related("proveedor", "ubicacion_destino", "creado_por", "recibido_por")
+            .prefetch_related("lineas__producto", "pagos")
+            .get(pk=compra_id)
+        )
+        pendientes_count = Compra.objects.filter(estado=EstadoCompra.PENDIENTE_BODEGA).count()
+        return Response(
+            {
+                "compra": _serializar_compra(compra),
+                "pendientes_count": pendientes_count,
+            },
+            status=status.HTTP_200_OK,
+        )

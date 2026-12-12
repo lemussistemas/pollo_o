@@ -16,6 +16,78 @@ type OpcionProducto = {
   controla_lote: boolean
 }
 
+type CompraLineaRecepcion = {
+  id: number
+  producto_id: number
+  producto_codigo: string
+  producto_nombre: string
+  unidad: string
+  cantidad: string
+  unidades_facturadas: string
+  peso_libras_facturado: string
+  unidades_recibidas: string | null
+  peso_libras_recibido: string | null
+  cantidad_recibida: string | null
+  costo_unitario: string
+  total_linea: string
+  lote: string
+  fecha_vencimiento: string | null
+  lote_recibido: string
+  fecha_vencimiento_recibida: string | null
+  discrepancia_nota: string
+}
+
+type CompraPendiente = {
+  id: number
+  codigo: string
+  proveedor_nombre: string
+  numero_factura: string
+  fecha: string
+  ubicacion_nombre: string
+  estado: string
+  estado_label: string
+  total: string
+  cestas_facturadas: number
+  cestas_recibidas: number | null
+  anomalias_detectadas: string[]
+  aprobada_con_anomalias: boolean
+  nota: string
+  nota_recepcion: string
+  tiene_discrepancias: boolean
+  creado_por_nombre: string
+  recibido_por_nombre: string
+  recibido_en: string | null
+  lineas: CompraLineaRecepcion[]
+}
+
+type RecepcionesPayload = {
+  pendientes_count: number
+  puede_confirmar: boolean
+  pendientes: CompraPendiente[]
+  recientes_confirmadas: CompraPendiente[]
+}
+
+type LineaVerificacionDraft = {
+  linea_id: number
+  producto_nombre: string
+  producto_codigo: string
+  unidad: string
+  unidades_facturadas: string
+  peso_libras_facturado: string
+  cantidad_facturada: string
+  lote_facturado: string
+  vencimiento_facturado: string
+  unidades_recibidas: string
+  peso_libras_recibido: string
+  lote_recibido: string
+  fecha_vencimiento_recibida: string
+  discrepancia_nota: string
+}
+
+function money(val: string | number) {
+  return Number(val || 0).toLocaleString("es-HN", { style: "currency", currency: "HNL" })
+}
+
 function fmtDate(val: string | null | undefined) {
   if (!val) return "—"
   const [y, m, d] = val.slice(0, 10).split("-")
@@ -27,26 +99,38 @@ function fmtDateTime(val: string) {
 }
 
 export function WarehousePage() {
-  const { can } = useAuth()
+  const { user, can } = useAuth()
   const allowed = can("inventario.ingreso")
   const canOperate = can("inventario.ingreso", "operate")
   const canDamage = can("inventario.mal_estado", "operate")
+  const roleCode = user?.role?.code || ""
+  const canVerifyReception = roleCode === "inventario" || roleCode === "gerencia" || canOperate
 
   const [productos, setProductos] = useState<OpcionProducto[]>([])
   const [existencias, setExistencias] = useState<Existencia[]>([])
   const [movimientos, setMovimientos] = useState<MovimientoBodega[]>([])
+  const [pendientes, setPendientes] = useState<CompraPendiente[]>([])
+  const [recientesConfirmadas, setRecientesConfirmadas] = useState<CompraPendiente[]>([])
+  const [pendientesCount, setPendientesCount] = useState(0)
   const [search, setSearch] = useState("")
 
   // New movement form
   const [tipo, setTipo] = useState<"ingreso" | "salida_danado">("ingreso")
   const [productoId, setProductoId] = useState("")
   const [cantidad, setCantidad] = useState("")
+  const [barcodeScan, setBarcodeScan] = useState("")
   const [lote, setLote] = useState("")
   const [vence, setVence] = useState("")
   const [codigoBarra, setCodigoBarra] = useState("")
   const [nota, setNota] = useState("")
   const [showAddModal, setShowAddModal] = useState(false)
-  const [tab, setTab] = useState<"existencias" | "movimientos">("existencias")
+  const [tab, setTab] = useState<"existencias" | "recepciones" | "movimientos">("existencias")
+
+  // Verificación física de compra pendiente
+  const [verifyingCompra, setVerifyingCompra] = useState<CompraPendiente | null>(null)
+  const [verifyCestas, setVerifyCestas] = useState("0")
+  const [verifyNota, setVerifyNota] = useState("")
+  const [verifyLineas, setVerifyLineas] = useState<LineaVerificacionDraft[]>([])
 
   // Edit existing stock record
   const [editing, setEditing] = useState<Existencia | null>(null)
@@ -61,14 +145,18 @@ export function WarehousePage() {
   const [saving, setSaving] = useState(false)
 
   const loadAll = useCallback(async () => {
-    const [opc, ex, mov] = await Promise.all([
+    const [opc, ex, mov, rec] = await Promise.all([
       api<{ productos: OpcionProducto[] }>("/api/bodega/opciones/"),
       api<Existencia[]>("/api/bodega/existencias/"),
       api<Paginated<MovimientoBodega>>("/api/bodega/movimientos/"),
+      api<RecepcionesPayload>("/api/bodega/recepciones-pendientes/"),
     ])
     setProductos(opc.productos)
     setExistencias(ex)
     setMovimientos(mov.results)
+    setPendientes(rec.pendientes)
+    setRecientesConfirmadas(rec.recientes_confirmadas)
+    setPendientesCount(rec.pendientes_count)
   }, [])
 
   useEffect(() => {
@@ -163,6 +251,72 @@ export function WarehousePage() {
     }
   }
 
+  function openVerification(compra: CompraPendiente) {
+    setVerifyingCompra(compra)
+    setVerifyCestas(String(compra.cestas_facturadas ?? 0))
+    setVerifyNota("")
+    setVerifyLineas(
+      compra.lineas.map((l) => ({
+        linea_id: l.id,
+        producto_nombre: l.producto_nombre,
+        producto_codigo: l.producto_codigo,
+        unidad: l.unidad,
+        unidades_facturadas: String(Number(l.unidades_facturadas || 0)),
+        peso_libras_facturado: String(Number(l.peso_libras_facturado || 0)),
+        cantidad_facturada: String(Number(l.cantidad || 0)),
+        lote_facturado: l.lote || "",
+        vencimiento_facturado: l.fecha_vencimiento || "",
+        unidades_recibidas: String(Number(l.unidades_facturadas || (l.unidad !== "libra" ? l.cantidad : 0))),
+        peso_libras_recibido: String(Number(l.peso_libras_facturado || (l.unidad === "libra" ? l.cantidad : 0))),
+        lote_recibido: l.lote || "",
+        fecha_vencimiento_recibida: l.fecha_vencimiento || "",
+        discrepancia_nota: "",
+      })),
+    )
+    setError("")
+    setSuccess("")
+  }
+
+  function updateVerifyLine(idx: number, patch: Partial<LineaVerificacionDraft>) {
+    setVerifyLineas((prev) => prev.map((row, i) => (i === idx ? { ...row, ...patch } : row)))
+  }
+
+  async function onConfirmReception(event: FormEvent) {
+    event.preventDefault()
+    if (!verifyingCompra) return
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      await api(`/api/bodega/recepciones-pendientes/${verifyingCompra.id}/confirmar/`, {
+        method: "POST",
+        body: JSON.stringify({
+          cestas_recibidas: Number(verifyCestas || 0),
+          nota_recepcion: verifyNota.trim(),
+          lineas: verifyLineas.map((l) => ({
+            linea_id: l.linea_id,
+            unidades_recibidas: l.unidades_recibidas || "0",
+            peso_libras_recibido: l.peso_libras_recibido || "0",
+            cantidad_recibida: l.unidad === "libra" ? l.peso_libras_recibido || "0" : l.unidades_recibidas || "0",
+            lote_recibido: l.lote_recibido.trim(),
+            fecha_vencimiento_recibida: l.fecha_vencimiento_recibida || null,
+            discrepancia_nota: l.discrepancia_nota.trim(),
+          })),
+        }),
+      })
+      setSuccess(
+        `Recepción física de ${verifyingCompra.codigo} (${verifyingCompra.proveedor_nombre}) confirmada. Inventario ingresado al Kárdex y habilitado para venta/despacho.`,
+      )
+      setVerifyingCompra(null)
+      window.dispatchEvent(new Event("pollo:bodega-pendientes-changed"))
+      await loadAll()
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo confirmar la recepción física.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
   const filteredStock = existencias.filter((ex) => {
     const term = search.trim().toLowerCase()
     if (!term) return true
@@ -206,6 +360,59 @@ export function WarehousePage() {
       ) : null}
       {success ? <p className="success-banner">{success}</p> : null}
 
+      {pendientesCount > 0 ? (
+        <div
+          role="status"
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "0.75rem",
+            padding: "0.75rem 1rem",
+            marginBottom: "1rem",
+            borderRadius: 10,
+            background: "#fef2f2",
+            border: "1px solid #fca5a5",
+            color: "#991b1b",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
+            <span
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                minWidth: "1.8rem",
+                height: "1.8rem",
+                padding: "0 0.5rem",
+                borderRadius: 999,
+                background: "#dc2626",
+                color: "#fff",
+                fontWeight: 800,
+              }}
+            >
+              {pendientesCount}
+            </span>
+            <div>
+              <strong>
+                {pendientesCount === 1
+                  ? "Hay 1 compra pendiente de comprobación física en Bodega."
+                  : `Hay ${pendientesCount} compras pendientes de comprobación física en Bodega.`}
+              </strong>
+              <div className="perm-help" style={{ color: "#7f1d1d" }}>
+                El inventario de estas compras no está habilitado para venta hasta confirmar su recepción física.
+              </div>
+            </div>
+          </div>
+          {tab !== "recepciones" ? (
+            <button type="button" className="button" onClick={() => setTab("recepciones")}>
+              Ir a verificar recepciones
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
       <div className="tabs-bar" style={{ marginBottom: "1rem" }}>
         <button
           type="button"
@@ -213,6 +420,31 @@ export function WarehousePage() {
           onClick={() => setTab("existencias")}
         >
           Existencias en bodega ({filteredStock.length})
+        </button>
+        <button
+          type="button"
+          className={tab === "recepciones" ? "tab-btn tab-active" : "tab-btn"}
+          onClick={() => setTab("recepciones")}
+          style={{ display: "inline-flex", alignItems: "center", gap: "0.45rem" }}
+        >
+          <span>Pendientes de recepción física</span>
+          <span
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              minWidth: "1.35rem",
+              height: "1.35rem",
+              padding: "0 0.35rem",
+              borderRadius: 999,
+              background: pendientesCount > 0 ? "#dc2626" : "#94a3b8",
+              color: "#fff",
+              fontSize: "0.75rem",
+              fontWeight: 800,
+            }}
+          >
+            {pendientesCount}
+          </span>
         </button>
         <button
           type="button"
@@ -250,6 +482,34 @@ export function WarehousePage() {
                   </label>
                   <label>
                     Producto *
+                    <label>
+                      Escanear código de barras (USB/Bluetooth)
+                      <input
+                        value={barcodeScan}
+                        onChange={(e) => setBarcodeScan(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key !== "Enter") return
+                          e.preventDefault()
+                          const code = barcodeScan.trim().toLowerCase()
+                          if (!code) return
+                          const found = productos.find(
+                            (p) =>
+                              (p.codigo_barra || "").toLowerCase() === code ||
+                              (p.codigo || "").toLowerCase() === code,
+                          )
+                          if (!found) {
+                            setError(`Producto con código "${barcodeScan.trim()}" no encontrado.`)
+                            setBarcodeScan("")
+                            return
+                          }
+                          setError("")
+                          onSelectProduct(String(found.id))
+                          setCantidad((prev) => String((Number(prev) || 0) + 1))
+                          setBarcodeScan("")
+                        }}
+                        placeholder="Escanear código de barras..."
+                      />
+                    </label>
                     <select value={productoId} onChange={(e) => onSelectProduct(e.target.value)} required>
                       <option value="">Selecciona un producto…</option>
                       {productos.map((p) => (
@@ -379,6 +639,295 @@ export function WarehousePage() {
               </form>
             </div>
           </div>
+        </div>
+      ) : null}
+
+      {verifyingCompra && canVerifyReception ? (
+        <div className="modal-backdrop-blocking" role="dialog" aria-modal="true">
+          <div className="modal-window-blocking" style={{ maxWidth: 960 }}>
+            <div className="modal-header-blocking">
+              <div>
+                <p className="eyebrow">Comprobación física en Bodega · {verifyingCompra.ubicacion_nombre}</p>
+                <h2>
+                  {verifyingCompra.codigo} · {verifyingCompra.proveedor_nombre} (Fact. {verifyingCompra.numero_factura})
+                </h2>
+              </div>
+              <button type="button" className="button button-quiet" onClick={() => setVerifyingCompra(null)}>
+                Cancelar
+              </button>
+            </div>
+            <div className="modal-body-blocking">
+              {verifyingCompra.anomalias_detectadas.length > 0 ? (
+                <div
+                  style={{
+                    padding: "0.65rem 0.85rem",
+                    marginBottom: "0.9rem",
+                    borderRadius: 8,
+                    background: "#fffbeb",
+                    border: "1px solid #f59e0b",
+                    color: "#92400e",
+                  }}
+                >
+                  <strong>Alertas registradas al ingresar la factura:</strong>
+                  <ul style={{ margin: "0.3rem 0 0", paddingLeft: "1.2rem" }}>
+                    {verifyingCompra.anomalias_detectadas.map((a, i) => (
+                      <li key={i}>{a}</li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+
+              <form className="stack" onSubmit={onConfirmReception}>
+                <div
+                  className="filter-grid"
+                  style={{
+                    padding: "0.75rem",
+                    borderRadius: 8,
+                    background: "#f8fafc",
+                    border: "1px solid var(--line)",
+                  }}
+                >
+                  <div>
+                    <p className="perm-help" style={{ margin: 0 }}>Fecha factura</p>
+                    <strong>{fmtDate(verifyingCompra.fecha)}</strong>
+                  </div>
+                  <div>
+                    <p className="perm-help" style={{ margin: 0 }}>Total facturado</p>
+                    <strong>{money(verifyingCompra.total)}</strong>
+                  </div>
+                  <div>
+                    <p className="perm-help" style={{ margin: 0 }}>Cestas facturadas</p>
+                    <strong>{verifyingCompra.cestas_facturadas}</strong>
+                  </div>
+                  <label>
+                    Cestas recibidas físicamente *
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={verifyCestas}
+                      onChange={(e) => setVerifyCestas(e.target.value)}
+                      required
+                    />
+                  </label>
+                </div>
+
+                <div className="table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Producto</th>
+                        <th>Facturado (Unid / Lb / Lote / Vence)</th>
+                        <th>Unidades recibidas</th>
+                        <th>Peso exacto (lb)</th>
+                        <th>Lote recibido</th>
+                        <th>Vencimiento</th>
+                        <th>Discrepancia</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {verifyLineas.map((row, idx) => {
+                        const hayDiff =
+                          Number(row.unidades_recibidas || 0) !== Number(row.unidades_facturadas || 0) ||
+                          Number(row.peso_libras_recibido || 0) !== Number(row.peso_libras_facturado || 0) ||
+                          row.lote_recibido.trim() !== row.lote_facturado.trim() ||
+                          (row.fecha_vencimiento_recibida || "") !== (row.vencimiento_facturado || "")
+                        return (
+                          <tr key={row.linea_id} style={hayDiff ? { background: "#fffbeb" } : undefined}>
+                            <td>
+                              <strong>{row.producto_nombre}</strong>
+                              <div className="perm-help">
+                                {row.producto_codigo ? `[${row.producto_codigo}] ` : ""}
+                                Kárdex: {row.unidad === "libra" ? "Libras" : "Unidades"}
+                              </div>
+                            </td>
+                            <td>
+                              <div className="perm-help">
+                                <div>Unid: <strong>{row.unidades_facturadas}</strong> · Peso: <strong>{row.peso_libras_facturado} lb</strong></div>
+                                <div>Lote: <strong>{row.lote_facturado || "—"}</strong> · Vence: <strong>{fmtDate(row.vencimiento_facturado)}</strong></div>
+                              </div>
+                            </td>
+                            <td>
+                              <input
+                                type="number"
+                                step="0.001"
+                                min="0"
+                                value={row.unidades_recibidas}
+                                onChange={(e) => updateVerifyLine(idx, { unidades_recibidas: e.target.value })}
+                                style={{ minWidth: 85 }}
+                              />
+                            </td>
+                            <td>
+                              <input
+                                type="number"
+                                step="0.001"
+                                min="0"
+                                value={row.peso_libras_recibido}
+                                onChange={(e) => updateVerifyLine(idx, { peso_libras_recibido: e.target.value })}
+                                style={{ minWidth: 95 }}
+                              />
+                            </td>
+                            <td>
+                              <input
+                                value={row.lote_recibido}
+                                onChange={(e) => updateVerifyLine(idx, { lote_recibido: e.target.value })}
+                                placeholder="Lote"
+                                style={{ minWidth: 95 }}
+                              />
+                            </td>
+                            <td>
+                              <input
+                                type="date"
+                                value={row.fecha_vencimiento_recibida}
+                                onChange={(e) => updateVerifyLine(idx, { fecha_vencimiento_recibida: e.target.value })}
+                              />
+                            </td>
+                            <td>
+                              <input
+                                value={row.discrepancia_nota}
+                                onChange={(e) => updateVerifyLine(idx, { discrepancia_nota: e.target.value })}
+                                placeholder={hayDiff ? "Explica diferencia…" : "Opcional"}
+                                style={{ minWidth: 140 }}
+                              />
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                <label>
+                  Observaciones / Discrepancias generales de recepción
+                  <textarea
+                    rows={2}
+                    value={verifyNota}
+                    onChange={(e) => setVerifyNota(e.target.value)}
+                    placeholder="Ej. Faltaron 2 cestas, merma por hielo, diferencia de peso en báscula…"
+                  />
+                </label>
+
+                <div className="actions" style={{ justifyContent: "flex-end" }}>
+                  <button type="button" className="button button-quiet" onClick={() => setVerifyingCompra(null)}>
+                    Cancelar
+                  </button>
+                  <button type="submit" className="button" disabled={saving}>
+                    {saving ? "Confirmando…" : "Confirmar recepción física"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {tab === "recepciones" ? (
+        <div className="stack">
+          <section className="panel">
+            <h2>Compras pendientes de comprobación física ({pendientes.length})</h2>
+            <p className="perm-help" style={{ marginBottom: "0.75rem" }}>
+              Compara lo facturado contra lo recibido físicamente en báscula (unidades, libras, lote, vencimiento y cestas) antes de liberar el stock al Kárdex.
+            </p>
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Código</th>
+                    <th>Fecha</th>
+                    <th>Proveedor</th>
+                    <th>Factura / Guía</th>
+                    <th>Ubicación</th>
+                    <th className="num">Cestas</th>
+                    <th className="num">Ítems</th>
+                    <th className="num">Total</th>
+                    <th>Acción</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pendientes.length === 0 ? (
+                    <tr>
+                      <td colSpan={10}>No hay compras pendientes de comprobación física en Bodega.</td>
+                    </tr>
+                  ) : (
+                    pendientes.map((c, idx) => (
+                      <tr key={c.id}>
+                        <td className="muted">{idx + 1}</td>
+                        <td className="code-mono">
+                          <strong>{c.codigo}</strong>
+                          {c.aprobada_con_anomalias ? (
+                            <div><span className="badge-pill badge-warn">Con anomalías</span></div>
+                          ) : null}
+                        </td>
+                        <td>{fmtDate(c.fecha)}</td>
+                        <td><strong>{c.proveedor_nombre}</strong></td>
+                        <td className="code-mono">{c.numero_factura}</td>
+                        <td><span className="badge-pill badge-info">{c.ubicacion_nombre}</span></td>
+                        <td className="num">{c.cestas_facturadas}</td>
+                        <td className="num">{c.lineas.length}</td>
+                        <td className="num"><strong>{money(c.total)}</strong></td>
+                        <td>
+                          {canVerifyReception ? (
+                            <button type="button" className="button" onClick={() => openVerification(c)}>
+                              Verificar recepción física
+                            </button>
+                          ) : (
+                            <span className="badge-pill badge-warn">Solo Bodega / Gerencia</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          {recientesConfirmadas.length > 0 ? (
+            <section className="panel">
+              <h2>Últimas recepciones confirmadas en Bodega</h2>
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Código</th>
+                      <th>Proveedor / Factura</th>
+                      <th>Confirmada por</th>
+                      <th>Cestas (Fact / Rec)</th>
+                      <th>Estado</th>
+                      <th>Observaciones</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {recientesConfirmadas.map((c) => (
+                      <tr key={c.id}>
+                        <td className="code-mono">{c.codigo}</td>
+                        <td>
+                          <strong>{c.proveedor_nombre}</strong>
+                          <div className="perm-help">Fact. {c.numero_factura}</div>
+                        </td>
+                        <td>
+                          <div>{c.recibido_por_nombre || "—"}</div>
+                          <div className="perm-help">{c.recibido_en ? fmtDateTime(c.recibido_en) : "—"}</div>
+                        </td>
+                        <td>
+                          {c.cestas_facturadas} / <strong>{c.cestas_recibidas ?? c.cestas_facturadas}</strong>
+                        </td>
+                        <td>
+                          {c.tiene_discrepancias ? (
+                            <span className="badge-pill badge-warn">Con discrepancias</span>
+                          ) : (
+                            <span className="badge-pill badge-ok">Conforme</span>
+                          )}
+                        </td>
+                        <td>{c.nota_recepcion || "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ) : null}
         </div>
       ) : null}
 

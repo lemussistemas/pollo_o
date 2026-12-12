@@ -13,6 +13,23 @@ class EstadoFactura(models.TextChoices):
 class FormaPago(models.TextChoices):
     EFECTIVO = "efectivo", "Efectivo"
     TRANSFERENCIA = "transferencia", "Transferencia"
+    VOUCHER = "voucher", "Voucher (POS/Tarjeta)"
+    DEPOSITO = "deposito", "Depósito"
+
+
+class BancoHonduras(models.TextChoices):
+    ATLANTIDA = "atlantida", "Banco Atlántida"
+    OCCIDENTE = "occidente", "Banco de Occidente"
+    CUSCATLAN = "cuscatlan", "Banco Cuscatlán"
+    DAVIVIENDA = "davivienda", "Davivienda"
+    BAC = "bac", "BAC"
+    OTROS = "otros", "Otros"
+
+
+class EstadoConciliacion(models.TextChoices):
+    PENDIENTE = "pendiente", "Pendiente"
+    CONCILIADO = "conciliado", "Conciliado"
+    OBSERVADO = "observado", "Observado"
 
 
 class CanalFactura(models.TextChoices):
@@ -222,8 +239,16 @@ class FacturaLinea(models.Model):
 class Pago(models.Model):
     factura = models.ForeignKey(Factura, related_name="pagos", on_delete=models.CASCADE)
     forma = models.CharField("forma", max_length=20, choices=FormaPago.choices)
+    banco = models.CharField("banco", max_length=40, choices=BancoHonduras.choices, blank=True, default="")
     monto = models.DecimalField("monto", max_digits=12, decimal_places=2)
     referencia = models.CharField("referencia", max_length=80, blank=True)
+    estado_conciliacion = models.CharField(
+        "estado de conciliación",
+        max_length=20,
+        choices=EstadoConciliacion.choices,
+        default=EstadoConciliacion.PENDIENTE,
+    )
+    comprobante = models.FileField("comprobante", upload_to="comprobantes/clientes/", null=True, blank=True)
     creado_por = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         null=True,

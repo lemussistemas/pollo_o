@@ -4,8 +4,20 @@ import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 
 type PendingItem = {
-  tipo: "solicitud_carga" | "liquidacion_ruta" | "ajuste_inventario" | "solicitud_credito" | "reabastecimiento_pdv"
+  tipo:
+    | "solicitud_carga"
+    | "carga_pendiente_salida"
+    | "vehiculo_detenido_24h"
+    | "liquidacion_ruta"
+    | "ajuste_inventario"
+    | "solicitud_credito"
+    | "reabastecimiento_pdv"
   id: number
+  vehiculo_id?: number
+  vehiculo_nombre?: string
+  estado_flota?: string
+  estado_flota_label?: string
+  horas_en_estado?: number
   titulo: string
   punto_nombre?: string
   solicitante: string
@@ -38,7 +50,9 @@ type PendientesResponse = {
 }
 
 const TIPO_LABEL: Record<PendingItem["tipo"], string> = {
-  solicitud_carga: "Solicitud de carga de ruta",
+  solicitud_carga: "Salida a ruta · Solicitud de carga",
+  carga_pendiente_salida: "Salida a ruta · Carga pendiente de aprobación",
+  vehiculo_detenido_24h: "Alerta prioritaria · Vehículo detenido (+24h)",
   liquidacion_ruta: "Cierre y liquidación de ruta",
   ajuste_inventario: "Ajuste de inventario",
   solicitud_credito: "Solicitud de crédito a cliente",
@@ -146,6 +160,32 @@ export function GerenciaApprovalGate() {
             comentario_gerencia: comentario,
           }),
         })
+      } else if (current.tipo === "carga_pendiente_salida") {
+        if (decision === "rechazar" && comentario.trim().length < 3) {
+          setError("Debes indicar un motivo para rechazar la carga y devolver el inventario a Bodega Principal.")
+          setModifyMode(true)
+          setSaving(false)
+          return
+        }
+        await api(`/api/distribucion/cargas/${current.id}/decidir-salida/`, {
+          method: "POST",
+          body: JSON.stringify({ decision, motivo: comentario }),
+        })
+      } else if (current.tipo === "vehiculo_detenido_24h") {
+        if (decision === "aprobar") {
+          await api(`/api/distribucion/vehiculos/${current.id}/restablecer/`, {
+            method: "POST",
+            body: JSON.stringify({ motivo: comentario || "Restablecido desde alerta +24h por Gerencia" }),
+          })
+        } else {
+          await api(`/api/distribucion/vehiculos/${current.id}/mantenimiento/`, {
+            method: "POST",
+            body: JSON.stringify({
+              en_mantenimiento: true,
+              motivo: comentario || "Pasado a mantenimiento desde alerta +24h",
+            }),
+          })
+        }
       } else if (current.tipo === "reabastecimiento_pdv") {
         const lineasPayload = (current.lineas ?? []).map((l) => ({
           producto_id: l.producto_id,
@@ -265,7 +305,9 @@ export function GerenciaApprovalGate() {
             </div>
           ) : null}
 
-          {(current.tipo === "solicitud_carga" || current.tipo === "reabastecimiento_pdv") &&
+          {(current.tipo === "solicitud_carga" ||
+            current.tipo === "carga_pendiente_salida" ||
+            current.tipo === "reabastecimiento_pdv") &&
           current.lineas &&
           current.lineas.length > 0 ? (
             <div className="table-scroll">
@@ -363,15 +405,39 @@ export function GerenciaApprovalGate() {
             >
               {saving
                 ? "Procesando…"
-                : current.tipo === "reabastecimiento_pdv"
-                  ? modifyMode
-                    ? "Aprobar y Trasladar (modificado)"
-                    : "Aprobar y Trasladar desde Bodega"
-                  : modifyMode
-                    ? "Aprobar con modificaciones"
-                    : "Aprobar"}
+                : current.tipo === "vehiculo_detenido_24h"
+                  ? "Restablecer a Disponible"
+                  : current.tipo === "solicitud_carga" || current.tipo === "carga_pendiente_salida"
+                    ? modifyMode
+                      ? "Aprobar salida a ruta (modificado)"
+                      : "Aprobar salida a ruta"
+                    : current.tipo === "reabastecimiento_pdv"
+                      ? modifyMode
+                        ? "Aprobar y Trasladar (modificado)"
+                        : "Aprobar y Trasladar desde Bodega"
+                      : modifyMode
+                        ? "Aprobar con modificaciones"
+                        : "Aprobar"}
             </button>
-            {modifyMode ? (
+            {current.tipo === "vehiculo_detenido_24h" ? (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void resolver("rechazar")}
+                style={{
+                  padding: "0.95rem 1.2rem",
+                  fontSize: "1.05rem",
+                  fontWeight: 800,
+                  borderRadius: "0.5rem",
+                  border: 0,
+                  background: "#475569",
+                  color: "#ffffff",
+                  cursor: "pointer",
+                }}
+              >
+                {saving ? "Procesando…" : "Pasar a En mantenimiento"}
+              </button>
+            ) : modifyMode ? (
               <button
                 type="button"
                 disabled={saving}
@@ -387,7 +453,11 @@ export function GerenciaApprovalGate() {
                   cursor: "pointer",
                 }}
               >
-                {saving ? "Procesando…" : "Confirmar rechazo"}
+                {saving
+                  ? "Procesando…"
+                  : current.tipo === "solicitud_carga" || current.tipo === "carga_pendiente_salida"
+                    ? "Confirmar rechazo de carga"
+                    : "Confirmar rechazo"}
               </button>
             ) : (
               <button
@@ -405,7 +475,9 @@ export function GerenciaApprovalGate() {
                   cursor: "pointer",
                 }}
               >
-                Rechazar / Modificar
+                {current.tipo === "solicitud_carga" || current.tipo === "carga_pendiente_salida"
+                  ? "Rechazar carga"
+                  : "Rechazar / Modificar"}
               </button>
             )}
           </div>

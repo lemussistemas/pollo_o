@@ -130,6 +130,8 @@ class CierreDiario(models.Model):
     venta_gravada = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     impuesto = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     total = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    requiere_revision = models.BooleanField(default=False)
+    motivo_revision = models.CharField(max_length=240, blank=True, default="")
 
     class Meta:
         ordering = ["fecha"]

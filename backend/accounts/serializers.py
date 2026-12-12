@@ -57,6 +57,8 @@ class UserSerializer(serializers.ModelSerializer):
     full_name = serializers.SerializerMethodField()
     permissions = serializers.SerializerMethodField()
 
+    vehiculo_asignado_nombre = serializers.SerializerMethodField()
+
     class Meta:
         model = User
         fields = (
@@ -69,10 +71,18 @@ class UserSerializer(serializers.ModelSerializer):
             "phone",
             "is_active",
             "role",
+            "vehiculo_asignado",
+            "vehiculo_asignado_nombre",
             "permissions",
             "last_login",
             "date_joined",
         )
+
+    def get_vehiculo_asignado_nombre(self, user):
+        if not user.vehiculo_asignado_id:
+            return ""
+        v = user.vehiculo_asignado
+        return f"{v.nombre} ({v.placa})" if v.placa else v.nombre
 
     def get_full_name(self, user):
         full_name = user.get_full_name().strip()
@@ -108,6 +118,7 @@ class UserWriteSerializer(serializers.ModelSerializer):
             "phone",
             "is_active",
             "role_id",
+            "vehiculo_asignado",
         )
         extra_kwargs = {
             "first_name": {"required": True, "allow_blank": False},

@@ -8,6 +8,8 @@ from .caja_cxc_views import (
     TurnoCajaEgresoView,
     TurnoCajaListCreateView,
     UmbralDenominacionView,
+    VouchersClientesView,
+    VouchersProveedoresView,
 )
 from .reports import ReporteVentasCategoriasExcelView, ReporteVentasCategoriasView
 from .views import (
@@ -40,6 +42,10 @@ urlpatterns = [
     path("caja/turnos/<int:pk>/cerrar/", TurnoCajaCerrarView.as_view(), name="caja-turno-cerrar"),
     path("caja/umbrales/", UmbralDenominacionView.as_view(), name="caja-umbrales"),
     path("caja/alertas/", CajaAlertasView.as_view(), name="caja-alertas"),
+    path("caja/vouchers-clientes/", VouchersClientesView.as_view(), name="caja-vouchers-clientes"),
+    path("caja/vouchers-clientes/<int:pago_id>/", VouchersClientesView.as_view(), name="caja-vouchers-clientes-detail"),
+    path("caja/vouchers-proveedores/", VouchersProveedoresView.as_view(), name="caja-vouchers-proveedores"),
+    path("caja/vouchers-proveedores/<int:pago_id>/", VouchersProveedoresView.as_view(), name="caja-vouchers-proveedores-detail"),
     path("cxc/", CxCListView.as_view(), name="cxc-list"),
     path("reportes/categorias/", ReporteVentasCategoriasView.as_view(), name="reportes-categorias"),
     path("reportes/categorias/excel/", ReporteVentasCategoriasExcelView.as_view(), name="reportes-categorias-excel"),

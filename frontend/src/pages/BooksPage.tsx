@@ -91,6 +91,9 @@ export function BooksPage() {
   const [caja, setCaja] = useState("")
   const [condicion, setCondicion] = useState("")
   const [estado, setEstado] = useState("")
+  const [desde, setDesde] = useState("")
+  const [hasta, setHasta] = useState("")
+  const [orden, setOrden] = useState<"reciente" | "antigua">("reciente")
   const [proveedores, setProveedores] = useState<ReporteMensual | null>(null)
   const [vendedores, setVendedores] = useState<ReporteMensual | null>(null)
   const [cierres, setCierres] = useState<{ total: string; cierres: CierreDiario[] } | null>(null)
@@ -131,6 +134,9 @@ export function BooksPage() {
     if (caja) params.set("caja", caja)
     if (condicion) params.set("condicion", condicion)
     if (estado) params.set("estado", estado)
+    if (desde) params.set("desde", desde)
+    if (hasta) params.set("hasta", hasta)
+    if (orden) params.set("orden", orden)
     api<Page<DocumentoVenta>>(`/api/libros/documentos/?${params.toString()}`)
       .then((next) => {
         if (!cancel) setPage(next)
@@ -141,7 +147,7 @@ export function BooksPage() {
     return () => {
       cancel = true
     }
-  }, [can, pageNumber, query, caja, condicion, estado])
+  }, [can, pageNumber, query, caja, condicion, estado, desde, hasta, orden])
 
   if (!can("contabilidad.libros")) return <Navigate to="/" replace />
 
@@ -211,6 +217,9 @@ export function BooksPage() {
       if (caja) params.set("caja", caja)
       if (condicion) params.set("condicion", condicion)
       if (estado) params.set("estado", estado)
+      if (desde) params.set("desde", desde)
+      if (hasta) params.set("hasta", hasta)
+      if (orden) params.set("orden", orden)
       const suffix = params.toString() ? `?${params.toString()}` : ""
       try {
         await downloadAuthorized(`/api/libros/documentos/excel/${suffix}`, "libro-ventas.xlsx")
@@ -251,6 +260,9 @@ export function BooksPage() {
     setCaja(String(form.get("caja") ?? ""))
     setCondicion(String(form.get("condicion") ?? ""))
     setEstado(String(form.get("estado") ?? ""))
+    setDesde(String(form.get("desde") ?? ""))
+    setHasta(String(form.get("hasta") ?? ""))
+    setOrden((String(form.get("orden") ?? "reciente") as "reciente" | "antigua"))
     setPageNumber(1)
   }
 
@@ -364,6 +376,21 @@ export function BooksPage() {
             <option value="">Todos</option>
             <option value="VIGENTE">Vigente</option>
             <option value="ANULADO">Anulado</option>
+          </select>
+        </label>
+        <label>
+          Desde
+          <input type="date" name="desde" defaultValue={desde} />
+        </label>
+        <label>
+          Hasta
+          <input type="date" name="hasta" defaultValue={hasta} />
+        </label>
+        <label>
+          Orden
+          <select name="orden" defaultValue={orden}>
+            <option value="reciente">Fecha más reciente</option>
+            <option value="antigua">Fecha más antigua</option>
           </select>
         </label>
         <button type="submit" className="button">

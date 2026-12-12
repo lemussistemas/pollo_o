@@ -1,3 +1,4 @@
+import type { AnularCompensarPayload } from "../components/AnularCompensarModal.tsx"
 import { useEffect, useState } from "react"
 import type { FormEvent } from "react"
 import { Navigate } from "react-router-dom"
@@ -163,13 +164,13 @@ export function RouteInvoicePage() {
     }
   }
 
-  async function anular(facturaId: number, motivo: string) {
+  async function anular(facturaId: number, payload: AnularCompensarPayload) {
     setError("")
     setNotice("")
     try {
       const saved = await api<Dia>(`/api/facturacion/ruta/${facturaId}/anular/`, {
         method: "POST",
-        body: JSON.stringify({ motivo }),
+        body: JSON.stringify(payload),
       })
       setDia(saved)
       setNotice("La factura quedó anulada y el producto volvió al vehículo.")

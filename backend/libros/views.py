@@ -101,6 +101,11 @@ def _documentos(params):
         queryset = queryset.filter(fecha__gte=params["desde"])
     if params.get("hasta"):
         queryset = queryset.filter(fecha__lte=params["hasta"])
+    orden = params.get("orden", "").strip().lower()
+    if orden == "antigua":
+        queryset = queryset.order_by("fecha", "id")
+    else:
+        queryset = queryset.order_by("-fecha", "-id")
     return queryset
 
 

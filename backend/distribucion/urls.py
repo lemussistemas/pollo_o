@@ -7,6 +7,7 @@ from .liquidacion_views import (
 )
 from .views import (
     AprobarChequeoSalidaView,
+    CargaDecidirSalidaView,
     CargaLineaCreateView,
     CargaListCreateView,
     ChequeosResumenView,
@@ -16,6 +17,8 @@ from .views import (
     RutaListCreateView,
     VehiculoDetailView,
     VehiculoListView,
+    VehiculoMantenimientoView,
+    VehiculoRestablecerView,
 )
 from .views_workflow import (
     CargaFinalizarRutaView,
@@ -30,12 +33,15 @@ from .views_workflow import (
 urlpatterns = [
     path("distribucion/vehiculos/", VehiculoListView.as_view(), name="vehiculos"),
     path("distribucion/vehiculos/<int:pk>/", VehiculoDetailView.as_view(), name="vehiculo-detail"),
+    path("distribucion/vehiculos/<int:pk>/restablecer/", VehiculoRestablecerView.as_view(), name="vehiculo-restablecer"),
+    path("distribucion/vehiculos/<int:pk>/mantenimiento/", VehiculoMantenimientoView.as_view(), name="vehiculo-mantenimiento"),
     path("distribucion/rutas/", RutaListCreateView.as_view(), name="distribucion-rutas"),
     path("distribucion/rutas/<int:pk>/", RutaDetailView.as_view(), name="distribucion-ruta-detail"),
     path("distribucion/chequeos/", ChequeosResumenView.as_view(), name="distribucion-chequeos"),
     path("distribucion/cargas/", CargaListCreateView.as_view(), name="cargas"),
     path("distribucion/cargas/<int:carga_id>/lineas/", CargaLineaCreateView.as_view(), name="carga-lineas"),
     path("distribucion/cargas/<int:carga_id>/aprobar-salida/", AprobarChequeoSalidaView.as_view(), name="carga-aprobar-salida"),
+    path("distribucion/cargas/<int:carga_id>/decidir-salida/", CargaDecidirSalidaView.as_view(), name="carga-decidir-salida"),
     path("distribucion/cargas/<int:carga_id>/finalizar-ruta/", CargaFinalizarRutaView.as_view(), name="carga-finalizar-ruta"),
     path("distribucion/cargas/<int:carga_id>/liquidar/", CargaLiquidarView.as_view(), name="carga-liquidar"),
     path("distribucion/liquidaciones/<int:pk>/decidir/", LiquidacionDecidirView.as_view(), name="liquidacion-decidir"),

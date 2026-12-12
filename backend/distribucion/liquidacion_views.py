@@ -398,4 +398,73 @@ class GerenciaPendientesView(APIView):
                 }
             )
 
+        # 6. Cargas de camiones pendientes de aprobación de salida por Gerencia
+        for carga in (
+            Carga.objects.filter(estado=EstadoCarga.PENDIENTE_APROBACION)
+            .select_related("vehiculo__vendedor", "creado_por")
+            .prefetch_related("lineas__producto")
+            .order_by("creado_en")
+        ):
+            vendedor = carga.vehiculo.vendedor
+            lineas_carga = list(carga.lineas.all())
+            items.append(
+                {
+                    "tipo": "carga_pendiente_salida",
+                    "id": carga.id,
+                    "vehiculo_id": carga.vehiculo_id,
+                    "vehiculo_nombre": carga.vehiculo.nombre,
+                    "titulo": f"Salida a ruta pendiente · {carga.vehiculo.nombre}",
+                    "solicitante": (
+                        (vendedor.get_full_name().strip() or vendedor.username)
+                        if vendedor
+                        else (
+                            carga.creado_por.get_full_name().strip() or carga.creado_por.username
+                            if carga.creado_por_id
+                            else "Bodega"
+                        )
+                    ),
+                    "fecha": carga.fecha.isoformat(),
+                    "creado_en": carga.creado_en.isoformat(),
+                    "resumen": f"Ruta asignada: {carga.ruta_autorizada or carga.vehiculo.ruta_predeterminada} · {len(lineas_carga)} producto(s) cargados",
+                    "observaciones": carga.nota,
+                    "ruta_solicitada": carga.ruta_autorizada or carga.vehiculo.ruta_predeterminada,
+                    "lineas": [
+                        {
+                            "producto_id": l.producto_id,
+                            "producto_nombre": l.producto.nombre,
+                            "unidad": l.producto.unidad,
+                            "cantidad_solicitada": f"{l.cantidad:.3f}",
+                        }
+                        for l in lineas_carga
+                    ],
+                }
+            )
+
+        # 7. Alertas prioritarias de vehículos detenidos (+24 horas) que NO están en mantenimiento
+        from .models import Vehiculo
+        from .workflow import estado_unico_vehiculo
+
+        for v in Vehiculo.objects.filter(activo=True, en_mantenimiento=False).select_related("vendedor"):
+            st = estado_unico_vehiculo(v)
+            if st.get("alerta_24h"):
+                vendedor = v.vendedor
+                horas = st.get("horas_en_estado", 24.0)
+                items.append(
+                    {
+                        "tipo": "vehiculo_detenido_24h",
+                        "id": v.id,
+                        "vehiculo_id": v.id,
+                        "vehiculo_nombre": v.nombre,
+                        "titulo": f"Alerta +24h · {v.nombre} detenido",
+                        "solicitante": (vendedor.get_full_name().strip() or vendedor.username) if vendedor else "Sin asignar",
+                        "fecha": (st.get("estado_desde") or "")[:10],
+                        "creado_en": st.get("estado_desde") or timezone.now().isoformat(),
+                        "resumen": f"Estado actual: {st['etiqueta']} · Tiempo transcurrido: {horas:.1f} horas (+24h)",
+                        "observaciones": "Este vehículo lleva más de 24 horas en un estado intermedio o activo y no está marcado en mantenimiento.",
+                        "estado_flota": st["codigo"],
+                        "estado_flota_label": st["etiqueta"],
+                        "horas_en_estado": horas,
+                    }
+                )
+
         return Response({"is_gerencia": True, "count": len(items), "items": items})

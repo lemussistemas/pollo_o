@@ -4,6 +4,7 @@ import { Navigate } from "react-router-dom"
 
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import { Modal } from "../components/Modal.tsx"
 import type { Categoria, Paginated, Producto } from "../types.ts"
 
 type NivelPrecio = {
@@ -68,6 +69,7 @@ type ImportPreview = {
 
 const EMPTY_FORM = {
   codigo: "",
+  codigo_barra: "",
   nombre: "",
   categoria_id: "",
   unidad: "unidad",
@@ -209,6 +211,7 @@ export function ProductsPage() {
     setEditing(prod)
     setForm({
       codigo: prod.codigo || "",
+      codigo_barra: (prod as { codigo_barra?: string }).codigo_barra || "",
       nombre: prod.nombre,
       categoria_id: prod.categoria_id ? String(prod.categoria_id) : "",
       unidad: prod.unidad,
@@ -482,20 +485,13 @@ export function ProductsPage() {
 
       {tab === "catalogo" ? (
         <div className="stack">
-          {showForm && canManage ? (
-            <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Edición de artículo">
-              <div className="modal-window">
-                <div className="modal-titlebar">
-                  <div className="modal-titlebar-left">
-                    <span className="modal-editing-badge">En edición</span>
-                    <h2>{editing ? `Editar artículo: ${editing.nombre}` : "Ingreso de artículo nuevo"}</h2>
-                  </div>
-                  <button type="button" className="modal-close-btn" onClick={() => setShowForm(false)}>
-                    ✕ Cerrar
-                  </button>
-                </div>
-                <div className="modal-body">
-                  <form className="stack" onSubmit={onSaveProduct}>
+          <Modal
+            open={showForm && canManage}
+            onClose={() => setShowForm(false)}
+            title={editing ? `Editar artículo: ${editing.nombre}` : "Ingreso de artículo nuevo"}
+            maxWidthClass="max-w-3xl"
+          >
+            <form className="stack" onSubmit={onSaveProduct}>
                 <div className="filter-grid">
                   <label>
                     Código exacto (dejar en blanco si aún no tiene)
@@ -503,6 +499,14 @@ export function ProductsPage() {
                       value={form.codigo}
                       onChange={(e) => setForm({ ...form, codigo: e.target.value })}
                       placeholder="Ej. 0112, 1001, 30000446"
+                    />
+                  </label>
+                  <label>
+                    Código de barras
+                    <input
+                      value={form.codigo_barra}
+                      onChange={(e) => setForm({ ...form, codigo_barra: e.target.value })}
+                      placeholder="Escanea o escribe..."
                     />
                   </label>
                   <label>
@@ -656,10 +660,7 @@ export function ProductsPage() {
                   </button>
                 </div>
               </form>
-                </div>
-              </div>
-            </div>
-          ) : null}
+          </Modal>
 
           {pricingProduct ? (
             <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Edición de precios">

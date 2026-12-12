@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { NavLink, Outlet, useLocation } from "react-router-dom"
 
+import { api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { GerenciaApprovalGate } from "./GerenciaApprovalGate.tsx"
 
@@ -8,6 +9,7 @@ export function Shell() {
   const { user, logout, can } = useAuth()
   const location = useLocation()
   const [menuOpen, setMenuOpen] = useState(false)
+  const [pendientesBodega, setPendientesBodega] = useState(0)
 
   useEffect(() => {
     setMenuOpen(false)
@@ -26,6 +28,32 @@ export function Shell() {
   const seesRoute = can("facturacion.ruta")
   const roleCode = user?.role?.code || ""
   const seesDailySummary = roleCode === "gerencia" || roleCode === "contador"
+
+  const fetchPendientesBodega = useCallback(async () => {
+    if (!seesWarehouse) return
+    try {
+      const res = await api<{ pendientes_count: number }>("/api/bodega/recepciones-pendientes/?solo_conteo=1")
+      setPendientesBodega(res.pendientes_count || 0)
+    } catch {
+      // Silencioso en el menú lateral
+    }
+  }, [seesWarehouse])
+
+  useEffect(() => {
+    if (!seesWarehouse) return
+    void fetchPendientesBodega()
+    const onChanged = () => {
+      void fetchPendientesBodega()
+    }
+    window.addEventListener("pollo:bodega-pendientes-changed", onChanged)
+    const timer = window.setInterval(() => {
+      void fetchPendientesBodega()
+    }, 30000)
+    return () => {
+      window.removeEventListener("pollo:bodega-pendientes-changed", onChanged)
+      window.clearInterval(timer)
+    }
+  }, [seesWarehouse, fetchPendientesBodega, location.pathname])
 
   return (
     <div className="shell">
@@ -89,8 +117,33 @@ export function Shell() {
             ) : null}
             {seesWarehouse ? (
               <>
-                <NavLink to="/bodega" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
-                  Bodega
+                <NavLink
+                  to="/bodega"
+                  className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}
+                  style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.4rem" }}
+                >
+                  <span>Bodega</span>
+                  {pendientesBodega > 0 ? (
+                    <span
+                      title={`${pendientesBodega} compra(s) pendiente(s) de comprobación física`}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        minWidth: "1.4rem",
+                        height: "1.3rem",
+                        padding: "0 0.4rem",
+                        borderRadius: 999,
+                        background: "#dc2626",
+                        color: "#ffffff",
+                        fontSize: "0.75rem",
+                        fontWeight: 800,
+                        lineHeight: 1,
+                      }}
+                    >
+                      {pendientesBodega}
+                    </span>
+                  ) : null}
                 </NavLink>
                 <NavLink to="/compras" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
                   Compras y CxP

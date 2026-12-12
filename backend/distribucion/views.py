@@ -82,6 +82,8 @@ class CargaListCreateView(APIView):
         write = CargaWriteSerializer(data=request.data)
         write.is_valid(raise_exception=True)
         vehicle = get_object_or_404(vehiculos_para(request.user), pk=write.validated_data["vehiculo"].pk)
+        if vehicle.en_mantenimiento:
+            raise ValidationError({"vehiculo": "Este vehículo está en mantenimiento y no puede recibir cargas ni rutas."})
         carga, created = Carga.objects.get_or_create(
             vehiculo=vehicle,
             fecha=write.validated_data["fecha"],
@@ -404,10 +406,67 @@ class ChequeosResumenView(APIView):
             if getattr(c, "retorno", None) is None and c.estado not in {"cerrada", "cancelada"}
         ]
         pendiente_salida = [
-            _resumen_carga(c)
+            {**_resumen_carga(c), "origen_pendiente": "carga"}
             for c in abiertas
             if not c.chequeo_salida_aprobado and c.estado not in {"en_ruta", "regreso_pendiente_chequeo"}
         ]
+        # Incluir solicitudes aprobadas por Gerencia pendientes de chequeo en Bodega (sin filtro de fecha)
+        from .models import EstadoSolicitudCarga, SolicitudCarga
+
+        cargas_en_pendiente = {item["id"] for item in pendiente_salida}
+        solicitudes_pend_bodega = (
+            SolicitudCarga.objects.filter(
+                vehiculo__in=vehiculos,
+                estado__in=[
+                    EstadoSolicitudCarga.APROBADA,
+                    EstadoSolicitudCarga.EN_PREPARACION,
+                    EstadoSolicitudCarga.PENDIENTE_CHEQUEO_BODEGA,
+                    EstadoSolicitudCarga.LISTA_PARA_SALIDA,
+                ],
+            )
+            .select_related("vehiculo", "vendedor")
+            .prefetch_related("lineas__producto")
+            .order_by("-fecha_solicitada", "-id")
+        )
+        for sol in solicitudes_pend_bodega:
+            if sol.carga_id and sol.carga_id in cargas_en_pendiente:
+                continue
+            lineas_sol = [
+                {
+                    "id": l.id,
+                    "producto_nombre": l.producto.nombre,
+                    "unidad": l.producto.unidad,
+                    "lote": "",
+                    "cantidad": f"{(l.cantidad_aprobada if l.cantidad_aprobada is not None else l.cantidad_solicitada):.3f}",
+                    "despachado": "0.000",
+                    "pendiente": f"{(l.cantidad_aprobada if l.cantidad_aprobada is not None else l.cantidad_solicitada):.3f}",
+                }
+                for l in sol.lineas.all()
+            ]
+            total_u = sum(
+                (l.cantidad_aprobada if l.cantidad_aprobada is not None else l.cantidad_solicitada)
+                for l in sol.lineas.all()
+            )
+            pendiente_salida.append(
+                {
+                    "id": sol.id,
+                    "solicitud_id": sol.id,
+                    "origen_pendiente": "solicitud",
+                    "codigo": sol.codigo,
+                    "vehiculo_id": sol.vehiculo_id,
+                    "vehiculo_nombre": sol.vehiculo.nombre,
+                    "vendedor_nombre": sol.vendedor.get_full_name().strip() or sol.vendedor.username,
+                    "fecha": sol.fecha_solicitada.isoformat(),
+                    "estado": sol.estado,
+                    "estado_operativo": "pendiente_salida",
+                    "estado_operativo_label": "Aprobada · Pendiente bodega",
+                    "chequeo_salida_aprobado": False,
+                    "total_unidades": f"{total_u:.3f}",
+                    "lineas_count": len(lineas_sol),
+                    "lineas": lineas_sol,
+                    "ruta_autorizada": sol.ruta_aprobada or sol.ruta_solicitada,
+                }
+            )
         en_ruta = [
             _resumen_carga(c)
             for c in abiertas
@@ -424,6 +483,7 @@ class ChequeosResumenView(APIView):
         ruta_db = {r.codigo: r.nombre for r in Ruta.objects.all()}
         ruta_label_map = {"olanchito": "Olanchito", "valle_arriba": "Valle Arriba", **ruta_db}
         flota = []
+        alertas_detenidos = []
         for v in vehiculos:
             st = estado_unico_vehiculo(v)
             flota.append(
@@ -440,15 +500,31 @@ class ChequeosResumenView(APIView):
                     "vendedor_id": v.vendedor_id,
                     "vendedor_nombre": (v.vendedor.get_full_name().strip() or v.vendedor.username) if v.vendedor else "Sin asignar",
                     "disponible": st["codigo"] == "disponible",
+                    "en_mantenimiento": v.en_mantenimiento,
+                    "motivo_mantenimiento": st.get("motivo_mantenimiento", ""),
                     "estado_flota": st["codigo"],
                     "estado_flota_label": st["etiqueta"],
                     "estado_color": st["color"],
+                    "estado_desde": st.get("estado_desde"),
+                    "horas_en_estado": st.get("horas_en_estado", 0.0),
+                    "alerta_24h": st.get("alerta_24h", False),
                     "carga_activa_id": st["carga_id"],
                     "solicitud_activa_id": st["solicitud_id"],
                     "hora_salida": st["hora_salida"],
                     "hora_regreso": st["hora_regreso"],
                 }
             )
+            if st.get("alerta_24h") and not v.en_mantenimiento:
+                alertas_detenidos.append(
+                    {
+                        "vehiculo_id": v.id,
+                        "vehiculo_nombre": v.nombre,
+                        "estado_flota": st["codigo"],
+                        "estado_flota_label": st["etiqueta"],
+                        "horas_en_estado": st.get("horas_en_estado", 0.0),
+                        "estado_desde": st.get("estado_desde"),
+                    }
+                )
 
         # Filtered recent movements across ALL trucks & dates by default
         mov_qs = cargas_qs
@@ -481,6 +557,7 @@ class ChequeosResumenView(APIView):
                 "en_ruta": en_ruta,
                 "pendiente_regreso": pendiente_regreso,
                 "flota": flota,
+                "alertas_vehiculos_detenidos": alertas_detenidos,
                 "vendedores": vendedores_lista,
                 "ultimos_movimientos": ultimos,
             }
@@ -491,46 +568,112 @@ class AprobarChequeoSalidaView(APIView):
     permission_classes = [IsAuthenticated, require_access("distribucion.carga", "operate")]
 
     def post(self, request, carga_id):
+        from django.db import transaction
         from django.utils import timezone
         from .models import EstadoCarga
         from .workflow import registrar_transicion
 
-        carga = get_object_or_404(
-            Carga.objects.filter(vehiculo__in=vehiculos_para(request.user)).select_related("vehiculo__vendedor", "retorno"),
-            pk=carga_id,
-        )
-        if getattr(carga, "retorno", None) is not None:
-            raise ValidationError({"detail": "Esta carga ya fue cerrada con retorno."})
-        if not carga.lineas.exists():
-            raise ValidationError({"detail": "No se puede aprobar salida de una carga sin productos."})
+        with transaction.atomic():
+            carga = get_object_or_404(
+                Carga.objects.select_for_update()
+                .filter(vehiculo__in=vehiculos_para(request.user))
+                .select_related("vehiculo__vendedor", "retorno"),
+                pk=carga_id,
+            )
+            if carga.vehiculo.en_mantenimiento:
+                raise ValidationError({"detail": "Este vehículo está en mantenimiento y no puede salir a ruta."})
+            if getattr(carga, "retorno", None) is not None:
+                raise ValidationError({"detail": "Esta carga ya fue cerrada con retorno."})
+            if not carga.lineas.exists():
+                raise ValidationError({"detail": "No se puede aprobar salida de una carga sin productos."})
 
-        estado_anterior = carga.estado
-        carga.chequeo_salida_aprobado = True
-        carga.chequeo_salida_por = request.user
-        carga.chequeo_salida_en = timezone.now()
-        carga.estado = EstadoCarga.EN_RUTA
-        if not carga.ruta_autorizada:
-            carga.ruta_autorizada = carga.vehiculo.ruta_predeterminada
-        carga.save(
-            update_fields=[
-                "chequeo_salida_aprobado",
-                "chequeo_salida_por",
-                "chequeo_salida_en",
-                "estado",
-                "ruta_autorizada",
-            ]
-        )
-        registrar_transicion(
-            entidad="carga",
-            entidad_id=carga.id,
-            estado_anterior=estado_anterior,
-            estado_nuevo=EstadoCarga.EN_RUTA,
-            usuario=request.user,
-            origen="web",
-            observaciones="Chequeo de salida aprobado por bodega.",
-        )
+            estado_anterior = carga.estado
+            carga.chequeo_salida_aprobado = True
+            carga.chequeo_salida_por = request.user
+            carga.chequeo_salida_en = timezone.now()
+            carga.estado = EstadoCarga.EN_RUTA
+            if not carga.ruta_autorizada:
+                carga.ruta_autorizada = carga.vehiculo.ruta_predeterminada
+            carga.save(
+                update_fields=[
+                    "chequeo_salida_aprobado",
+                    "chequeo_salida_por",
+                    "chequeo_salida_en",
+                    "estado",
+                    "ruta_autorizada",
+                ]
+            )
+            registrar_transicion(
+                entidad="carga",
+                entidad_id=carga.id,
+                estado_anterior=estado_anterior,
+                estado_nuevo=EstadoCarga.EN_RUTA,
+                usuario=request.user,
+                origen="web",
+                observaciones="Chequeo de salida aprobado por bodega.",
+            )
         carga = Carga.objects.select_related("vehiculo__vendedor", "retorno", "regreso_declarado_por").prefetch_related("lineas__producto", "lineas__repartos").get(pk=carga.pk)
         return Response({"status": "aprobada", "carga": _resumen_carga(carga)})
+
+
+class CargaDecidirSalidaView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, carga_id):
+        from .workflow import WorkflowError, decidir_salida_carga
+
+        if not _es_gerencia(request.user):
+            raise PermissionDenied("Solo Gerencia puede aprobar o rechazar la salida de camiones.")
+        carga = get_object_or_404(Carga.objects.select_related("vehiculo"), pk=carga_id)
+        decision = (request.data.get("decision") or "").strip().lower()
+        motivo = (request.data.get("motivo") or request.data.get("comentario") or "").strip()
+        try:
+            carga = decidir_salida_carga(carga=carga, decision=decision, usuario=request.user, motivo=motivo)
+        except WorkflowError as exc:
+            raise ValidationError({"detail": exc.message}) from exc
+        return Response({"id": carga.id, "estado": carga.estado})
+
+
+class VehiculoRestablecerView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        from .workflow import estado_unico_vehiculo, restablecer_vehiculo_disponible
+
+        if not _es_gerencia(request.user):
+            raise PermissionDenied("Solo Gerencia puede restablecer un vehículo a Disponible.")
+        vehiculo = get_object_or_404(Vehiculo, pk=pk)
+        motivo = (request.data.get("motivo") or "Cancelación operativa por Gerencia").strip()
+        vehiculo = restablecer_vehiculo_disponible(vehiculo=vehiculo, usuario=request.user, motivo=motivo)
+        return Response({"id": vehiculo.id, "estado": estado_unico_vehiculo(vehiculo)})
+
+
+class VehiculoMantenimientoView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        from django.db import transaction
+        from django.utils import timezone
+        from .workflow import estado_unico_vehiculo
+
+        if not _es_gerencia(request.user):
+            raise PermissionDenied("Solo Gerencia puede cambiar el estado de mantenimiento de un vehículo.")
+        en_mant = bool(request.data.get("en_mantenimiento"))
+        motivo = (request.data.get("motivo") or "").strip()[:240]
+        with transaction.atomic():
+            vehiculo = get_object_or_404(Vehiculo.objects.select_for_update(), pk=pk)
+            vehiculo.en_mantenimiento = en_mant
+            vehiculo.motivo_mantenimiento = motivo if en_mant else ""
+            vehiculo.mantenimiento_desde = timezone.now() if en_mant else None
+            vehiculo.save(update_fields=["en_mantenimiento", "motivo_mantenimiento", "mantenimiento_desde"])
+        return Response(
+            {
+                "id": vehiculo.id,
+                "en_mantenimiento": vehiculo.en_mantenimiento,
+                "motivo_mantenimiento": vehiculo.motivo_mantenimiento,
+                "estado": estado_unico_vehiculo(vehiculo),
+            }
+        )
 
 
 def _es_gerencia(user):

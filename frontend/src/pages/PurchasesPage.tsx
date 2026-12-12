@@ -1,7 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react"
-import type { FormEvent } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import type { ChangeEvent, FormEvent } from "react"
 
 import { ApiError, api } from "../api.ts"
+import { VouchersBancosPanel } from "../components/VouchersBancosPanel.tsx"
+import { BANCOS_HONDURAS, TIPOS_PAGO_BANCO } from "../constants/bancos.ts"
+import { Modal } from "../components/Modal.tsx"
+import { SearchableSelect } from "../components/SearchableSelect.tsx"
 import { formatMoneyBlur, sanitizeMoneyInput } from "../money.ts"
 
 type Proveedor = {
@@ -31,6 +35,13 @@ type CompraItem = {
   condicion_pago: string
   condicion_label: string
   ubicacion_nombre: string
+  estado: string
+  estado_label: string
+  pendiente_bodega: boolean
+  cestas_facturadas: number
+  cestas_recibidas: number | null
+  tiene_discrepancias: boolean
+  aprobada_con_anomalias: boolean
   subtotal: string
   impuesto: string
   total: string
@@ -42,6 +53,7 @@ type CompraItem = {
 }
 
 type ComprasPayload = {
+  pendientes_bodega_count: number
   compras: CompraItem[]
   proveedores: Proveedor[]
   ubicaciones: { id: number; nombre: string; tipo: string }[]
@@ -54,6 +66,55 @@ type ComprasPayload = {
     tasa_impuesto: string
     costo_ultimo: string
   }[]
+}
+
+type DraftLinea = {
+  producto_id: number | null
+  codigo_extraido?: string
+  descripcion_extraida?: string
+  nombre: string
+  unidad: string
+  tasa: number
+  cantidad: string
+  unidades_facturadas: string
+  peso_libras_facturado: string
+  costo_unitario: string
+  lote: string
+  fecha_vencimiento: string
+}
+
+type GeminiAnalizarResponse = {
+  configured: boolean
+  ok: boolean
+  message: string
+  datos: {
+    proveedor: string
+    proveedor_rtn: string
+    proveedor_id: number | null
+    numero_factura: string
+    fecha: string
+    condicion_pago: string
+    cestas: number
+    total_factura: string | null
+    nota: string
+    lineas: {
+      codigo: string
+      descripcion: string
+      producto_id: number | null
+      producto_nombre: string
+      producto_unidad: string
+      tasa_impuesto: string
+      encontrado_en_catalogo: boolean
+      unidades: string
+      peso_libras: string
+      cantidad: string
+      lote: string
+      fecha_vencimiento: string
+      costo_unitario: string
+      total_linea: string
+    }[]
+  } | null
+  anomalias: string[]
 }
 
 type CxPPayload = {
@@ -88,29 +149,29 @@ export function PurchasesPage() {
   const prodRef = useRef<HTMLSelectElement>(null)
   const cantRef = useRef<HTMLInputElement>(null)
   const costoRef = useRef<HTMLInputElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const [provId, setProvId] = useState("")
   const [numFactura, setNumFactura] = useState("")
   const [fechaCompra, setFechaCompra] = useState(() => new Date().toISOString().slice(0, 10))
   const [condicion, setCondicion] = useState("credito")
   const [ubicacionId, setUbicacionId] = useState("")
+  const [cestasFacturadas, setCestasFacturadas] = useState("0")
+  const [totalFacturaDeclarado, setTotalFacturaDeclarado] = useState("")
   const [notaCompra, setNotaCompra] = useState("")
   const [selProd, setSelProd] = useState("")
   const [selCant, setSelCant] = useState("")
+  const [selUnidades, setSelUnidades] = useState("")
+  const [selPesoLb, setSelPesoLb] = useState("")
   const [selCosto, setSelCosto] = useState("")
   const [selLote, setSelLote] = useState("")
   const [selVence, setSelVence] = useState("")
-  const [lineas, setLineas] = useState<
-    {
-      producto_id: number
-      nombre: string
-      unidad: string
-      tasa: number
-      cantidad: string
-      costo_unitario: string
-      lote: string
-      fecha_vencimiento: string
-    }[]
-  >([])
+  const [lineas, setLineas] = useState<DraftLinea[]>([])
+
+  // Lectura IA (Gemini 2.5 Flash) y anomalías
+  const [scanningAi, setScanningAi] = useState(false)
+  const [aiStatus, setAiStatus] = useState<{ tone: "info" | "warn" | "ok"; text: string } | null>(null)
+  const [aiProvSugerido, setAiProvSugerido] = useState("")
+  const [guardarBajoResponsabilidad, setGuardarBajoResponsabilidad] = useState(false)
 
   // Modal: Nuevo proveedor
   const [showProvModal, setShowProvModal] = useState(false)
@@ -125,6 +186,10 @@ export function PurchasesPage() {
   const [abonoTarget, setAbonoTarget] = useState<CompraItem | null>(null)
   const [abonoMonto, setAbonoMonto] = useState("")
   const [abonoForma, setAbonoForma] = useState("transferencia")
+  const [abonoBanco, setAbonoBanco] = useState("atlantida")
+  const [compraSearch, setCompraSearch] = useState("")
+  const [compraProveedor, setCompraProveedor] = useState("")
+  const [compraOrden, setCompraOrden] = useState<"recientes" | "deuda_desc" | "deuda_asc">("recientes")
   const [abonoRef, setAbonoRef] = useState("")
 
   const loadAll = useCallback(async () => {
@@ -150,16 +215,20 @@ export function PurchasesPage() {
 
   const lineaListaParaAgregar = Boolean(data && selProd && Number(selCant) > 0 && Number(selCosto) > 0)
 
-  function buildPendingLinea() {
+  function buildPendingLinea(): DraftLinea | null {
     if (!data || !selProd || Number(selCant) <= 0 || Number(selCosto) <= 0) return null
     const p = data.productos.find((x) => String(x.id) === selProd)
     if (!p) return null
+    const unidadesVal = selUnidades || (p.unidad !== "libra" ? selCant : "0")
+    const pesoVal = selPesoLb || (p.unidad === "libra" ? selCant : "0")
     return {
       producto_id: p.id,
       nombre: p.nombre,
       unidad: p.unidad,
       tasa: Number(p.tasa_impuesto || 0),
       cantidad: selCant,
+      unidades_facturadas: unidadesVal,
+      peso_libras_facturado: pesoVal,
       costo_unitario: selCosto,
       lote: selLote,
       fecha_vencimiento: selVence,
@@ -173,10 +242,197 @@ export function PurchasesPage() {
     setCompraError("")
     setSelProd("")
     setSelCant("")
+    setSelUnidades("")
+    setSelPesoLb("")
     setSelCosto("")
     setSelLote("")
     setSelVence("")
   }
+
+  function assignCatalogProductToLine(idx: number, prodIdStr: string) {
+    if (!data) return
+    const p = data.productos.find((x) => String(x.id) === prodIdStr)
+    if (!p) return
+    setLineas((prev) =>
+      prev.map((l, i) => {
+        if (i !== idx) return l
+        const nextCant =
+          p.unidad === "libra" && Number(l.peso_libras_facturado) > 0
+            ? l.peso_libras_facturado
+            : Number(l.unidades_facturadas) > 0
+              ? l.unidades_facturadas
+              : l.cantidad
+        return {
+          ...l,
+          producto_id: p.id,
+          nombre: p.nombre,
+          unidad: p.unidad,
+          tasa: Number(p.tasa_impuesto || 0),
+          cantidad: nextCant,
+          costo_unitario: Number(l.costo_unitario) > 0 ? l.costo_unitario : String(Number(p.costo_ultimo || 0) || ""),
+        }
+      }),
+    )
+  }
+
+  async function onUploadFacturaAi(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0]
+    event.target.value = ""
+    if (!file) return
+
+    setScanningAi(true)
+    setCompraError("")
+    setAiStatus(null)
+    setGuardarBajoResponsabilidad(false)
+    try {
+      const formData = new FormData()
+      formData.append("archivo", file)
+      const res = await api<GeminiAnalizarResponse>("/api/compras/analizar-factura/", {
+        method: "POST",
+        body: formData,
+      })
+
+      if (!res.configured || !res.ok || !res.datos) {
+        setAiStatus({
+          tone: "warn",
+          text: res.message || "No se pudo leer la factura automáticamente. Continúa con la captura manual.",
+        })
+        return
+      }
+
+      const d = res.datos
+      setAiProvSugerido(d.proveedor || "")
+      if (d.proveedor_id) setProvId(String(d.proveedor_id))
+      if (d.numero_factura) setNumFactura(d.numero_factura)
+      if (d.fecha) setFechaCompra(d.fecha)
+      if (d.condicion_pago === "contado" || d.condicion_pago === "credito") {
+        setCondicion(d.condicion_pago)
+      }
+      setCestasFacturadas(String(d.cestas ?? 0))
+      setTotalFacturaDeclarado(d.total_factura ?? "")
+      if (d.nota) setNotaCompra(d.nota)
+
+      if (d.lineas.length > 0) {
+        setLineas(
+          d.lineas.map((l) => ({
+            producto_id: l.producto_id,
+            codigo_extraido: l.codigo,
+            descripcion_extraida: l.descripcion,
+            nombre: l.producto_nombre || l.descripcion || l.codigo || "Producto sin identificar",
+            unidad: l.producto_unidad || "unidad",
+            tasa: Number(l.tasa_impuesto || 0),
+            cantidad: l.cantidad || l.peso_libras || l.unidades || "",
+            unidades_facturadas: l.unidades || "0",
+            peso_libras_facturado: l.peso_libras || "0",
+            costo_unitario: l.costo_unitario || "",
+            lote: l.lote || "",
+            fecha_vencimiento: l.fecha_vencimiento || "",
+          })),
+        )
+      }
+
+      setAiStatus({
+        tone: "ok",
+        text: res.message || "Factura leída con Gemini 2.5 Flash. Revisa los datos pre-llenados antes de guardar.",
+      })
+    } catch (cause: unknown) {
+      setAiStatus({
+        tone: "warn",
+        text:
+          cause instanceof ApiError
+            ? `${cause.message} Puedes continuar con la captura manual.`
+            : "No se pudo completar la lectura automática. Continúa con la captura manual.",
+      })
+    } finally {
+      setScanningAi(false)
+    }
+  }
+
+  const sumaLineasCalculada = useMemo(() => {
+    return lineas.reduce((acc, l) => {
+      const cant = Number(l.cantidad || 0)
+      const costo = Number(l.costo_unitario || 0)
+      const base = cant * costo
+      const imp = base * ((l.tasa || 0) / 100)
+      return acc + base + imp
+    }, 0)
+  }, [lineas])
+
+  const anomaliasDetectadas = useMemo(() => {
+    const lista: { tipo: "bloqueante" | "advertencia"; mensaje: string }[] = []
+
+    if (!provId) {
+      lista.push({
+        tipo: "bloqueante",
+        mensaje: aiProvSugerido
+          ? `Campo obligatorio incompleto: proveedor "${aiProvSugerido}" no encontrado en el catálogo. Selecciónalo manualmente.`
+          : "Campo obligatorio incompleto: falta seleccionar el Proveedor.",
+      })
+    }
+    if (!numFactura.trim()) {
+      lista.push({
+        tipo: "bloqueante",
+        mensaje: "Campo obligatorio incompleto: falta ingresar el Número de factura o guía.",
+      })
+    }
+    if (!fechaCompra) {
+      lista.push({
+        tipo: "bloqueante",
+        mensaje: "Campo obligatorio incompleto: falta la Fecha de la factura.",
+      })
+    } else {
+      const hoy = new Date()
+      hoy.setHours(0, 0, 0, 0)
+      const [y, m, d] = fechaCompra.split("-").map(Number)
+      if (y && m && d) {
+        const f = new Date(y, m - 1, d)
+        const diffDays = Math.round((f.getTime() - hoy.getTime()) / (1000 * 60 * 60 * 24))
+        if (diffDays > 0) {
+          lista.push({
+            tipo: "advertencia",
+            mensaje: `Fecha futura detectada (${fmtDate(fechaCompra)}): es ${diffDays} día(s) posterior a hoy.`,
+          })
+        } else if (diffDays < -90) {
+          lista.push({
+            tipo: "advertencia",
+            mensaje: `Fecha muy antigua detectada (${fmtDate(fechaCompra)}): tiene ${Math.abs(diffDays)} días de antigüedad.`,
+          })
+        }
+      }
+    }
+
+    lineas.forEach((l, idx) => {
+      if (!l.producto_id) {
+        lista.push({
+          tipo: "bloqueante",
+          mensaje: `Línea ${idx + 1}: código/producto no encontrado en catálogo (${l.codigo_extraido || l.descripcion_extraida || l.nombre}). Asígnalo a un producto del catálogo o quita la línea.`,
+        })
+      }
+      if (Number(l.cantidad || 0) <= 0 || Number(l.costo_unitario || 0) <= 0) {
+        lista.push({
+          tipo: "bloqueante",
+          mensaje: `Línea ${idx + 1} (${l.nombre}): cantidad o costo unitario incompleto o igual a cero.`,
+        })
+      }
+    })
+
+    if (totalFacturaDeclarado.trim() !== "") {
+      const esperado = Number(totalFacturaDeclarado)
+      if (!Number.isNaN(esperado) && esperado > 0 && lineas.length > 0) {
+        const diff = Math.abs(sumaLineasCalculada - esperado)
+        if (diff > 0.05) {
+          lista.push({
+            tipo: "advertencia",
+            mensaje: `Diferencia matemática: la suma de líneas (${money(sumaLineasCalculada)}) no coincide con el total de la factura (${money(esperado)}) — diferencia de ${money(diff)}.`,
+          })
+        }
+      }
+    }
+
+    return lista
+  }, [provId, aiProvSugerido, numFactura, fechaCompra, lineas, totalFacturaDeclarado, sumaLineasCalculada])
+
+  const tieneAdvertenciasAnomalia = anomaliasDetectadas.some((a) => a.tipo === "advertencia")
 
   async function onCreateCompra(e: FormEvent) {
     e.preventDefault()
@@ -199,6 +455,8 @@ export function PurchasesPage() {
       setLineas(lineasFinales)
       setSelProd("")
       setSelCant("")
+      setSelUnidades("")
+      setSelPesoLb("")
       setSelCosto("")
       setSelLote("")
       setSelVence("")
@@ -209,6 +467,27 @@ export function PurchasesPage() {
       if (!selProd) prodRef.current?.focus()
       else if (Number(selCant) <= 0) cantRef.current?.focus()
       else costoRef.current?.focus()
+      return
+    }
+
+    const sinCatalogo = lineasFinales.findIndex((l) => !l.producto_id)
+    if (sinCatalogo !== -1) {
+      setCompraError(
+        `La línea ${sinCatalogo + 1} no tiene un producto asignado del catálogo. Selecciónalo en la tabla o quita la línea.`,
+      )
+      return
+    }
+
+    const invalida = lineasFinales.findIndex((l) => Number(l.cantidad || 0) <= 0 || Number(l.costo_unitario || 0) <= 0)
+    if (invalida !== -1) {
+      setCompraError(`La línea ${invalida + 1} requiere cantidad y costo unitario mayores que cero.`)
+      return
+    }
+
+    if (tieneAdvertenciasAnomalia && !guardarBajoResponsabilidad) {
+      setCompraError(
+        'Se detectaron anomalías en la factura. Corrige los datos o marca "Guardar de todos modos bajo mi responsabilidad" para continuar.',
+      )
       return
     }
 
@@ -224,21 +503,35 @@ export function PurchasesPage() {
           fecha: fechaCompra,
           condicion_pago: condicion,
           ubicacion_destino_id: Number(ubicacionId),
+          cestas_facturadas: Number(cestasFacturadas || 0),
+          total_factura_declarado: totalFacturaDeclarado.trim() ? totalFacturaDeclarado.trim() : null,
+          anomalias_detectadas: anomaliasDetectadas.map((a) => a.mensaje),
+          aprobada_con_anomalias: tieneAdvertenciasAnomalia && guardarBajoResponsabilidad,
           nota: notaCompra,
           lineas: lineasFinales.map((l) => ({
             producto_id: l.producto_id,
             cantidad: l.cantidad,
+            unidades_facturadas: l.unidades_facturadas || "0",
+            peso_libras_facturado: l.peso_libras_facturado || "0",
             costo_unitario: l.costo_unitario,
             lote: l.lote,
             fecha_vencimiento: l.fecha_vencimiento || null,
           })),
         }),
       })
-      setSuccess("Compra recibida en inventario y registrada correctamente.")
+      setSuccess(
+        "Compra registrada en estado 'Pendiente de comprobación en Bodega'. El stock se habilitará al confirmar la recepción física en Bodega.",
+      )
       setShowCompraModal(false)
       setNumFactura("")
+      setCestasFacturadas("0")
+      setTotalFacturaDeclarado("")
       setNotaCompra("")
       setLineas([])
+      setAiStatus(null)
+      setAiProvSugerido("")
+      setGuardarBajoResponsabilidad(false)
+      window.dispatchEvent(new Event("pollo:bodega-pendientes-changed"))
       await loadAll()
     } catch (cause: unknown) {
       setError(cause instanceof ApiError ? cause.message : "No se pudo registrar la compra.")
@@ -290,6 +583,7 @@ export function PurchasesPage() {
         body: JSON.stringify({
           monto: abonoMonto,
           forma_pago: abonoForma,
+          banco: abonoForma === "efectivo" ? "" : abonoBanco,
           referencia: abonoRef,
         }),
       })
@@ -338,6 +632,10 @@ export function PurchasesPage() {
           <p className="kpi-value">{money(cxp?.total_vencido ?? 0)}</p>
         </div>
         <div className="kpi-box kpi-gold">
+          <p className="kpi-label">Pendientes en Bodega</p>
+          <p className="kpi-value">{data?.pendientes_bodega_count ?? 0}</p>
+        </div>
+        <div className="kpi-box">
           <p className="kpi-label">Proveedores activos</p>
           <p className="kpi-value">{data?.proveedores.length ?? 0}</p>
         </div>
@@ -358,6 +656,38 @@ export function PurchasesPage() {
       {tab === "compras" ? (
         <section className="panel">
           <h2>Historial de compras y recepciones</h2>
+          <div className="filter-grid" style={{ marginBottom: "0.75rem" }}>
+            <label>
+              Buscar factura o proveedor
+              <input
+                value={compraSearch}
+                onChange={(e) => setCompraSearch(e.target.value)}
+                placeholder="# Factura o proveedor..."
+              />
+            </label>
+            <label>
+              Proveedor
+              <select value={compraProveedor} onChange={(e) => setCompraProveedor(e.target.value)}>
+                <option value="">Todos los proveedores</option>
+                {(data?.proveedores ?? []).map((p) => (
+                  <option key={p.id} value={String(p.id)}>
+                    {p.nombre}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Ordenar por
+              <select
+                value={compraOrden}
+                onChange={(e) => setCompraOrden(e.target.value as "recientes" | "deuda_desc" | "deuda_asc")}
+              >
+                <option value="recientes">Más recientes</option>
+                <option value="deuda_desc">Deuda / Saldo: mayor a menor</option>
+                <option value="deuda_asc">Deuda / Saldo: menor a mayor</option>
+              </select>
+            </label>
+          </div>
           <div className="table-scroll">
             <table>
               <thead>
@@ -368,18 +698,38 @@ export function PurchasesPage() {
                   <th>Proveedor</th>
                   <th>Factura prov.</th>
                   <th>Recibido en</th>
+                  <th>Estado Bodega</th>
                   <th>Condición</th>
                   <th className="num">Total</th>
                   <th className="num">Saldo</th>
                 </tr>
               </thead>
               <tbody>
-                {!data || data.compras.length === 0 ? (
-                  <tr>
-                    <td colSpan={9}>No hay compras registradas todavía. Pulsa "+ Registrar compra" para ingresar la primera.</td>
-                  </tr>
-                ) : (
-                  data.compras.map((c, idx) => (
+                {(() => {
+                  const q = compraSearch.trim().toLowerCase()
+                  const lista = (data?.compras ?? [])
+                    .filter((c) => {
+                      if (compraProveedor && String(c.proveedor_id) !== compraProveedor) return false
+                      if (q) {
+                        const matchFac = (c.numero_factura || "").toLowerCase().includes(q) || (c.codigo || "").toLowerCase().includes(q)
+                        const matchProv = (c.proveedor_nombre || "").toLowerCase().includes(q)
+                        if (!matchFac && !matchProv) return false
+                      }
+                      return true
+                    })
+                    .sort((a, b) => {
+                      if (compraOrden === "deuda_desc") return Number(b.saldo_pendiente) - Number(a.saldo_pendiente)
+                      if (compraOrden === "deuda_asc") return Number(a.saldo_pendiente) - Number(b.saldo_pendiente)
+                      return b.id - a.id
+                    })
+                  if (lista.length === 0) {
+                    return (
+                      <tr>
+                        <td colSpan={10}>No hay compras que coincidan con los filtros seleccionados.</td>
+                      </tr>
+                    )
+                  }
+                  return lista.map((c, idx) => (
                     <tr key={c.id}>
                       <td className="muted">{idx + 1}</td>
                       <td className="code-mono">{c.codigo}</td>
@@ -387,6 +737,15 @@ export function PurchasesPage() {
                       <td><strong>{c.proveedor_nombre}</strong></td>
                       <td className="code-mono">{c.numero_factura}</td>
                       <td><span className="badge-pill badge-info">{c.ubicacion_nombre}</span></td>
+                      <td>
+                        {c.pendiente_bodega ? (
+                          <span className="badge-pill badge-warn">Pendiente en Bodega</span>
+                        ) : c.tiene_discrepancias ? (
+                          <span className="badge-pill badge-info">Confirmada (c/ discrepancias)</span>
+                        ) : (
+                          <span className="badge-pill badge-ok">Confirmada en Bodega</span>
+                        )}
+                      </td>
                       <td>{c.condicion_label}</td>
                       <td className="num"><strong>{money(c.total)}</strong></td>
                       <td className="num">
@@ -398,7 +757,7 @@ export function PurchasesPage() {
                       </td>
                     </tr>
                   ))
-                )}
+                })()}
               </tbody>
             </table>
           </div>
@@ -408,6 +767,38 @@ export function PurchasesPage() {
       {tab === "cxp" ? (
         <section className="panel">
           <h2>Facturas pendientes de pago a proveedores</h2>
+          <div className="filter-grid" style={{ marginBottom: "0.75rem" }}>
+            <label>
+              Buscar factura o proveedor
+              <input
+                value={compraSearch}
+                onChange={(e) => setCompraSearch(e.target.value)}
+                placeholder="# Factura o proveedor..."
+              />
+            </label>
+            <label>
+              Proveedor
+              <select value={compraProveedor} onChange={(e) => setCompraProveedor(e.target.value)}>
+                <option value="">Todos los proveedores</option>
+                {(data?.proveedores ?? []).map((p) => (
+                  <option key={p.id} value={String(p.id)}>
+                    {p.nombre}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Ordenar por
+              <select
+                value={compraOrden}
+                onChange={(e) => setCompraOrden(e.target.value as "recientes" | "deuda_desc" | "deuda_asc")}
+              >
+                <option value="recientes">Más recientes</option>
+                <option value="deuda_desc">Deuda / Saldo: mayor a menor</option>
+                <option value="deuda_asc">Deuda / Saldo: menor a mayor</option>
+              </select>
+            </label>
+          </div>
           <div className="table-scroll">
             <table>
               <thead>
@@ -423,12 +814,31 @@ export function PurchasesPage() {
                 </tr>
               </thead>
               <tbody>
-                {!cxp || cxp.facturas.length === 0 ? (
-                  <tr>
-                    <td colSpan={8}>No hay cuentas por pagar pendientes.</td>
-                  </tr>
-                ) : (
-                  cxp.facturas.map((c, idx) => (
+                {(() => {
+                  const q = compraSearch.trim().toLowerCase()
+                  const lista = (cxp?.facturas ?? [])
+                    .filter((c) => {
+                      if (compraProveedor && String(c.proveedor_id) !== compraProveedor) return false
+                      if (q) {
+                        const matchFac = (c.numero_factura || "").toLowerCase().includes(q) || (c.codigo || "").toLowerCase().includes(q)
+                        const matchProv = (c.proveedor_nombre || "").toLowerCase().includes(q)
+                        if (!matchFac && !matchProv) return false
+                      }
+                      return true
+                    })
+                    .sort((a, b) => {
+                      if (compraOrden === "deuda_desc") return Number(b.saldo_pendiente) - Number(a.saldo_pendiente)
+                      if (compraOrden === "deuda_asc") return Number(a.saldo_pendiente) - Number(b.saldo_pendiente)
+                      return b.id - a.id
+                    })
+                  if (lista.length === 0) {
+                    return (
+                      <tr>
+                        <td colSpan={8}>No hay cuentas por pagar que coincidan con los filtros.</td>
+                      </tr>
+                    )
+                  }
+                  return lista.map((c, idx) => (
                     <tr key={c.id}>
                       <td className="muted">{idx + 1}</td>
                       <td><strong>{c.proveedor_nombre}</strong></td>
@@ -457,7 +867,7 @@ export function PurchasesPage() {
                       </td>
                     </tr>
                   ))
-                )}
+                })()}
               </tbody>
             </table>
           </div>
@@ -521,6 +931,68 @@ export function PurchasesPage() {
               </button>
             </div>
             <div className="modal-body-blocking">
+              <div
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "0.75rem",
+                  padding: "0.75rem 0.9rem",
+                  marginBottom: "0.9rem",
+                  borderRadius: 10,
+                  background: "#eff6ff",
+                  border: "1px solid #bfdbfe",
+                }}
+              >
+                <div>
+                  <p style={{ margin: 0, fontWeight: 700, color: "#1e3a8a" }}>
+                    Lectura inteligente de factura o guía (Gemini 2.5 Flash)
+                  </p>
+                  <p className="perm-help" style={{ margin: "0.2rem 0 0", color: "#1e40af" }}>
+                    Sube una foto (JPG, PNG) o PDF para pre-llenar proveedor, factura, cestas y líneas automáticamente.
+                  </p>
+                </div>
+                <div>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf"
+                    style={{ display: "none" }}
+                    onChange={onUploadFacturaAi}
+                  />
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={scanningAi || saving}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    {scanningAi ? "Analizando documento…" : "Subir foto de factura / guía (Lectura automática)"}
+                  </button>
+                </div>
+              </div>
+
+              {aiStatus ? (
+                <p
+                  className={aiStatus.tone === "ok" ? "success-banner" : "perm-help"}
+                  style={
+                    aiStatus.tone === "ok"
+                      ? { marginBottom: "0.9rem" }
+                      : {
+                          margin: "0 0 0.9rem",
+                          padding: "0.6rem 0.8rem",
+                          borderRadius: 8,
+                          background: "#fffbeb",
+                          border: "1px solid #f59e0b",
+                          color: "#92400e",
+                          fontWeight: 600,
+                        }
+                  }
+                >
+                  {aiStatus.text}
+                </p>
+              ) : null}
+
               <form className="stack" onSubmit={onCreateCompra} noValidate>
                 <div className="filter-grid">
                   <label>
@@ -533,7 +1005,7 @@ export function PurchasesPage() {
                     </select>
                   </label>
                   <label>
-                    Número de factura proveedor *
+                    Número de factura / guía *
                     <input
                       ref={numFacturaRef}
                       autoComplete="off"
@@ -561,32 +1033,54 @@ export function PurchasesPage() {
                       ))}
                     </select>
                   </label>
+                  <label>
+                    Cestas facturadas
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={cestasFacturadas}
+                      onChange={(e) => setCestasFacturadas(e.target.value)}
+                      placeholder="0"
+                    />
+                  </label>
+                  <label>
+                    Total impreso en factura (L)
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={totalFacturaDeclarado}
+                      onChange={(e) => setTotalFacturaDeclarado(sanitizeMoneyInput(e.target.value))}
+                      onBlur={() => setTotalFacturaDeclarado((v) => (v ? formatMoneyBlur(v) : ""))}
+                      placeholder="Opcional (valida suma)"
+                    />
+                  </label>
                 </div>
 
                 <div style={{ padding: "0.75rem", background: "#f8fafc", borderRadius: 8, border: "1px solid var(--line)" }}>
-                  <p style={{ fontWeight: 700, marginBottom: "0.5rem" }}>Agregar productos recibidos</p>
+                  <p style={{ fontWeight: 700, marginBottom: "0.5rem" }}>Agregar productos de la factura / guía</p>
                   <div className="filter-grid">
                     <label>
                       Producto
-                      <select
-                        ref={prodRef}
+                      <SearchableSelect
                         value={selProd}
-                        onChange={(e) => {
-                          setSelProd(e.target.value)
-                          const p = data.productos.find((x) => String(x.id) === e.target.value)
+                        onChange={(val) => {
+                          setSelProd(val)
+                          const p = data.productos.find((x) => String(x.id) === val)
                           if (p && Number(p.costo_ultimo) > 0) setSelCosto(String(Number(p.costo_ultimo)))
                         }}
-                      >
-                        <option value="">Selecciona producto…</option>
-                        {data.productos.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.codigo ? `[${p.codigo}] ` : ""}{p.nombre} (ISV {Number(p.tasa_impuesto)}%)
-                          </option>
-                        ))}
-                      </select>
+                        placeholder="Selecciona producto…"
+                        searchPlaceholder="Buscar por nombre o código…"
+                        options={data.productos.map((p) => ({
+                          value: String(p.id),
+                          label: p.nombre,
+                          sublabel: `ISV ${Number(p.tasa_impuesto)}%`,
+                          keywords: p.codigo ?? "",
+                        }))}
+                      />
                     </label>
                     <label>
-                      Cantidad
+                      Cantidad (Kárdex)
                       <input
                         ref={cantRef}
                         type="number"
@@ -596,6 +1090,30 @@ export function PurchasesPage() {
                         value={selCant}
                         onChange={(e) => setSelCant(e.target.value)}
                         placeholder="0"
+                      />
+                    </label>
+                    <label>
+                      Unidades
+                      <input
+                        type="number"
+                        step="0.001"
+                        min="0"
+                        autoComplete="off"
+                        value={selUnidades}
+                        onChange={(e) => setSelUnidades(e.target.value)}
+                        placeholder="Opcional"
+                      />
+                    </label>
+                    <label>
+                      Peso (Libras)
+                      <input
+                        type="number"
+                        step="0.001"
+                        min="0"
+                        autoComplete="off"
+                        value={selPesoLb}
+                        onChange={(e) => setSelPesoLb(e.target.value)}
+                        placeholder="Opcional"
                       />
                     </label>
                     <label>
@@ -638,6 +1156,7 @@ export function PurchasesPage() {
                         <tr>
                           <th>#</th>
                           <th>Producto</th>
+                          <th className="num">Unid. / Lb</th>
                           <th className="num">Cant.</th>
                           <th className="num">Costo</th>
                           <th className="num">ISV</th>
@@ -647,13 +1166,46 @@ export function PurchasesPage() {
                       </thead>
                       <tbody>
                         {lineas.map((l, idx) => {
-                          const base = Number(l.cantidad) * Number(l.costo_unitario)
+                          const base = Number(l.cantidad || 0) * Number(l.costo_unitario || 0)
                           const imp = base * (l.tasa / 100)
                           return (
-                            <tr key={idx}>
+                            <tr key={idx} style={!l.producto_id ? { background: "#fef2f2" } : undefined}>
                               <td className="muted">{idx + 1}</td>
-                              <td>{l.nombre} {l.lote ? `(${l.lote})` : ""}</td>
-                              <td className="num">{l.cantidad}</td>
+                              <td>
+                                {l.producto_id ? (
+                                  <div>
+                                    <strong>{l.nombre}</strong> {l.lote ? `(${l.lote})` : ""}
+                                    {l.fecha_vencimiento ? (
+                                      <div className="perm-help">Vence: {fmtDate(l.fecha_vencimiento)}</div>
+                                    ) : null}
+                                  </div>
+                                ) : (
+                                  <div className="stack" style={{ gap: "0.35rem" }}>
+                                    <span className="badge-pill badge-danger">
+                                      No encontrado: {l.codigo_extraido || l.descripcion_extraida || l.nombre}
+                                    </span>
+                                    <SearchableSelect
+                                      value=""
+                                      onChange={(val) => assignCatalogProductToLine(idx, val)}
+                                      placeholder="Asignar producto del catálogo…"
+                                      searchPlaceholder="Buscar en catálogo…"
+                                      options={data.productos.map((p) => ({
+                                        value: String(p.id),
+                                        label: p.nombre,
+                                        sublabel: p.codigo ? `Cód. ${p.codigo}` : p.unidad,
+                                        keywords: p.codigo ?? "",
+                                      }))}
+                                    />
+                                  </div>
+                                )}
+                              </td>
+                              <td className="num">
+                                <div className="perm-help">
+                                  {Number(l.unidades_facturadas || 0) > 0 ? `${l.unidades_facturadas} un` : "—"} /{" "}
+                                  {Number(l.peso_libras_facturado || 0) > 0 ? `${l.peso_libras_facturado} lb` : "—"}
+                                </div>
+                              </td>
+                              <td className="num">{l.cantidad || "0"}</td>
                               <td className="num">{money(l.costo_unitario)}</td>
                               <td className="num">{l.tasa}% ({money(imp)})</td>
                               <td className="num"><strong>{money(base + imp)}</strong></td>
@@ -670,42 +1222,80 @@ export function PurchasesPage() {
                           )
                         })}
                       </tbody>
+                      <tfoot>
+                        <tr>
+                          <td colSpan={6} className="num"><strong>Suma calculada de líneas (con ISV):</strong></td>
+                          <td className="num"><strong>{money(sumaLineasCalculada)}</strong></td>
+                          <td></td>
+                        </tr>
+                      </tfoot>
                     </table>
                   </div>
                 ) : null}
 
                 <label>
                   Observaciones
-                  <input value={notaCompra} onChange={(e) => setNotaCompra(e.target.value)} placeholder="Notas de recepción" />
+                  <input value={notaCompra} onChange={(e) => setNotaCompra(e.target.value)} placeholder="Notas de factura o guía" />
                 </label>
+
+                {anomaliasDetectadas.length > 0 ? (
+                  <div
+                    role="alert"
+                    style={{
+                      padding: "0.75rem 0.9rem",
+                      borderRadius: 10,
+                      background: "#fffbeb",
+                      border: "1px solid #f59e0b",
+                      color: "#92400e",
+                    }}
+                  >
+                    <p style={{ margin: "0 0 0.4rem", fontWeight: 700 }}>
+                      Análisis automático de anomalías ({anomaliasDetectadas.length} hallazgo{anomaliasDetectadas.length === 1 ? "" : "s"})
+                    </p>
+                    <ul style={{ margin: "0 0 0.5rem", paddingLeft: "1.2rem" }}>
+                      {anomaliasDetectadas.map((a, idx) => (
+                        <li key={idx} style={{ marginBottom: "0.2rem" }}>
+                          {a.mensaje}
+                        </li>
+                      ))}
+                    </ul>
+                    {tieneAdvertenciasAnomalia ? (
+                      <label
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "0.5rem",
+                          fontWeight: 700,
+                          color: "#78350f",
+                          cursor: "pointer",
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={guardarBajoResponsabilidad}
+                          onChange={(e) => setGuardarBajoResponsabilidad(e.target.checked)}
+                          style={{ width: "auto" }}
+                        />
+                        Guardar de todos modos bajo mi responsabilidad
+                      </label>
+                    ) : null}
+                  </div>
+                ) : null}
+
                 {compraError ? (
                   <p className="notice" role="alert" style={{ margin: 0 }}>
                     {compraError}
                   </p>
-                ) : (!provId || !numFactura.trim() || (lineas.length === 0 && !lineaListaParaAgregar)) ? (
-                  <p
-                    className="perm-help"
-                    style={{
-                      margin: 0,
-                      padding: "0.55rem 0.75rem",
-                      borderRadius: 8,
-                      background: "#fffbeb",
-                      border: "1px solid #f59e0b",
-                      color: "#92400e",
-                      fontWeight: 600,
-                    }}
-                  >
-                    {!provId
-                      ? "Falta seleccionar el Proveedor."
-                      : !numFactura.trim()
-                        ? "Falta ingresar el Número de factura del proveedor."
-                        : "Debes pulsar '+ Agregar línea' para añadir al menos un producto."}
-                  </p>
                 ) : null}
+
+                <p className="perm-help" style={{ margin: 0 }}>
+                  Esta compra se guardará como <strong>Pendiente de comprobación en Bodega</strong>. El stock no se habilitará para venta hasta que Bodega confirme la recepción física.
+                </p>
+
                 <div className="actions" style={{ justifyContent: "flex-end" }}>
                   <button type="button" className="button button-quiet" onClick={() => setShowCompraModal(false)}>Cancelar</button>
-                  <button type="submit" className="button" disabled={saving}>
-                    {saving ? "Guardando…" : "Confirmar compra y recibir en inventario"}
+                  <button type="submit" className="button" disabled={saving || scanningAi}>
+                    {saving ? "Guardando…" : "Guardar compra (Enviar a Bodega)"}
                   </button>
                 </div>
               </form>
@@ -714,19 +1304,14 @@ export function PurchasesPage() {
         </div>
       ) : null}
 
-      {/* Modal bloqueante: Nuevo proveedor */}
-      {showProvModal ? (
-        <div className="modal-backdrop-blocking" role="dialog" aria-modal="true">
-          <div className="modal-window-blocking" style={{ maxWidth: 620 }}>
-            <div className="modal-header-blocking">
-              <div>
-                <p className="eyebrow">Catálogo maestro</p>
-                <h2>Nuevo proveedor</h2>
-              </div>
-              <button type="button" className="button button-quiet" onClick={() => setShowProvModal(false)}>Cancelar</button>
-            </div>
-            <div className="modal-body-blocking">
-              <form className="stack" onSubmit={onCreateProveedor}>
+      {/* Modal: Nuevo proveedor */}
+      <Modal
+        open={showProvModal}
+        onClose={() => setShowProvModal(false)}
+        title="Nuevo proveedor"
+        maxWidthClass="max-w-2xl"
+      >
+        <form className="stack" onSubmit={onCreateProveedor}>
                 <div className="filter-grid">
                   <label>
                     Nombre o razón social *
@@ -763,10 +1348,7 @@ export function PurchasesPage() {
                   </button>
                 </div>
               </form>
-            </div>
-          </div>
-        </div>
-      ) : null}
+      </Modal>
 
       {/* Modal bloqueante: Registrar pago a proveedor (CxP) */}
       {abonoTarget ? (
@@ -799,11 +1381,27 @@ export function PurchasesPage() {
                 <label>
                   Forma de pago
                   <select value={abonoForma} onChange={(e) => setAbonoForma(e.target.value)}>
-                    <option value="transferencia">Transferencia bancaria</option>
                     <option value="efectivo">Efectivo</option>
+                    {TIPOS_PAGO_BANCO.map((t) => (
+                      <option key={t.code} value={t.code}>
+                        {t.label}
+                      </option>
+                    ))}
                     <option value="cheque">Cheque</option>
                   </select>
                 </label>
+                {abonoForma !== "efectivo" ? (
+                  <label>
+                    Banco
+                    <select value={abonoBanco} onChange={(e) => setAbonoBanco(e.target.value)}>
+                      {BANCOS_HONDURAS.map((b) => (
+                        <option key={b.code} value={b.code}>
+                          {b.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : null}
                 <label>
                   Referencia / Comprobante
                   <input value={abonoRef} onChange={(e) => setAbonoRef(e.target.value)} placeholder="# Transferencia o cheque" />
@@ -819,6 +1417,7 @@ export function PurchasesPage() {
           </div>
         </div>
       ) : null}
+      <VouchersBancosPanel mode="proveedores" title="Vouchers y Transferencias de Pagos a Proveedores" />
     </div>
   )
 }

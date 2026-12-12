@@ -3,6 +3,8 @@ import type { FormEvent } from "react"
 
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import { VouchersBancosPanel } from "../components/VouchersBancosPanel.tsx"
+import { BANCOS_HONDURAS, TIPOS_PAGO_BANCO } from "../constants/bancos.ts"
 import { formatMoneyBlur, sanitizeMoneyInput } from "../money.ts"
 import {
   BillDenominationInputs,
@@ -144,6 +146,10 @@ export function CashPage() {
 
   // Modal abono CxC
   const [abonoTarget, setAbonoTarget] = useState<CuentaCxC | null>(null)
+  const [abonoBanco, setAbonoBanco] = useState("atlantida")
+  const [abonoPagosExtra, setAbonoPagosExtra] = useState<
+    { forma: string; banco: string; monto: string; referencia: string }[]
+  >([])
   const [abonoMonto, setAbonoMonto] = useState("")
   const [abonoForma, setAbonoForma] = useState("efectivo")
   const [abonoRef, setAbonoRef] = useState("")
@@ -321,18 +327,43 @@ export function CashPage() {
     setError("")
     setSuccess("")
     try {
-      await api(`/api/facturacion/facturas/${abonoTarget.factura_id}/abonos/`, {
-        method: "POST",
-        body: JSON.stringify({
+      const pagos: { forma: string; monto: string; referencia: string; banco?: string }[] = []
+      if (Number(abonoMonto) > 0) {
+        pagos.push({
           forma: abonoForma,
           monto: abonoMonto,
           referencia: abonoRef,
-        }),
+          banco: abonoForma === "efectivo" ? "" : abonoBanco,
+        })
+      }
+      for (const p of abonoPagosExtra) {
+        if (Number(p.monto) > 0) {
+          pagos.push({
+            forma: p.forma,
+            monto: p.monto,
+            referencia: p.referencia,
+            banco: p.banco,
+          })
+        }
+      }
+      await api(`/api/facturacion/facturas/${abonoTarget.factura_id}/abonos/`, {
+        method: "POST",
+        body: JSON.stringify(
+          pagos.length > 0
+            ? { pagos }
+            : {
+                forma: abonoForma,
+                monto: abonoMonto,
+                referencia: abonoRef,
+                banco: abonoForma === "efectivo" ? "" : abonoBanco,
+              },
+        ),
       })
       setSuccess(`Abono registrado a factura ${abonoTarget.codigo} (${abonoTarget.cliente_nombre}).`)
       setAbonoTarget(null)
       setAbonoMonto("")
       setAbonoRef("")
+      setAbonoPagosExtra([])
       await loadAll()
     } catch (cause: unknown) {
       setError(cause instanceof ApiError ? cause.message : "No se pudo registrar el abono.")
@@ -998,6 +1029,9 @@ export function CashPage() {
       ) : null}
 
       {/* Modal bloqueante: Cobrar abono CxC */}
+      <VouchersBancosPanel mode="clientes" title="Recepción de Vouchers y Transferencias de Clientes" />
+      <VouchersBancosPanel mode="proveedores" title="Vouchers y Transferencias de Pagos a Proveedores" />
+
       {abonoTarget ? (
         <div className="modal-backdrop-blocking" role="dialog" aria-modal="true">
           <div className="modal-window-blocking" style={{ maxWidth: 500 }}>
@@ -1031,13 +1065,116 @@ export function CashPage() {
                   Forma de cobro
                   <select value={abonoForma} onChange={(e) => setAbonoForma(e.target.value)}>
                     <option value="efectivo">Efectivo</option>
-                    <option value="transferencia">Transferencia bancaria</option>
+                    {TIPOS_PAGO_BANCO.map((t) => (
+                      <option key={t.code} value={t.code}>
+                        {t.label}
+                      </option>
+                    ))}
                   </select>
                 </label>
+                {abonoForma !== "efectivo" ? (
+                  <label>
+                    Banco
+                    <select value={abonoBanco} onChange={(e) => setAbonoBanco(e.target.value)}>
+                      {BANCOS_HONDURAS.map((b) => (
+                        <option key={b.code} value={b.code}>
+                          {b.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : null}
                 <label>
                   Referencia (opcional)
                   <input value={abonoRef} onChange={(e) => setAbonoRef(e.target.value)} placeholder="# Comprobante" />
                 </label>
+                <div style={{ border: "1px solid var(--border, #e5e7eb)", borderRadius: 8, padding: "0.6rem" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.4rem" }}>
+                    <strong style={{ fontSize: "0.85rem" }}>Desglose adicional (Vouchers / Transferencias)</strong>
+                    <button
+                      type="button"
+                      className="button button-quiet"
+                      onClick={() =>
+                        setAbonoPagosExtra([
+                          ...abonoPagosExtra,
+                          { forma: "voucher", banco: "atlantida", monto: "", referencia: "" },
+                        ])
+                      }
+                    >
+                      + Agregar banco
+                    </button>
+                  </div>
+                  {abonoPagosExtra.map((p, idx) => (
+                    <div key={idx} className="filter-grid" style={{ marginBottom: "0.4rem", alignItems: "end" }}>
+                      <label>
+                        Tipo
+                        <select
+                          value={p.forma}
+                          onChange={(e) => {
+                            const next = [...abonoPagosExtra]
+                            next[idx] = { ...p, forma: e.target.value }
+                            setAbonoPagosExtra(next)
+                          }}
+                        >
+                          {TIPOS_PAGO_BANCO.map((t) => (
+                            <option key={t.code} value={t.code}>
+                              {t.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label>
+                        Banco
+                        <select
+                          value={p.banco}
+                          onChange={(e) => {
+                            const next = [...abonoPagosExtra]
+                            next[idx] = { ...p, banco: e.target.value }
+                            setAbonoPagosExtra(next)
+                          }}
+                        >
+                          {BANCOS_HONDURAS.map((b) => (
+                            <option key={b.code} value={b.code}>
+                              {b.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label>
+                        Monto (L)
+                        <input
+                          inputMode="decimal"
+                          placeholder="0.00"
+                          value={p.monto}
+                          onChange={(e) => {
+                            const next = [...abonoPagosExtra]
+                            next[idx] = { ...p, monto: sanitizeMoneyInput(e.target.value) }
+                            setAbonoPagosExtra(next)
+                          }}
+                        />
+                      </label>
+                      <label>
+                        Referencia
+                        <input
+                          placeholder="# Ref"
+                          value={p.referencia}
+                          onChange={(e) => {
+                            const next = [...abonoPagosExtra]
+                            next[idx] = { ...p, referencia: e.target.value }
+                            setAbonoPagosExtra(next)
+                          }}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        className="button button-quiet"
+                        onClick={() => setAbonoPagosExtra(abonoPagosExtra.filter((_, i) => i !== idx))}
+                      >
+                        Quitar
+                      </button>
+                    </div>
+                  ))}
+                </div>
                 <div className="actions" style={{ justifyContent: "flex-end" }}>
                   <button type="button" className="button button-quiet" onClick={() => setAbonoTarget(null)}>
                     Cancelar

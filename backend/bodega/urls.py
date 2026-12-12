@@ -1,6 +1,9 @@
 from django.urls import path
 
 from .compras_views import (
+    BodegaConfirmarRecepcionView,
+    BodegaRecepcionesPendientesView,
+    CompraAnalizarFacturaView,
     CompraListCreateView,
     CxPAbonoCreateView,
     CxPListView,
@@ -32,9 +35,16 @@ urlpatterns = [
         SolicitudReabastecimientoDecidirView.as_view(),
         name="bodega-reabastecimiento-decidir",
     ),
+    path("bodega/recepciones-pendientes/", BodegaRecepcionesPendientesView.as_view(), name="bodega-recepciones-pendientes"),
+    path(
+        "bodega/recepciones-pendientes/<int:compra_id>/confirmar/",
+        BodegaConfirmarRecepcionView.as_view(),
+        name="bodega-confirmar-recepcion",
+    ),
     path("proveedores/", ProveedorListCreateView.as_view(), name="proveedores"),
     path("proveedores/<int:pk>/", ProveedorDetailView.as_view(), name="proveedor-detail"),
     path("compras/", CompraListCreateView.as_view(), name="compras"),
+    path("compras/analizar-factura/", CompraAnalizarFacturaView.as_view(), name="compras-analizar-factura"),
     path("cxp/", CxPListView.as_view(), name="cxp-list"),
     path("cxp/<int:compra_id>/abonos/", CxPAbonoCreateView.as_view(), name="cxp-abono"),
 ]
