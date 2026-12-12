@@ -2,6 +2,16 @@ import type { LoginResponse } from "./types.ts"
 
 export const ACCESS_KEY = "pollo_access"
 export const REFRESH_KEY = "pollo_refresh"
+export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "/api").replace(/\/+$/, "")
+
+export function resolveApiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path
+  const normalized = path.startsWith("/") ? path : `/${path}`
+  if (normalized === "/api" || normalized.startsWith("/api/")) {
+    return `${API_BASE_URL}${normalized.slice(4)}`
+  }
+  return `${API_BASE_URL}${normalized}`
+}
 
 const FIELD_LABELS: Record<string, string> = {
   username: "Usuario",
@@ -93,7 +103,7 @@ let refreshPromise: Promise<string | null> | null = null
 async function refreshAccess(): Promise<string | null> {
   const refresh = localStorage.getItem(REFRESH_KEY)
   if (!refresh) return null
-  const response = await fetch("/api/auth/refresh/", {
+  const response = await fetch(resolveApiUrl("/api/auth/refresh/"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ refresh }),
@@ -114,7 +124,7 @@ export async function api<T>(path: string, init: RequestInit = {}, retry = true)
   const access = localStorage.getItem(ACCESS_KEY)
   if (access) headers.set("Authorization", `Bearer ${access}`)
 
-  const response = await fetch(path, { ...init, headers })
+  const response = await fetch(resolveApiUrl(path), { ...init, headers })
   if (response.status === 401 && retry && !path.endsWith("/auth/login/")) {
     refreshPromise ??= refreshAccess().finally(() => {
       refreshPromise = null
@@ -137,7 +147,7 @@ export async function downloadAuthorized(path: string, filename: string) {
   const headers = new Headers()
   const access = localStorage.getItem(ACCESS_KEY)
   if (access) headers.set("Authorization", `Bearer ${access}`)
-  const response = await fetch(path, { headers })
+  const response = await fetch(resolveApiUrl(path), { headers })
   if (!response.ok) {
     const text = await response.text()
     let payload: unknown = null

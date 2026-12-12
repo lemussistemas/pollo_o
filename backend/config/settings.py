@@ -18,31 +18,77 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
+def _load_env_file(env_path: Path) -> None:
+    if not env_path.is_file():
+        return
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].strip()
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+            value = value[1:-1]
+        if key:
+            os.environ.setdefault(key, value)
+
+
+def _env(primary: str, fallback: str | None = None, default: str = "") -> str:
+    value = os.environ.get(primary)
+    if value is not None and value != "":
+        return value
+    if fallback is not None:
+        fb_value = os.environ.get(fallback)
+        if fb_value is not None and fb_value != "":
+            return fb_value
+    return default
+
+
+def _env_bool(primary: str, fallback: str | None = None, default: bool = False) -> bool:
+    raw = _env(primary, fallback, "1" if default else "0").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return default
+
+
+def _env_list(primary: str, fallback: str | None = None, default: str = "") -> list[str]:
+    return [item.strip() for item in _env(primary, fallback, default).split(",") if item.strip()]
+
+
+_load_env_file(BASE_DIR / ".env")
+
+
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/5.1/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = os.environ.get(
+SECRET_KEY = _env(
+    "SECRET_KEY",
     "DJANGO_SECRET_KEY",
     "django-insecure-k7_d)zq!7@6!4fq&xx2_==yh7a=xitj_3(9ft(g0j^*%x$%6u#",
 )
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = os.environ.get("DJANGO_DEBUG", "1") == "1"
+DEBUG = _env_bool("DEBUG", "DJANGO_DEBUG", default=True)
 
 _default_hosts = "localhost,127.0.0.1,192.168.1.9,10.0.0.7" if DEBUG else ""
-ALLOWED_HOSTS = [
-    host.strip()
-    for host in os.environ.get("DJANGO_ALLOWED_HOSTS", _default_hosts).split(",")
-    if host.strip()
-]
+ALLOWED_HOSTS = _env_list("ALLOWED_HOSTS", "DJANGO_ALLOWED_HOSTS", _default_hosts)
+
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 # Production HTTPS security settings (inactive during local HTTP development)
 if not DEBUG:
-    SECURE_SSL_REDIRECT = os.environ.get("DJANGO_SECURE_SSL_REDIRECT", "1") == "1"
+    SECURE_SSL_REDIRECT = _env_bool("SECURE_SSL_REDIRECT", "DJANGO_SECURE_SSL_REDIRECT", default=True)
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
-    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    USE_X_FORWARDED_HOST = True
+
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 
 
 # Application definition
@@ -147,7 +193,7 @@ USE_TZ = True
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/5.1/howto/static-files/
 
-STATIC_URL = "static/"
+STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
 # Default primary key field type
@@ -171,24 +217,21 @@ SIMPLE_JWT = {
     "AUTH_HEADER_TYPES": ("Bearer",),
 }
 
-CORS_ALLOWED_ORIGINS = [
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-    *[
-        origin.strip()
-        for origin in os.environ.get("DJANGO_CORS_ORIGINS", "").split(",")
-        if origin.strip()
-    ],
-]
+_default_cors = "http://localhost:5173,http://127.0.0.1:5173" if DEBUG else ""
+CORS_ALLOWED_ORIGINS = _env_list(
+    "CORS_ALLOWED_ORIGINS",
+    "DJANGO_CORS_ORIGINS",
+    _default_cors,
+)
 
-CSRF_TRUSTED_ORIGINS = [
-    origin.strip()
-    for origin in os.environ.get("DJANGO_CSRF_TRUSTED_ORIGINS", "").split(",")
-    if origin.strip()
-]
+_default_csrf = "http://localhost:5173,http://127.0.0.1:5173" if DEBUG else ""
+CSRF_TRUSTED_ORIGINS = _env_list(
+    "CSRF_TRUSTED_ORIGINS",
+    "DJANGO_CSRF_TRUSTED_ORIGINS",
+    _default_csrf,
+)
 
-if os.environ.get("DJANGO_BEHIND_PROXY") == "1":
-    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+if _env_bool("DJANGO_BEHIND_PROXY", default=False):
     USE_X_FORWARDED_HOST = True
 
 MEDIA_URL = "/media/"

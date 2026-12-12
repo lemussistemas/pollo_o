@@ -74,12 +74,10 @@ export function VouchersBancosPanel({ mode, title }: Props) {
     try {
       const form = new FormData()
       form.append("comprobante", file)
-      const res = await fetch(`${endpoint}${id}/`, {
+      await api(`${endpoint}${id}/`, {
         method: "PATCH",
         body: form,
-        credentials: "include",
       })
-      if (!res.ok) throw new Error("No se pudo subir la foto del comprobante.")
       await load()
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error al subir comprobante.")
