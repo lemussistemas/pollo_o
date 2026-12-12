@@ -43,30 +43,22 @@ export function HelpGuidesPage() {
   }, [isGerencia, isContabilidad, isBodega, isCaja, isVendedor, selectedArea])
 
   return (
-    <section className="space-y-6">
-      <header className="flex flex-wrap items-end justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+    <section className="help-page">
+      <header className="help-header">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-            Guías de Ayuda
-          </p>
-          <h1 className="mt-1 text-2xl font-bold text-slate-900">
-            Diagramas de flujo paso a paso
-          </h1>
-          <p className="mt-1 text-sm text-slate-600">
+          <p className="help-eyebrow">Guías de Ayuda</p>
+          <h1 className="help-title">Diagramas de flujo paso a paso</h1>
+          <p className="help-subtitle">
             Consulta qué hacer en cada paso del trabajo diario, quién es responsable y qué reglas cuidar.
           </p>
         </div>
 
         {isGerencia ? (
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="help-filter-bar">
             <button
               type="button"
               onClick={() => setSelectedArea("all")}
-              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                selectedArea === "all"
-                  ? "bg-slate-900 text-white"
-                  : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-              }`}
+              className={`help-filter-pill${selectedArea === "all" ? " is-active" : ""}`}
             >
               Todas las áreas
             </button>
@@ -75,11 +67,7 @@ export function HelpGuidesPage() {
                 key={areaKey}
                 type="button"
                 onClick={() => setSelectedArea(areaKey)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                  selectedArea === areaKey
-                    ? "bg-slate-900 text-white"
-                    : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                }`}
+                className={`help-filter-pill${selectedArea === areaKey ? " is-active" : ""}`}
               >
                 {AREA_LABELS[areaKey]}
               </button>
@@ -88,7 +76,7 @@ export function HelpGuidesPage() {
         ) : null}
       </header>
 
-      <div className="space-y-4">
+      <div>
         {visibleFlows.map((flow) => (
           <FlowDiagramCard key={flow.id} flow={flow} />
         ))}

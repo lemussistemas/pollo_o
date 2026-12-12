@@ -320,6 +320,7 @@ def _cta_pago_cxp(forma: str, banco: str):
 
 
 def contabilizar_factura(factura, usuario=None):
+    factura.refresh_from_db()
     lineas = []
     pagado = ZERO
     for pago in factura.pagos.all():

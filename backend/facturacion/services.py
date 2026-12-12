@@ -576,7 +576,7 @@ def _facturar_atomic(
             for forma, monto, banco, referencia in limpios
         ]
     )
-    cerrar_documento(factura)
+    factura = cerrar_documento(factura)
     contabilizar_factura(factura, usuario=usuario)
     _registrar_en_caja_abierta(
         factura,
@@ -1088,7 +1088,7 @@ def facturar_ruta(cliente, fecha, lineas, pagos, usuario, lleva_cai=False):
             for forma, monto, banco, referencia in limpios
         ]
     )
-    cerrar_documento(factura)
+    factura = cerrar_documento(factura)
     contabilizar_factura(factura, usuario=usuario)
     _registrar_en_caja_abierta(
         factura,

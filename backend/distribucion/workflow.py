@@ -818,7 +818,7 @@ def estado_unico_vehiculo(vehiculo):
             "hora_salida": None,
             "hora_regreso": None,
             "motivo_mantenimiento": "",
-            **_meta_tiempo_estado(solicitud_activa.revisado_en or solicitud_activa.creado_en),
+            **_meta_tiempo_estado(solicitud_activa.aprobado_en or solicitud_activa.creado_en),
         }
 
     encargo_activo = (

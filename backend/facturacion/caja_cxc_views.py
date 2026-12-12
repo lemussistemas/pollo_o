@@ -28,6 +28,7 @@ from .models import (
     Factura,
     FormaPago,
     MovimientoCaja,
+    Pago,
     TurnoCaja,
     UmbralDenominacion,
 )
