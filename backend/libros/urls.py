@@ -8,6 +8,20 @@ from .accounting import (
     PeriodoContableReabrirView,
 )
 from .cierre_diario_views import CapturarAperturaDiaView, CierreResumenDiaView
+from .contabilidad_views import (
+    BalanceGeneralView,
+    BalanzaComprobacionView,
+    CuentaContableDetailView,
+    CuentaContableListCreateView,
+    EstadoResultadosView,
+    LibroComprasSarView,
+    LibroMayorView,
+    LibroVentasSarView,
+    PartidaContableAnularView,
+    PartidaContableListCreateView,
+    ReglaContableListView,
+    ReglaContableUpdateView,
+)
 from .kardex_views import (
     KardexValorizadoCsvView,
     KardexValorizadoExcelView,
@@ -41,4 +55,17 @@ urlpatterns = [
     path("contabilidad/kardex/csv/", KardexValorizadoCsvView.as_view(), name="contabilidad-kardex-csv"),
     path("contabilidad/cierre-dia/", CierreResumenDiaView.as_view(), name="contabilidad-cierre-dia"),
     path("contabilidad/cierre-dia/apertura/", CapturarAperturaDiaView.as_view(), name="contabilidad-cierre-dia-apertura"),
+    path("contabilidad/catalogo/", CuentaContableListCreateView.as_view(), name="contabilidad-catalogo"),
+    path("contabilidad/catalogo/<int:pk>/", CuentaContableDetailView.as_view(), name="contabilidad-catalogo-detail"),
+    path("contabilidad/reglas/", ReglaContableListView.as_view(), name="contabilidad-reglas"),
+    path("contabilidad/reglas/<int:pk>/", ReglaContableUpdateView.as_view(), name="contabilidad-reglas-detail"),
+    path("contabilidad/partidas/", PartidaContableListCreateView.as_view(), name="contabilidad-partidas"),
+    path("contabilidad/partidas/<int:pk>/anular/", PartidaContableAnularView.as_view(), name="contabilidad-partidas-anular"),
+    path("contabilidad/libro-diario/", PartidaContableListCreateView.as_view(), name="contabilidad-libro-diario"),
+    path("contabilidad/libro-mayor/", LibroMayorView.as_view(), name="contabilidad-libro-mayor"),
+    path("contabilidad/balanza/", BalanzaComprobacionView.as_view(), name="contabilidad-balanza"),
+    path("contabilidad/estado-resultados/", EstadoResultadosView.as_view(), name="contabilidad-estado-resultados"),
+    path("contabilidad/balance-general/", BalanceGeneralView.as_view(), name="contabilidad-balance-general"),
+    path("contabilidad/libro-ventas-sar/", LibroVentasSarView.as_view(), name="contabilidad-libro-ventas-sar"),
+    path("contabilidad/libro-compras-sar/", LibroComprasSarView.as_view(), name="contabilidad-libro-compras-sar"),
 ]

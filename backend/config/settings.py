@@ -30,7 +30,7 @@ SECRET_KEY = os.environ.get(
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.environ.get("DJANGO_DEBUG", "1") == "1"
 
-_default_hosts = "localhost,127.0.0.1,10.0.0.7" if DEBUG else ""
+_default_hosts = "localhost,127.0.0.1,192.168.1.9,10.0.0.7" if DEBUG else ""
 ALLOWED_HOSTS = [
     host.strip()
     for host in os.environ.get("DJANGO_ALLOWED_HOSTS", _default_hosts).split(",")

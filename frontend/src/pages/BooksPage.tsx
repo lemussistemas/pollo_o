@@ -5,6 +5,8 @@ import { Navigate } from "react-router-dom"
 import { ApiError, api, downloadAuthorized } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { AccountingPeriodsPanel } from "../components/AccountingPeriodsPanel.tsx"
+import { CatalogoReglasPanel } from "../components/CatalogoReglasPanel.tsx"
+import { ContabilidadFinancieraPanel } from "../components/ContabilidadFinancieraPanel.tsx"
 import { ExportBar } from "../components/ExportBar.tsx"
 import { KardexValorizadoPanel } from "../components/KardexValorizadoPanel.tsx"
 import { downloadExcel, downloadPdf, type Hoja } from "../export.ts"
@@ -101,7 +103,22 @@ export function BooksPage() {
   const [vendedores, setVendedores] = useState<ReporteMensual | null>(null)
   const [cierres, setCierres] = useState<{ total: string; cierres: CierreDiario[] } | null>(null)
   const [section, setSection] = useState<
-    "ventas" | "compras" | "canales" | "cierres" | "kardex" | "periodos" | "bitacora"
+    | "ventas"
+    | "compras"
+    | "canales"
+    | "cierres"
+    | "kardex"
+    | "periodos"
+    | "bitacora"
+    | "catalogo"
+    | "reglas"
+    | "diario"
+    | "mayor"
+    | "balanza"
+    | "resultados"
+    | "balance"
+    | "ventas_sar"
+    | "compras_sar"
   >("ventas")
   const [error, setError] = useState("")
   const [aviso, setAviso] = useState("")
@@ -204,7 +221,7 @@ export function BooksPage() {
     return []
   }
 
-  const titulos = {
+  const titulos: Record<string, string> = {
     ventas: "Libro de ventas",
     compras: "Compras por proveedor",
     canales: "Ventas por canal",
@@ -212,7 +229,16 @@ export function BooksPage() {
     kardex: "Kárdex valorizado",
     periodos: "Cierres de períodos",
     bitacora: "Trazabilidad y auditoría",
-  } as const
+    catalogo: "Catálogo de cuentas",
+    reglas: "Reglas de contabilización",
+    diario: "Libro Diario",
+    mayor: "Libro Mayor",
+    balanza: "Balanza de Comprobación",
+    resultados: "Estado de Resultados",
+    balance: "Balance General",
+    ventas_sar: "Libro de Ventas Fiscal (SAR)",
+    compras_sar: "Libro de Compras Fiscal (SAR)",
+  }
 
   async function excel() {
     setAviso("")
@@ -308,6 +334,37 @@ export function BooksPage() {
         <button type="button" className={section === "bitacora" ? "active" : ""} onClick={() => setSection("bitacora")}>
           Trazabilidad / Auditoría
         </button>
+        {canSeeKardex ? (
+          <>
+            <button type="button" className={section === "catalogo" ? "active" : ""} onClick={() => setSection("catalogo")}>
+              Catálogo de Cuentas
+            </button>
+            <button type="button" className={section === "reglas" ? "active" : ""} onClick={() => setSection("reglas")}>
+              Reglas Contables
+            </button>
+            <button type="button" className={section === "diario" ? "active" : ""} onClick={() => setSection("diario")}>
+              Libro Diario
+            </button>
+            <button type="button" className={section === "mayor" ? "active" : ""} onClick={() => setSection("mayor")}>
+              Libro Mayor
+            </button>
+            <button type="button" className={section === "balanza" ? "active" : ""} onClick={() => setSection("balanza")}>
+              Balanza
+            </button>
+            <button type="button" className={section === "resultados" ? "active" : ""} onClick={() => setSection("resultados")}>
+              Estado de Resultados
+            </button>
+            <button type="button" className={section === "balance" ? "active" : ""} onClick={() => setSection("balance")}>
+              Balance General
+            </button>
+            <button type="button" className={section === "ventas_sar" ? "active" : ""} onClick={() => setSection("ventas_sar")}>
+              Ventas SAR
+            </button>
+            <button type="button" className={section === "compras_sar" ? "active" : ""} onClick={() => setSection("compras_sar")}>
+              Compras SAR
+            </button>
+          </>
+        ) : null}
       </nav>
       {section === "kardex" && canSeeKardex ? (
         <KardexValorizadoPanel />
@@ -315,8 +372,21 @@ export function BooksPage() {
         <AccountingPeriodsPanel mode="periodos" />
       ) : section === "bitacora" ? (
         <AccountingPeriodsPanel mode="bitacora" />
+      ) : section === "catalogo" && canSeeKardex ? (
+        <CatalogoReglasPanel mode="catalogo" />
+      ) : section === "reglas" && canSeeKardex ? (
+        <CatalogoReglasPanel mode="reglas" />
+      ) : (section === "diario" ||
+          section === "mayor" ||
+          section === "balanza" ||
+          section === "resultados" ||
+          section === "balance" ||
+          section === "ventas_sar" ||
+          section === "compras_sar") &&
+        canSeeKardex ? (
+        <ContabilidadFinancieraPanel mode={section} razonSocial={resumen?.razon_social || "Depósito Olanchito"} />
       ) : null}
-      {section !== "kardex" && section !== "periodos" && section !== "bitacora" ? (
+      {section === "ventas" || section === "compras" || section === "canales" || section === "cierres" ? (
         <div className="report-tools">
           <ExportBar excel={() => void excel()} pdf={pdf} busy={busy} />
         </div>

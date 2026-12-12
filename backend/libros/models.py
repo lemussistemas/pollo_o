@@ -1,4 +1,6 @@
 from django.conf import settings
+from django.contrib.contenttypes.fields import GenericForeignKey
+from django.contrib.contenttypes.models import ContentType
 from django.db import models
 
 
@@ -266,3 +268,157 @@ class InstantaneaAperturaDiaria(models.Model):
 
     def __str__(self):
         return f"Apertura {self.fecha}"
+
+
+class TipoCuenta(models.TextChoices):
+    ACTIVO = "activo", "Activo"
+    PASIVO = "pasivo", "Pasivo"
+    PATRIMONIO = "patrimonio", "Patrimonio"
+    INGRESOS = "ingresos", "Ingresos"
+    COSTOS = "costos", "Costos"
+    GASTOS = "gastos", "Gastos"
+
+
+class NaturalezaCuenta(models.TextChoices):
+    DEUDORA = "deudora", "Deudora"
+    ACREEDORA = "acreedora", "Acreedora"
+
+
+class CuentaContable(models.Model):
+    codigo = models.CharField("código", max_length=24, unique=True)
+    nombre = models.CharField("nombre", max_length=160)
+    tipo = models.CharField("tipo", max_length=16, choices=TipoCuenta.choices)
+    naturaleza = models.CharField("naturaleza", max_length=16, choices=NaturalezaCuenta.choices)
+    es_movimiento = models.BooleanField("es cuenta de movimiento", default=True)
+    padre = models.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="subcuentas",
+    )
+    nivel = models.PositiveSmallIntegerField("nivel", default=1)
+    activo = models.BooleanField("activo", default=True)
+    notas = models.CharField("notas", max_length=255, blank=True, default="")
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+    actualizado_en = models.DateTimeField("actualizado en", auto_now=True)
+
+    class Meta:
+        ordering = ["codigo"]
+        verbose_name = "cuenta contable"
+        verbose_name_plural = "catálogo de cuentas"
+
+    def __str__(self):
+        return f"{self.codigo} · {self.nombre}"
+
+
+class ReglaContable(models.Model):
+    clave = models.CharField("clave de regla", max_length=64, unique=True)
+    nombre = models.CharField("nombre del evento", max_length=160)
+    categoria = models.CharField("categoría", max_length=40, default="general")
+    descripcion = models.CharField("descripción", max_length=255, blank=True, default="")
+    cuenta_debe = models.ForeignKey(
+        CuentaContable,
+        on_delete=models.PROTECT,
+        related_name="reglas_debe",
+        null=True,
+        blank=True,
+    )
+    cuenta_haber = models.ForeignKey(
+        CuentaContable,
+        on_delete=models.PROTECT,
+        related_name="reglas_haber",
+        null=True,
+        blank=True,
+    )
+    activo = models.BooleanField("activo", default=True)
+    actualizado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="reglas_contables_actualizadas",
+    )
+    actualizado_en = models.DateTimeField("actualizado en", auto_now=True)
+
+    class Meta:
+        ordering = ["categoria", "clave"]
+        verbose_name = "regla de contabilización"
+        verbose_name_plural = "reglas de contabilización"
+
+    def __str__(self):
+        return f"{self.clave} · {self.nombre}"
+
+
+class TipoPartida(models.TextChoices):
+    AUTOMATICA = "automatica", "Automática"
+    MANUAL = "manual", "Manual"
+    APERTURA = "apertura", "Apertura"
+    AJUSTE = "ajuste", "Ajuste"
+    DEPRECIACION = "depreciacion", "Depreciación"
+    CIERRE = "cierre", "Cierre"
+
+
+class EstadoPartida(models.TextChoices):
+    CONTABILIZADA = "contabilizada", "Contabilizada"
+    ANULADA = "anulada", "Anulada"
+
+
+class PartidaContable(models.Model):
+    numero = models.CharField("número de partida", max_length=24, unique=True, blank=True)
+    fecha = models.DateField("fecha", db_index=True)
+    tipo = models.CharField("tipo", max_length=20, choices=TipoPartida.choices, default=TipoPartida.AUTOMATICA)
+    estado = models.CharField("estado", max_length=20, choices=EstadoPartida.choices, default=EstadoPartida.CONTABILIZADA)
+    concepto = models.CharField("concepto", max_length=255)
+    referencia = models.CharField("referencia", max_length=100, blank=True, default="", db_index=True)
+    origen_modulo = models.CharField("módulo de origen", max_length=40, blank=True, default="")
+    origen_evento = models.CharField("evento de origen", max_length=60, blank=True, default="")
+    content_type = models.ForeignKey(ContentType, null=True, blank=True, on_delete=models.SET_NULL)
+    object_id = models.PositiveBigIntegerField(null=True, blank=True)
+    origen_objeto = GenericForeignKey("content_type", "object_id")
+    clave_unica = models.CharField("clave única de origen", max_length=120, null=True, blank=True, unique=True)
+    total_debe = models.DecimalField("total debe", max_digits=14, decimal_places=2, default=0)
+    total_haber = models.DecimalField("total haber", max_digits=14, decimal_places=2, default=0)
+    notas = models.TextField("notas", blank=True, default="")
+    creado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="partidas_creadas",
+    )
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+
+    class Meta:
+        ordering = ["-fecha", "-id"]
+        indexes = [
+            models.Index(fields=["content_type", "object_id"], name="partida_ct_obj_idx"),
+        ]
+        verbose_name = "partida contable"
+        verbose_name_plural = "partidas contables"
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        if not self.numero:
+            self.numero = f"PC-{self.pk:05d}"
+            super().save(update_fields=["numero"])
+
+    def __str__(self):
+        return f"{self.numero or self.pk} · {self.fecha} · {self.concepto[:40]}"
+
+
+class PartidaLinea(models.Model):
+    partida = models.ForeignKey(PartidaContable, related_name="lineas", on_delete=models.CASCADE)
+    cuenta = models.ForeignKey(CuentaContable, related_name="movimientos_contables", on_delete=models.PROTECT)
+    descripcion = models.CharField("descripción", max_length=200, blank=True, default="")
+    debe = models.DecimalField("debe", max_digits=14, decimal_places=2, default=0)
+    haber = models.DecimalField("haber", max_digits=14, decimal_places=2, default=0)
+    orden = models.PositiveSmallIntegerField("orden", default=0)
+
+    class Meta:
+        ordering = ["orden", "id"]
+        verbose_name = "línea de partida"
+        verbose_name_plural = "líneas de partida"
+
+    def __str__(self):
+        return f"{self.cuenta.codigo} D:{self.debe} H:{self.haber}"

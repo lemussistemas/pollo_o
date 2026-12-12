@@ -16,6 +16,12 @@ from bodega.kardex import (
 from bodega.models import Existencia, TipoKardex
 from distribucion.models import CargaLinea, DespachoLinea, Retorno
 from libros.accounting import PeriodoCerradoError, registrar_trazabilidad, verificar_periodo_abierto
+from libros.motor_contable import (
+    contabilizar_anulacion_factura,
+    contabilizar_cobro_cxc,
+    contabilizar_factura,
+    contabilizar_nota_credito,
+)
 
 from .billetes import aplicar_movimiento_desglose, normalizar_desglose, tiene_desglose
 from .models import (
@@ -571,6 +577,7 @@ def _facturar_atomic(
         ]
     )
     cerrar_documento(factura)
+    contabilizar_factura(factura, usuario=usuario)
     _registrar_en_caja_abierta(
         factura,
         pagos_creados,
@@ -628,6 +635,7 @@ def _abonar_atomic(factura, forma, monto, usuario, referencia="", banco="", desg
         creado_por=usuario,
     )
     cerrar_documento(factura)
+    contabilizar_cobro_cxc(pago, usuario=usuario)
     _registrar_en_caja_abierta(
         factura,
         [pago],
@@ -727,6 +735,7 @@ def _anular_atomic(factura, usuario, motivo, modo="anular"):
     factura.anulado_por = usuario
     factura.anulado_en = timezone.now()
     factura.save(update_fields=["estado", "motivo_anulacion", "anulado_por", "anulado_en"])
+    contabilizar_anulacion_factura(factura, costo_revertido=costo_revertido, usuario=usuario)
     _marcar_cierre_revision(
         factura.fecha,
         f"Factura {'fiscal ' if es_fiscal else ''}{factura.codigo} anulada ({factura.motivo_anulacion}).",
@@ -818,6 +827,7 @@ def compensar_factura(factura, usuario, motivo, fecha_aplicacion="actual"):
         )
     NotaCreditoLinea.objects.bulk_create(nc_lineas)
     cerrar_documento(factura)
+    contabilizar_nota_credito(nota, costo_revertido=costo_revertido, usuario=usuario)
     registrar_trazabilidad(
         usuario=usuario,
         modulo="facturacion",
@@ -930,6 +940,7 @@ def emitir_nota(factura, lineas, motivo, usuario, fecha):
         )
     NotaCreditoLinea.objects.bulk_create(nc_lineas)
     cerrar_documento(factura)
+    contabilizar_nota_credito(nota, costo_revertido=costo_revertido, usuario=usuario)
     registrar_trazabilidad(
         usuario=usuario,
         modulo="facturacion",
@@ -956,6 +967,10 @@ def emitir_nota(factura, lineas, motivo, usuario, fecha):
 
 @transaction.atomic
 def facturar_ruta(cliente, fecha, lineas, pagos, usuario, lleva_cai=False):
+    try:
+        verificar_periodo_abierto(fecha, usuario, "facturacion", "Ruta", "emitir_factura_ruta")
+    except PeriodoCerradoError as exc:
+        raise FacturaError(exc.message) from exc
     cliente_bloqueado = cliente.__class__.objects.select_for_update().get(pk=cliente.pk)
     if not cliente_bloqueado.activo:
         raise FacturaError("Ese cliente no está activo.")
@@ -1074,6 +1089,7 @@ def facturar_ruta(cliente, fecha, lineas, pagos, usuario, lleva_cai=False):
         ]
     )
     cerrar_documento(factura)
+    contabilizar_factura(factura, usuario=usuario)
     _registrar_en_caja_abierta(
         factura,
         pagos_creados,

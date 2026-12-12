@@ -224,14 +224,22 @@ class MovimientoListCreateView(generics.ListCreateAPIView):
         if tipo == TipoMovimiento.SALIDA_DANADO and not request.user.has_access("inventario.mal_estado", "operate"):
             raise PermissionDenied("No tienes permiso para esta acción.")
         with transaction.atomic():
+            from django.utils import timezone
+            from libros.accounting import PeriodoCerradoError, registrar_trazabilidad, verificar_periodo_abierto
+            from libros.motor_contable import contabilizar_merma
+
+            try:
+                verificar_periodo_abierto(timezone.localdate(), request.user, "bodega", tipo, "movimiento_bodega")
+            except PeriodoCerradoError as exc:
+                raise ValidationError({"detail": exc.message}) from exc
+
             movimiento = write.save(creado_por=request.user)
             try:
                 existencia_res = aplicar_movimiento(movimiento)
             except StockError as exc:
                 raise ValidationError({"cantidad": exc.message}) from exc
             if tipo == TipoMovimiento.SALIDA_DANADO:
-                from libros.accounting import registrar_trazabilidad
-
+                contabilizar_merma(movimiento, usuario=request.user)
                 registrar_trazabilidad(
                     usuario=request.user,
                     modulo="bodega",

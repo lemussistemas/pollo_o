@@ -14,7 +14,12 @@ from rest_framework.views import APIView
 
 from accounts.models import RoleCode
 from accounts.permissions import require_access
-from libros.accounting import registrar_trazabilidad
+from libros.accounting import PeriodoCerradoError, registrar_trazabilidad, verificar_periodo_abierto
+from libros.motor_contable import (
+    contabilizar_ajuste_inventario,
+    contabilizar_compra_confirmada,
+    contabilizar_pago_cxp,
+)
 from libros.models import CondicionProveedor, Proveedor
 from productos.models import Producto
 
@@ -477,6 +482,10 @@ class CompraListCreateView(APIView):
             )
 
         fecha_compra = _fecha(request.data.get("fecha"))
+        try:
+            verificar_periodo_abierto(fecha_compra, request.user, "compras", numero_factura, "registrar_compra")
+        except PeriodoCerradoError as exc:
+            raise ValidationError({"detail": exc.message}) from exc
         condicion = (request.data.get("condicion_pago") or proveedor.condicion_pago or CondicionCompra.CREDITO).strip()
         if condicion not in CondicionCompra.values:
             raise ValidationError({"condicion_pago": "Condición inválida (contado o credito)."})
@@ -669,8 +678,13 @@ class CxPAbonoCreateView(APIView):
             raise ValidationError({"forma_pago": "Forma de pago inválida."})
         banco = (request.data.get("banco") or "").strip()[:40]
 
+        fecha_abono = _fecha(request.data.get("fecha"))
         with transaction.atomic():
             compra = get_object_or_404(Compra.objects.select_for_update(), pk=compra_id)
+            try:
+                verificar_periodo_abierto(fecha_abono, request.user, "compras", compra.codigo, "abono_cxp")
+            except PeriodoCerradoError as exc:
+                raise ValidationError({"detail": exc.message}) from exc
             if compra.estado == EstadoCompra.ANULADA:
                 raise ValidationError({"detail": "No se puede abonar a una compra anulada."})
             saldo = compra.saldo_pendiente()
@@ -678,9 +692,9 @@ class CxPAbonoCreateView(APIView):
                 raise ValidationError(
                     {"monto": f"El abono (L {monto:.2f}) supera el saldo pendiente de la factura (L {saldo:.2f})."}
                 )
-            PagoProveedor.objects.create(
+            pago_prov = PagoProveedor.objects.create(
                 compra=compra,
-                fecha=_fecha(request.data.get("fecha")),
+                fecha=fecha_abono,
                 forma_pago=forma,
                 banco=banco,
                 monto=monto,
@@ -688,6 +702,7 @@ class CxPAbonoCreateView(APIView):
                 nota=(request.data.get("nota") or "").strip()[:200],
                 creado_por=request.user,
             )
+            contabilizar_pago_cxp(pago_prov, usuario=request.user)
 
         compra = (
             Compra.objects.select_related("proveedor", "ubicacion_destino", "creado_por")
@@ -761,6 +776,10 @@ class SolicitudAjusteDecidirView(APIView):
                 )
                 return Response({"id": sol.id, "estado": sol.estado})
 
+            try:
+                verificar_periodo_abierto(timezone.localdate(), request.user, "bodega", f"AJU-{sol.id:05d}", "aprobar_ajuste")
+            except PeriodoCerradoError as exc:
+                raise ValidationError({"detail": exc.message}) from exc
             ex = Existencia.objects.select_for_update().select_related("producto", "ubicacion").get(pk=sol.existencia_id)
             nueva = sol.cantidad_propuesta
             if request.data.get("cantidad_aprobada") not in (None, ""):
@@ -829,6 +848,7 @@ class SolicitudAjusteDecidirView(APIView):
             sol.cantidad_propuesta = nueva
             sol.estado = "aprobado"
             sol.save(update_fields=["cantidad_propuesta", "estado", "resuelto_por", "resuelto_en", "comentario_gerencia"])
+            contabilizar_ajuste_inventario(sol, diff, ct, usuario=request.user)
             registrar_trazabilidad(
                 usuario=request.user,
                 modulo="bodega",
@@ -1227,6 +1247,10 @@ class BodegaConfirmarRecepcionView(APIView):
                 raise ValidationError(
                     {"detail": f"Esta compra ya no está pendiente de comprobación (estado actual: {compra.get_estado_display()})."}
                 )
+            try:
+                verificar_periodo_abierto(compra.fecha, request.user, "bodega", compra.codigo, "confirmar_compra")
+            except PeriodoCerradoError as exc:
+                raise ValidationError({"detail": exc.message}) from exc
 
             if raw_cestas in (None, ""):
                 cestas_recibidas = compra.cestas_facturadas
@@ -1351,6 +1375,7 @@ class BodegaConfirmarRecepcionView(APIView):
                     "recibido_en",
                 ]
             )
+            contabilizar_compra_confirmada(compra, usuario=request.user)
 
             registrar_trazabilidad(
                 usuario=request.user,

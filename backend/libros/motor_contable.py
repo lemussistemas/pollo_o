@@ -1,0 +1,661 @@
+from decimal import Decimal, ROUND_HALF_UP
+
+from django.contrib.contenttypes.models import ContentType
+from django.db import transaction
+from django.utils import timezone
+from rest_framework.exceptions import ValidationError
+
+from .accounting import PeriodoCerradoError, registrar_trazabilidad, verificar_periodo_abierto
+from .models import (
+    CuentaContable,
+    EstadoPartida,
+    NaturalezaCuenta,
+    PartidaContable,
+    PartidaLinea,
+    ReglaContable,
+    TipoCuenta,
+    TipoPartida,
+)
+
+ZERO = Decimal("0.00")
+
+
+def _d2(val) -> Decimal:
+    return Decimal(str(val or 0)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+# Catálogo estándar comercial de Honduras (jerárquico)
+# (codigo, nombre, tipo, naturaleza, es_movimiento, padre_codigo, nivel)
+CATALOGO_BASE_HONDURAS = [
+    ("1", "ACTIVO", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, False, None, 1),
+    ("11", "Activo Corriente", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, False, "1", 2),
+    ("1101", "Caja y Efectivo", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, False, "11", 3),
+    ("1101.01", "Caja General", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, True, "1101", 4),
+    ("1101.02", "Cajas Puntos de Venta", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, True, "1101", 4),
+    ("1102", "Bancos", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, False, "11", 3),
+    ("1102.01", "Banco Atlántida", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, True, "1102", 4),
+    ("1102.02", "Banco de Occidente", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, True, "1102", 4),
+    ("1102.03", "Banco Cuscatlán", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, True, "1102", 4),
+    ("1102.04", "Banco Davivienda", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, True, "1102", 4),
+    ("1102.05", "Banco BAC", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, True, "1102", 4),
+    ("1102.06", "Otros Bancos", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, True, "1102", 4),
+    ("1103", "Cuentas por Cobrar", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, False, "11", 3),
+    ("1103.01", "Cuentas por Cobrar Clientes", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, True, "1103", 4),
+    ("1104", "Inventarios", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, False, "11", 3),
+    ("1104.01", "Inventario de Mercadería", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, True, "1104", 4),
+    ("1105", "Impuestos por Acreditar", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, False, "11", 3),
+    ("1105.01", "ISV Crédito Fiscal", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, True, "1105", 4),
+    ("2", "PASIVO", TipoCuenta.PASIVO, NaturalezaCuenta.ACREEDORA, False, None, 1),
+    ("21", "Pasivo Corriente", TipoCuenta.PASIVO, NaturalezaCuenta.ACREEDORA, False, "2", 2),
+    ("2101", "Cuentas por Pagar", TipoCuenta.PASIVO, NaturalezaCuenta.ACREEDORA, False, "21", 3),
+    ("2101.01", "Proveedores CxP", TipoCuenta.PASIVO, NaturalezaCuenta.ACREEDORA, True, "2101", 4),
+    ("2102", "Impuestos por Pagar", TipoCuenta.PASIVO, NaturalezaCuenta.ACREEDORA, False, "21", 3),
+    ("2102.01", "ISV Débito Fiscal por Pagar", TipoCuenta.PASIVO, NaturalezaCuenta.ACREEDORA, True, "2102", 4),
+    ("3", "PATRIMONIO", TipoCuenta.PATRIMONIO, NaturalezaCuenta.ACREEDORA, False, None, 1),
+    ("31", "Capital y Resultados", TipoCuenta.PATRIMONIO, NaturalezaCuenta.ACREEDORA, False, "3", 2),
+    ("3101.01", "Capital Social", TipoCuenta.PATRIMONIO, NaturalezaCuenta.ACREEDORA, True, "31", 3),
+    ("3102.01", "Resultados Acumulados", TipoCuenta.PATRIMONIO, NaturalezaCuenta.ACREEDORA, True, "31", 3),
+    ("4", "INGRESOS", TipoCuenta.INGRESOS, NaturalezaCuenta.ACREEDORA, False, None, 1),
+    ("41", "Ingresos Operativos", TipoCuenta.INGRESOS, NaturalezaCuenta.ACREEDORA, False, "4", 2),
+    ("4101", "Ventas de Mercadería", TipoCuenta.INGRESOS, NaturalezaCuenta.ACREEDORA, False, "41", 3),
+    ("4101.01", "Ventas Gravadas 15%", TipoCuenta.INGRESOS, NaturalezaCuenta.ACREEDORA, True, "4101", 4),
+    ("4101.02", "Ventas Gravadas 18%", TipoCuenta.INGRESOS, NaturalezaCuenta.ACREEDORA, True, "4101", 4),
+    ("4101.03", "Ventas Exentas", TipoCuenta.INGRESOS, NaturalezaCuenta.ACREEDORA, True, "4101", 4),
+    ("4102", "Devoluciones y Rebajas sobre Ventas", TipoCuenta.INGRESOS, NaturalezaCuenta.DEUDORA, False, "41", 3),
+    ("4102.01", "Devoluciones/Compensaciones sobre Ventas", TipoCuenta.INGRESOS, NaturalezaCuenta.DEUDORA, True, "4102", 4),
+    ("42", "Otros Ingresos", TipoCuenta.INGRESOS, NaturalezaCuenta.ACREEDORA, False, "4", 2),
+    ("4201.01", "Sobrantes y Ajustes de Inventario", TipoCuenta.INGRESOS, NaturalezaCuenta.ACREEDORA, True, "42", 3),
+    ("5", "COSTOS", TipoCuenta.COSTOS, NaturalezaCuenta.DEUDORA, False, None, 1),
+    ("51", "Costo de Ventas", TipoCuenta.COSTOS, NaturalezaCuenta.DEUDORA, False, "5", 2),
+    ("5101.01", "Costo de Ventas", TipoCuenta.COSTOS, NaturalezaCuenta.DEUDORA, True, "51", 3),
+    ("6", "GASTOS", TipoCuenta.GASTOS, NaturalezaCuenta.DEUDORA, False, None, 1),
+    ("61", "Gastos Operativos", TipoCuenta.GASTOS, NaturalezaCuenta.DEUDORA, False, "6", 2),
+    ("6101.01", "Mermas y Faltantes", TipoCuenta.GASTOS, NaturalezaCuenta.DEUDORA, True, "61", 3),
+    ("6102.01", "Gastos Generales y Depreciaciones", TipoCuenta.GASTOS, NaturalezaCuenta.DEUDORA, True, "61", 3),
+]
+
+
+# (clave, nombre, categoria, descripcion, codigo_debe, codigo_haber)
+REGLAS_BASE = [
+    # Ventas
+    ("VENTA_CONTADO_EFECTIVO", "Venta contado en efectivo", "ventas", "Ingreso a Caja PDV por ventas en efectivo", "1101.02", "4101.01"),
+    ("VENTA_BANCO_ATLANTIDA", "Venta voucher/transferencia Banco Atlántida", "ventas", "Cobro bancario en Banco Atlántida", "1102.01", "4101.01"),
+    ("VENTA_BANCO_OCCIDENTE", "Venta voucher/transferencia Banco de Occidente", "ventas", "Cobro bancario en Banco de Occidente", "1102.02", "4101.01"),
+    ("VENTA_BANCO_CUSCATLAN", "Venta voucher/transferencia Banco Cuscatlán", "ventas", "Cobro bancario en Banco Cuscatlán", "1102.03", "4101.01"),
+    ("VENTA_BANCO_DAVIVIENDA", "Venta voucher/transferencia Banco Davivienda", "ventas", "Cobro bancario en Banco Davivienda", "1102.04", "4101.01"),
+    ("VENTA_BANCO_BAC", "Venta voucher/transferencia Banco BAC", "ventas", "Cobro bancario en Banco BAC", "1102.05", "4101.01"),
+    ("VENTA_BANCO_OTROS", "Venta voucher/transferencia Otros Bancos", "ventas", "Cobro bancario en otros bancos", "1102.06", "4101.01"),
+    ("VENTA_CREDITO_CXC", "Venta al crédito (CxC Clientes)", "ventas", "Cuenta por cobrar al cliente por saldo pendiente", "1103.01", "4101.01"),
+    ("VENTA_INGRESO_GRAVADA_15", "Ingreso por Ventas Gravadas 15%", "ventas", "Cuenta Haber para base gravada 15%", "1103.01", "4101.01"),
+    ("VENTA_INGRESO_GRAVADA_18", "Ingreso por Ventas Gravadas 18%", "ventas", "Cuenta Haber para base gravada 18%", "1103.01", "4101.02"),
+    ("VENTA_INGRESO_EXENTA", "Ingreso por Ventas Exentas", "ventas", "Cuenta Haber para ventas exentas", "1103.01", "4101.03"),
+    ("VENTA_ISV_DEBITO", "ISV Débito Fiscal en Ventas", "ventas", "Cuenta Haber para ISV 15% y 18% por pagar", "1103.01", "2102.01"),
+    ("VENTA_COSTO", "Costo de Ventas vs Inventario", "ventas", "Descarga contable de inventario al costo promedio", "5101.01", "1104.01"),
+    # Notas de compensación y anulaciones
+    ("DEVOLUCION_COMPENSACION_VENTA", "Nota de Compensación / Devolución sobre Venta", "notas", "Reversión de ingreso y abono a CxC Clientes", "4102.01", "1103.01"),
+    ("ANULACION_VENTA", "Anulación de Factura", "notas", "Reversión de venta y débito fiscal por anulación", "4102.01", "1103.01"),
+    # Compras confirmadas por Bodega
+    ("COMPRA_CONTADO_EFECTIVO", "Compra de contado en efectivo", "compras", "Entrada a Inventario pagada desde Caja General", "1104.01", "1101.01"),
+    ("COMPRA_BANCO_ATLANTIDA", "Compra transferencia/voucher Banco Atlántida", "compras", "Pago a proveedor desde Banco Atlántida", "1104.01", "1102.01"),
+    ("COMPRA_BANCO_OCCIDENTE", "Compra transferencia/voucher Banco de Occidente", "compras", "Pago a proveedor desde Banco de Occidente", "1104.01", "1102.02"),
+    ("COMPRA_BANCO_CUSCATLAN", "Compra transferencia/voucher Banco Cuscatlán", "compras", "Pago a proveedor desde Banco Cuscatlán", "1104.01", "1102.03"),
+    ("COMPRA_BANCO_DAVIVIENDA", "Compra transferencia/voucher Banco Davivienda", "compras", "Pago a proveedor desde Banco Davivienda", "1104.01", "1102.04"),
+    ("COMPRA_BANCO_BAC", "Compra transferencia/voucher Banco BAC", "compras", "Pago a proveedor desde Banco BAC", "1104.01", "1102.05"),
+    ("COMPRA_BANCO_OTROS", "Compra transferencia/voucher Otros Bancos", "compras", "Pago a proveedor desde otros bancos", "1104.01", "1102.06"),
+    ("COMPRA_CREDITO_CXP", "Compra al crédito (Proveedores CxP)", "compras", "Entrada a Inventario contra Proveedores CxP", "1104.01", "2101.01"),
+    ("COMPRA_ISV_CREDITO", "ISV Crédito Fiscal en Compras", "compras", "Registro de ISV acreditable en compras confirmadas", "1105.01", "2101.01"),
+    # Cobros CxC y Pagos CxP
+    ("COBRO_CXC_EFECTIVO", "Cobro de CxC en efectivo", "cxc", "Ingreso a Caja PDV por abono de cliente", "1101.02", "1103.01"),
+    ("COBRO_CXC_BANCO_ATLANTIDA", "Cobro de CxC Banco Atlántida", "cxc", "Abono de cliente en Banco Atlántida", "1102.01", "1103.01"),
+    ("COBRO_CXC_BANCO_OCCIDENTE", "Cobro de CxC Banco de Occidente", "cxc", "Abono de cliente en Banco de Occidente", "1102.02", "1103.01"),
+    ("COBRO_CXC_BANCO_CUSCATLAN", "Cobro de CxC Banco Cuscatlán", "cxc", "Abono de cliente en Banco Cuscatlán", "1102.03", "1103.01"),
+    ("COBRO_CXC_BANCO_DAVIVIENDA", "Cobro de CxC Banco Davivienda", "cxc", "Abono de cliente en Banco Davivienda", "1102.04", "1103.01"),
+    ("COBRO_CXC_BANCO_BAC", "Cobro de CxC Banco BAC", "cxc", "Abono de cliente en Banco BAC", "1102.05", "1103.01"),
+    ("COBRO_CXC_BANCO_OTROS", "Cobro de CxC Otros Bancos", "cxc", "Abono de cliente en otros bancos", "1102.06", "1103.01"),
+    ("PAGO_CXP_EFECTIVO", "Pago a Proveedor CxP en efectivo", "cxp", "Salida de Caja General para abono a proveedor", "2101.01", "1101.01"),
+    ("PAGO_CXP_BANCO_ATLANTIDA", "Pago a Proveedor CxP Banco Atlántida", "cxp", "Pago a proveedor desde Banco Atlántida", "2101.01", "1102.01"),
+    ("PAGO_CXP_BANCO_OCCIDENTE", "Pago a Proveedor CxP Banco de Occidente", "cxp", "Pago a proveedor desde Banco de Occidente", "2101.01", "1102.02"),
+    ("PAGO_CXP_BANCO_CUSCATLAN", "Pago a Proveedor CxP Banco Cuscatlán", "cxp", "Pago a proveedor desde Banco Cuscatlán", "2101.01", "1102.03"),
+    ("PAGO_CXP_BANCO_DAVIVIENDA", "Pago a Proveedor CxP Banco Davivienda", "cxp", "Pago a proveedor desde Banco Davivienda", "2101.01", "1102.04"),
+    ("PAGO_CXP_BANCO_BAC", "Pago a Proveedor CxP Banco BAC", "cxp", "Pago a proveedor desde Banco BAC", "2101.01", "1102.05"),
+    ("PAGO_CXP_BANCO_OTROS", "Pago a Proveedor CxP Otros Bancos", "cxp", "Pago a proveedor desde otros bancos", "2101.01", "1102.06"),
+    # Inventario: mermas y ajustes
+    ("MERMA_INVENTARIO", "Merma o producto dañado", "inventario", "Gasto por mermas contra Inventario de Mercadería", "6101.01", "1104.01"),
+    ("AJUSTE_INVENTARIO_FALTANTE", "Ajuste de inventario faltante", "inventario", "Ajuste negativo autorizado por Gerencia", "6101.01", "1104.01"),
+    ("AJUSTE_INVENTARIO_SOBRANTE", "Ajuste de inventario sobrante", "inventario", "Ajuste positivo autorizado por Gerencia", "1104.01", "4201.01"),
+]
+
+
+@transaction.atomic
+def seed_catalogo_y_reglas():
+    cuentas_por_codigo = {}
+    for codigo, nombre, tipo, naturaleza, es_movimiento, padre_codigo, nivel in CATALOGO_BASE_HONDURAS:
+        padre = cuentas_por_codigo.get(padre_codigo) if padre_codigo else None
+        cuenta, _ = CuentaContable.objects.get_or_create(
+            codigo=codigo,
+            defaults={
+                "nombre": nombre,
+                "tipo": tipo,
+                "naturaleza": naturaleza,
+                "es_movimiento": es_movimiento,
+                "padre": padre,
+                "nivel": nivel,
+                "activo": True,
+            },
+        )
+        cuentas_por_codigo[codigo] = cuenta
+
+    for clave, nombre, categoria, descripcion, cod_debe, cod_haber in REGLAS_BASE:
+        c_debe = cuentas_por_codigo.get(cod_debe) or CuentaContable.objects.filter(codigo=cod_debe).first()
+        c_haber = cuentas_por_codigo.get(cod_haber) or CuentaContable.objects.filter(codigo=cod_haber).first()
+        ReglaContable.objects.get_or_create(
+            clave=clave,
+            defaults={
+                "nombre": nombre,
+                "categoria": categoria,
+                "descripcion": descripcion,
+                "cuenta_debe": c_debe,
+                "cuenta_haber": c_haber,
+                "activo": True,
+            },
+        )
+
+
+def _get_regla(clave: str):
+    regla = ReglaContable.objects.select_related("cuenta_debe", "cuenta_haber").filter(clave=clave, activo=True).first()
+    if regla is None:
+        seed_catalogo_y_reglas()
+        regla = ReglaContable.objects.select_related("cuenta_debe", "cuenta_haber").filter(clave=clave, activo=True).first()
+    return regla
+
+
+def _clave_banco(prefix: str, banco: str) -> str:
+    b = (banco or "").strip().lower()
+    mapping = {
+        "atlantida": "ATLANTIDA",
+        "occidente": "OCCIDENTE",
+        "cuscatlan": "CUSCATLAN",
+        "davivienda": "DAVIVIENDA",
+        "bac": "BAC",
+    }
+    return f"{prefix}_{mapping.get(b, 'OTROS')}"
+
+
+def _cuenta_debe_regla(clave: str):
+    r = _get_regla(clave)
+    return r.cuenta_debe if r and r.cuenta_debe_id else None
+
+
+def _cuenta_haber_regla(clave: str):
+    r = _get_regla(clave)
+    return r.cuenta_haber if r and r.cuenta_haber_id else None
+
+
+def crear_partida_contable(
+    *,
+    fecha,
+    tipo=TipoPartida.AUTOMATICA,
+    concepto,
+    lineas,
+    usuario=None,
+    referencia="",
+    origen_modulo="",
+    origen_evento="",
+    origen_objeto=None,
+    clave_unica=None,
+    notas="",
+    validar_periodo=True,
+):
+    if clave_unica:
+        existente = PartidaContable.objects.filter(clave_unica=clave_unica).first()
+        if existente is not None:
+            return existente
+
+    if validar_periodo:
+        verificar_periodo_abierto(fecha, usuario, origen_modulo or "contabilidad", referencia, "partida_contable")
+
+    lineas_limpias = []
+    total_debe = ZERO
+    total_haber = ZERO
+
+    for idx, item in enumerate(lineas):
+        cuenta = item.get("cuenta")
+        if isinstance(cuenta, int):
+            cuenta = CuentaContable.objects.filter(pk=cuenta).first()
+        if cuenta is None:
+            raise ValidationError({"lineas": f"Línea {idx + 1}: cuenta contable no encontrada."})
+        if not cuenta.es_movimiento:
+            raise ValidationError({"lineas": f"La cuenta {cuenta.codigo} ({cuenta.nombre}) es de agrupación y no recibe asientos."})
+        if not cuenta.activo:
+            raise ValidationError({"lineas": f"La cuenta {cuenta.codigo} ({cuenta.nombre}) está inactiva."})
+        debe = _d2(item.get("debe", 0))
+        haber = _d2(item.get("haber", 0))
+        if debe < ZERO or haber < ZERO:
+            raise ValidationError({"lineas": "Los montos Debe y Haber no pueden ser negativos."})
+        if debe == ZERO and haber == ZERO:
+            continue
+        if debe > ZERO and haber > ZERO:
+            raise ValidationError({"lineas": f"Línea {idx + 1}: indica monto en Debe o en Haber, no en ambos."})
+        total_debe += debe
+        total_haber += haber
+        lineas_limpias.append(
+            {
+                "cuenta": cuenta,
+                "descripcion": (item.get("descripcion") or "")[:200],
+                "debe": debe,
+                "haber": haber,
+                "orden": idx,
+            }
+        )
+
+    if not lineas_limpias:
+        return None
+
+    if total_debe != total_haber:
+        raise ValidationError(
+            {
+                "detail": (
+                    f"La partida contable está descuadrada: Debe L {total_debe:.2f} != Haber L {total_haber:.2f}."
+                )
+            }
+        )
+
+    ct = ContentType.objects.get_for_model(origen_objeto) if origen_objeto is not None else None
+    obj_id = origen_objeto.pk if origen_objeto is not None else None
+
+    partida = PartidaContable.objects.create(
+        fecha=fecha,
+        tipo=tipo,
+        estado=EstadoPartida.CONTABILIZADA,
+        concepto=concepto[:255],
+        referencia=(referencia or "")[:100],
+        origen_modulo=(origen_modulo or "")[:40],
+        origen_evento=(origen_evento or "")[:60],
+        content_type=ct,
+        object_id=obj_id,
+        clave_unica=clave_unica,
+        total_debe=total_debe,
+        total_haber=total_haber,
+        notas=notas or "",
+        creado_por=usuario if getattr(usuario, "is_authenticated", False) else None,
+    )
+    PartidaLinea.objects.bulk_create(
+        [
+            PartidaLinea(
+                partida=partida,
+                cuenta=row["cuenta"],
+                descripcion=row["descripcion"],
+                debe=row["debe"],
+                haber=row["haber"],
+                orden=row["orden"],
+            )
+            for row in lineas_limpias
+        ]
+    )
+    return partida
+
+
+def _cta_pago_cliente(forma: str, banco: str):
+    if forma == "efectivo":
+        return _cuenta_debe_regla("VENTA_CONTADO_EFECTIVO")
+    return _cuenta_debe_regla(_clave_banco("VENTA_BANCO", banco))
+
+
+def _cta_cobro_cxc(forma: str, banco: str):
+    if forma == "efectivo":
+        return _cuenta_debe_regla("COBRO_CXC_EFECTIVO")
+    return _cuenta_debe_regla(_clave_banco("COBRO_CXC_BANCO", banco))
+
+
+def _cta_pago_compra(forma: str, banco: str):
+    if forma == "efectivo":
+        return _cuenta_haber_regla("COMPRA_CONTADO_EFECTIVO")
+    return _cuenta_haber_regla(_clave_banco("COMPRA_BANCO", banco))
+
+
+def _cta_pago_cxp(forma: str, banco: str):
+    if forma == "efectivo":
+        return _cuenta_haber_regla("PAGO_CXP_EFECTIVO")
+    return _cuenta_haber_regla(_clave_banco("PAGO_CXP_BANCO", banco))
+
+
+def contabilizar_factura(factura, usuario=None):
+    lineas = []
+    pagado = ZERO
+    for pago in factura.pagos.all():
+        monto = _d2(pago.monto)
+        if monto <= ZERO:
+            continue
+        pagado += monto
+        cta = _cta_pago_cliente(pago.forma, pago.banco)
+        if cta:
+            lineas.append(
+                {
+                    "cuenta": cta,
+                    "descripcion": f"Cobro {pago.get_forma_display()} {factura.codigo}",
+                    "debe": monto,
+                    "haber": ZERO,
+                }
+            )
+
+    total_doc = _d2(factura.total_documento)
+    saldo_cxc = max(ZERO, total_doc - pagado)
+    if saldo_cxc > ZERO:
+        cta_cxc = _cuenta_debe_regla("VENTA_CREDITO_CXC")
+        if cta_cxc:
+            lineas.append(
+                {
+                    "cuenta": cta_cxc,
+                    "descripcion": f"CxC Cliente {factura.cliente.nombre}",
+                    "debe": saldo_cxc,
+                    "haber": ZERO,
+                }
+            )
+
+    g15 = _d2(factura.gravada_15)
+    g18 = _d2(factura.gravada_18)
+    exenta = _d2(factura.exenta)
+    isv_total = _d2(factura.isv_15) + _d2(factura.isv_18)
+
+    if g15 > ZERO:
+        lineas.append({"cuenta": _cuenta_haber_regla("VENTA_INGRESO_GRAVADA_15"), "descripcion": "Ventas gravadas 15%", "debe": ZERO, "haber": g15})
+    if g18 > ZERO:
+        lineas.append({"cuenta": _cuenta_haber_regla("VENTA_INGRESO_GRAVADA_18"), "descripcion": "Ventas gravadas 18%", "debe": ZERO, "haber": g18})
+    if exenta > ZERO:
+        lineas.append({"cuenta": _cuenta_haber_regla("VENTA_INGRESO_EXENTA"), "descripcion": "Ventas exentas", "debe": ZERO, "haber": exenta})
+    if isv_total > ZERO:
+        lineas.append({"cuenta": _cuenta_haber_regla("VENTA_ISV_DEBITO"), "descripcion": "ISV Débito Fiscal 15%/18%", "debe": ZERO, "haber": isv_total})
+
+    # Asiento simultáneo de Costo de Ventas vs Inventario
+    costo_total = sum((_d2(l.costo_total) for l in factura.lineas.all()), ZERO)
+    if costo_total > ZERO:
+        regla_costo = _get_regla("VENTA_COSTO")
+        if regla_costo and regla_costo.cuenta_debe and regla_costo.cuenta_haber:
+            lineas.append({"cuenta": regla_costo.cuenta_debe, "descripcion": f"Costo de venta {factura.codigo}", "debe": costo_total, "haber": ZERO})
+            lineas.append({"cuenta": regla_costo.cuenta_haber, "descripcion": f"Descarga inventario {factura.codigo}", "debe": ZERO, "haber": costo_total})
+
+    doc_ref = f"{factura.serie}-{factura.numero}" if factura.numero else factura.codigo
+    return crear_partida_contable(
+        fecha=factura.fecha,
+        tipo=TipoPartida.AUTOMATICA,
+        concepto=f"Venta {factura.codigo} · {factura.cliente.nombre}",
+        lineas=lineas,
+        usuario=usuario or factura.creado_por,
+        referencia=doc_ref,
+        origen_modulo="facturacion",
+        origen_evento="venta_emitida",
+        origen_objeto=factura,
+        clave_unica=f"factura:{factura.pk}",
+        validar_periodo=False,
+    )
+
+
+def contabilizar_anulacion_factura(factura, costo_revertido=ZERO, usuario=None):
+    lineas = []
+    g15 = _d2(factura.gravada_15)
+    g18 = _d2(factura.gravada_18)
+    exenta = _d2(factura.exenta)
+    subtotal_neto = g15 + g18 + exenta
+    isv_total = _d2(factura.isv_15) + _d2(factura.isv_18)
+
+    if subtotal_neto > ZERO:
+        lineas.append(
+            {
+                "cuenta": _cuenta_debe_regla("ANULACION_VENTA"),
+                "descripcion": f"Anulación de venta {factura.codigo}",
+                "debe": subtotal_neto,
+                "haber": ZERO,
+            }
+        )
+    if isv_total > ZERO:
+        lineas.append(
+            {
+                "cuenta": _cuenta_haber_regla("VENTA_ISV_DEBITO"),
+                "descripcion": f"Reversión ISV Débito Fiscal {factura.codigo}",
+                "debe": isv_total,
+                "haber": ZERO,
+            }
+        )
+
+    pagado = ZERO
+    for pago in factura.pagos.all():
+        monto = _d2(pago.monto)
+        if monto <= ZERO:
+            continue
+        pagado += monto
+        cta = _cta_pago_cliente(pago.forma, pago.banco)
+        if cta:
+            lineas.append(
+                {
+                    "cuenta": cta,
+                    "descripcion": f"Reversión cobro {pago.get_forma_display()} {factura.codigo}",
+                    "debe": ZERO,
+                    "haber": monto,
+                }
+            )
+    saldo_cxc = max(ZERO, _d2(factura.total_documento) - pagado)
+    if saldo_cxc > ZERO:
+        lineas.append(
+            {
+                "cuenta": _cuenta_haber_regla("ANULACION_VENTA"),
+                "descripcion": f"Reversión CxC {factura.cliente.nombre}",
+                "debe": ZERO,
+                "haber": saldo_cxc,
+            }
+        )
+
+    costo_rev = _d2(costo_revertido)
+    if costo_rev > ZERO:
+        regla_costo = _get_regla("VENTA_COSTO")
+        if regla_costo and regla_costo.cuenta_debe and regla_costo.cuenta_haber:
+            lineas.append({"cuenta": regla_costo.cuenta_haber, "descripcion": f"Reingreso inventario anulación {factura.codigo}", "debe": costo_rev, "haber": ZERO})
+            lineas.append({"cuenta": regla_costo.cuenta_debe, "descripcion": f"Reversión costo de venta {factura.codigo}", "debe": ZERO, "haber": costo_rev})
+
+    return crear_partida_contable(
+        fecha=timezone.localdate(),
+        tipo=TipoPartida.AUTOMATICA,
+        concepto=f"Anulación factura {factura.codigo} · {factura.cliente.nombre}",
+        lineas=lineas,
+        usuario=usuario,
+        referencia=f"ANUL-{factura.codigo}",
+        origen_modulo="facturacion",
+        origen_evento="factura_anulada",
+        origen_objeto=factura,
+        clave_unica=f"anulacion_factura:{factura.pk}",
+        validar_periodo=False,
+    )
+
+
+def contabilizar_nota_credito(nota, costo_revertido=ZERO, usuario=None):
+    base_total = ZERO
+    isv_total = ZERO
+    for ncl in nota.lineas.select_related("factura_linea").all():
+        tasa = Decimal(ncl.factura_linea.tasa_impuesto or 0)
+        imp = _d2(ncl.importe)
+        if tasa > ZERO:
+            base = _d2(imp / (Decimal("1") + tasa / Decimal("100")))
+            isv = imp - base
+        else:
+            base = imp
+            isv = ZERO
+        base_total += base
+        isv_total += isv
+
+    # Ajuste por redondeo para garantizar cuadre exacto con nota.total
+    total_nota = _d2(nota.total)
+    diff = total_nota - (base_total + isv_total)
+    if diff != ZERO:
+        base_total += diff
+
+    regla_nc = _get_regla("DEVOLUCION_COMPENSACION_VENTA")
+    lineas = []
+    if base_total > ZERO and regla_nc and regla_nc.cuenta_debe:
+        lineas.append({"cuenta": regla_nc.cuenta_debe, "descripcion": f"Devolución/Compensación {nota.codigo}", "debe": base_total, "haber": ZERO})
+    if isv_total > ZERO:
+        lineas.append({"cuenta": _cuenta_haber_regla("VENTA_ISV_DEBITO"), "descripcion": f"Reversión ISV {nota.codigo}", "debe": isv_total, "haber": ZERO})
+    if total_nota > ZERO and regla_nc and regla_nc.cuenta_haber:
+        lineas.append({"cuenta": regla_nc.cuenta_haber, "descripcion": f"Abono CxC {nota.factura.cliente.nombre}", "debe": ZERO, "haber": total_nota})
+
+    costo_rev = _d2(costo_revertido)
+    if costo_rev > ZERO:
+        regla_costo = _get_regla("VENTA_COSTO")
+        if regla_costo and regla_costo.cuenta_debe and regla_costo.cuenta_haber:
+            lineas.append({"cuenta": regla_costo.cuenta_haber, "descripcion": f"Reingreso inventario {nota.codigo}", "debe": costo_rev, "haber": ZERO})
+            lineas.append({"cuenta": regla_costo.cuenta_debe, "descripcion": f"Reversión costo de venta {nota.codigo}", "debe": ZERO, "haber": costo_rev})
+
+    return crear_partida_contable(
+        fecha=nota.fecha,
+        tipo=TipoPartida.AUTOMATICA,
+        concepto=f"Nota de Compensación/Crédito {nota.codigo} ({nota.factura.codigo})",
+        lineas=lineas,
+        usuario=usuario or nota.creado_por,
+        referencia=nota.codigo,
+        origen_modulo="facturacion",
+        origen_evento="nota_credito",
+        origen_objeto=nota,
+        clave_unica=f"nota_credito:{nota.pk}",
+        validar_periodo=False,
+    )
+
+
+def contabilizar_compra_confirmada(compra, usuario=None):
+    subtotal = _d2(compra.subtotal)
+    isv = _d2(compra.impuesto)
+    total = _d2(compra.total)
+    lineas = []
+
+    cta_inv = _cuenta_debe_regla("COMPRA_CREDITO_CXP")
+    if subtotal > ZERO and cta_inv:
+        lineas.append({"cuenta": cta_inv, "descripcion": f"Inventario compra {compra.codigo}", "debe": subtotal, "haber": ZERO})
+    if isv > ZERO:
+        cta_isv = _cuenta_debe_regla("COMPRA_ISV_CREDITO")
+        if cta_isv:
+            lineas.append({"cuenta": cta_isv, "descripcion": f"ISV Crédito Fiscal {compra.numero_factura}", "debe": isv, "haber": ZERO})
+
+    if compra.condicion_pago == "contado":
+        pago = compra.pagos.order_by("id").first()
+        cta_pago = _cta_pago_compra(pago.forma_pago if pago else "transferencia", pago.banco if pago else "")
+    else:
+        cta_pago = _cuenta_haber_regla("COMPRA_CREDITO_CXP")
+
+    if total > ZERO and cta_pago:
+        lineas.append({"cuenta": cta_pago, "descripcion": f"Proveedor {compra.proveedor.nombre}", "debe": ZERO, "haber": total})
+
+    return crear_partida_contable(
+        fecha=compra.fecha,
+        tipo=TipoPartida.AUTOMATICA,
+        concepto=f"Compra {compra.codigo} · {compra.proveedor.nombre} (Fact {compra.numero_factura})",
+        lineas=lineas,
+        usuario=usuario or compra.recibido_por or compra.creado_por,
+        referencia=compra.numero_factura or compra.codigo,
+        origen_modulo="bodega",
+        origen_evento="compra_confirmada",
+        origen_objeto=compra,
+        clave_unica=f"compra:{compra.pk}",
+        validar_periodo=False,
+    )
+
+
+def contabilizar_cobro_cxc(pago, fecha=None, usuario=None):
+    monto = _d2(pago.monto)
+    if monto <= ZERO:
+        return None
+    cta_debe = _cta_cobro_cxc(pago.forma, pago.banco)
+    cta_haber = _cuenta_haber_regla("COBRO_CXC_EFECTIVO")
+    if not cta_debe or not cta_haber:
+        return None
+    fecha_op = fecha or (pago.creado_en.date() if pago.creado_en else timezone.localdate())
+    return crear_partida_contable(
+        fecha=fecha_op,
+        tipo=TipoPartida.AUTOMATICA,
+        concepto=f"Cobro CxC {pago.factura.codigo} · {pago.factura.cliente.nombre}",
+        lineas=[
+            {"cuenta": cta_debe, "descripcion": f"Cobro {pago.get_forma_display()} {pago.banco}".strip(), "debe": monto, "haber": ZERO},
+            {"cuenta": cta_haber, "descripcion": f"Abono a factura {pago.factura.codigo}", "debe": ZERO, "haber": monto},
+        ],
+        usuario=usuario or pago.creado_por,
+        referencia=pago.referencia or pago.factura.codigo,
+        origen_modulo="facturacion",
+        origen_evento="cobro_cxc",
+        origen_objeto=pago,
+        clave_unica=f"pago_cliente:{pago.pk}",
+        validar_periodo=False,
+    )
+
+
+def contabilizar_pago_cxp(pago_proveedor, usuario=None):
+    monto = _d2(pago_proveedor.monto)
+    if monto <= ZERO:
+        return None
+    cta_debe = _cuenta_debe_regla("PAGO_CXP_EFECTIVO")
+    cta_haber = _cta_pago_cxp(pago_proveedor.forma_pago, pago_proveedor.banco)
+    if not cta_debe or not cta_haber:
+        return None
+    return crear_partida_contable(
+        fecha=pago_proveedor.fecha,
+        tipo=TipoPartida.AUTOMATICA,
+        concepto=f"Pago CxP {pago_proveedor.compra.codigo} · {pago_proveedor.compra.proveedor.nombre}",
+        lineas=[
+            {"cuenta": cta_debe, "descripcion": f"Abono a proveedor {pago_proveedor.compra.proveedor.nombre}", "debe": monto, "haber": ZERO},
+            {"cuenta": cta_haber, "descripcion": f"Pago {pago_proveedor.forma_pago} {pago_proveedor.banco}".strip(), "debe": ZERO, "haber": monto},
+        ],
+        usuario=usuario or pago_proveedor.creado_por,
+        referencia=pago_proveedor.referencia or pago_proveedor.compra.numero_factura,
+        origen_modulo="bodega",
+        origen_evento="pago_cxp",
+        origen_objeto=pago_proveedor,
+        clave_unica=f"pago_proveedor:{pago_proveedor.pk}",
+        validar_periodo=False,
+    )
+
+
+def contabilizar_merma(movimiento, usuario=None):
+    monto = _d2(movimiento.costo_total)
+    if monto <= ZERO:
+        return None
+    regla = _get_regla("MERMA_INVENTARIO")
+    if not regla or not regla.cuenta_debe or not regla.cuenta_haber:
+        return None
+    fecha_op = timezone.localtime(movimiento.fecha).date() if getattr(movimiento, "fecha", None) else timezone.localdate()
+    return crear_partida_contable(
+        fecha=fecha_op,
+        tipo=TipoPartida.AUTOMATICA,
+        concepto=f"Merma autorizada · {movimiento.producto.nombre} ({movimiento.cantidad})",
+        lineas=[
+            {"cuenta": regla.cuenta_debe, "descripcion": f"Merma {movimiento.producto.nombre}", "debe": monto, "haber": ZERO},
+            {"cuenta": regla.cuenta_haber, "descripcion": f"Baja inventario {movimiento.ubicacion.nombre}", "debe": ZERO, "haber": monto},
+        ],
+        usuario=usuario or movimiento.creado_por,
+        referencia=f"MERMA-{movimiento.pk:05d}",
+        origen_modulo="bodega",
+        origen_evento="merma_inventario",
+        origen_objeto=movimiento,
+        clave_unica=f"merma:{movimiento.pk}",
+        validar_periodo=False,
+    )
+
+
+def contabilizar_ajuste_inventario(solicitud, diff, costo_total, usuario=None):
+    monto = _d2(costo_total)
+    if monto <= ZERO or diff == 0:
+        return None
+    clave = "AJUSTE_INVENTARIO_SOBRANTE" if diff > 0 else "AJUSTE_INVENTARIO_FALTANTE"
+    regla = _get_regla(clave)
+    if not regla or not regla.cuenta_debe or not regla.cuenta_haber:
+        return None
+    return crear_partida_contable(
+        fecha=timezone.localdate(),
+        tipo=TipoPartida.AJUSTE,
+        concepto=f"Ajuste inventario AJU-{solicitud.pk:05d} · {solicitud.existencia.producto.nombre}",
+        lineas=[
+            {"cuenta": regla.cuenta_debe, "descripcion": solicitud.motivo[:120], "debe": monto, "haber": ZERO},
+            {"cuenta": regla.cuenta_haber, "descripcion": solicitud.motivo[:120], "debe": ZERO, "haber": monto},
+        ],
+        usuario=usuario,
+        referencia=f"AJU-{solicitud.pk:05d}",
+        origen_modulo="bodega",
+        origen_evento="ajuste_inventario",
+        origen_objeto=solicitud,
+        clave_unica=f"ajuste_inventario:{solicitud.pk}",
+        validar_periodo=False,
+    )
