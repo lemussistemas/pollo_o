@@ -15,6 +15,7 @@ export function LoginPage() {
   const { login } = useAuth()
   const [username, setUsername] = useState("")
   const [password, setPassword] = useState("")
+  const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState("")
   const [pending, setPending] = useState(false)
 
@@ -69,14 +70,25 @@ export function LoginPage() {
           </label>
           <label>
             Contraseña
-            <input
-              name="password"
-              type="password"
-              autoComplete="current-password"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              required
-            />
+            <div className="relative flex items-center">
+              <input
+                name="password"
+                type={showPassword ? "text" : "password"}
+                autoComplete="current-password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                className="w-full pr-20"
+                required
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                className="absolute right-2 rounded px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                aria-label={showPassword ? "Ocultar contraseña" : "Mostrar contraseña"}
+              >
+                {showPassword ? "Ocultar" : "Mostrar"}
+              </button>
+            </div>
           </label>
           {error ? (
             <p className="notice" role="alert">
@@ -86,17 +98,6 @@ export function LoginPage() {
           <button className="button" type="submit" disabled={pending}>
             {pending ? "Entrando…" : "Entrar"}
           </button>
-          <details className="demo-access">
-            <summary>Usuarios de prueba</summary>
-            <p>Contraseña para los cinco: Pollo2026</p>
-            <ul>
-              <li>gerencia</li>
-              <li>contador</li>
-              <li>facturacion</li>
-              <li>vendedor</li>
-              <li>inventario</li>
-            </ul>
-          </details>
         </form>
       </section>
     </div>

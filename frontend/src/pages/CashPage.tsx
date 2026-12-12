@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react"
 import type { FormEvent } from "react"
 
 import { ApiError, api } from "../api.ts"
+import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
 import { useAuth } from "../auth/useAuth.ts"
 import { VouchersBancosPanel } from "../components/VouchersBancosPanel.tsx"
 import { BANCOS_HONDURAS, TIPOS_PAGO_BANCO } from "../constants/bancos.ts"
@@ -385,7 +386,8 @@ export function CashPage() {
             Controla la apertura, inventario físico de billetes en tiempo real, alertas de sencillo bajo y arqueo de cierre por punto de venta.
           </p>
         </div>
-        <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+        <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
+          <QuickGuideButton screen="caja" />
           {isGerenciaOrContabilidad ? (
             <button type="button" className="button button-quiet" onClick={() => void openUmbralesModal("")}>
               Umbrales de sencillo bajo

@@ -12,6 +12,7 @@ import { DispatchPage } from "./pages/DispatchPage.tsx"
 import { EquipmentPage } from "./pages/EquipmentPage.tsx"
 import { LoadsPage } from "./pages/LoadsPage.tsx"
 import { HomePage } from "./pages/HomePage.tsx"
+import { HelpGuidesPage } from "./pages/HelpGuidesPage.tsx"
 import { ReportsPage } from "./pages/ReportsPage.tsx"
 import { InvoicesPage } from "./pages/InvoicesPage.tsx"
 import { LoginPage } from "./pages/LoginPage.tsx"
@@ -57,6 +58,7 @@ export function App() {
         <Route path="/regreso" element={<ReturnPage />} />
         <Route path="/facturas" element={<InvoicesPage />} />
         <Route path="/ruta" element={<RouteInvoicePage />} />
+        <Route path="/guias" element={<HelpGuidesPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

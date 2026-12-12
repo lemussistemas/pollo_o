@@ -3,6 +3,7 @@ import type { FormEvent } from "react"
 import { Link, Navigate } from "react-router-dom"
 
 import { ApiError, api } from "../api.ts"
+import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
 import { useAuth } from "../auth/useAuth.ts"
 import { SearchableSelect } from "../components/SearchableSelect.tsx"
 import {
@@ -612,6 +613,7 @@ export function InvoicesPage() {
             Consulta al instante las últimas facturas emitidas en cualquier punto o ruta, o emite una nueva factura de punto de venta.
           </p>
         </div>
+        <QuickGuideButton screen="facturas" />
         {canOperate ? (
           <button
             type="button"

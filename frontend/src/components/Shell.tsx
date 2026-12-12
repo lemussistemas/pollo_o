@@ -197,6 +197,12 @@ export function Shell() {
             </div>
           ) : null}
           <div className="nav-group">
+            <p className="nav-label">Ayuda</p>
+            <NavLink to="/guias" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
+              Guías de Ayuda
+            </NavLink>
+          </div>
+          <div className="nav-group">
             <p className="nav-label">Acceso</p>
             <NavLink to="/roles" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
               Roles

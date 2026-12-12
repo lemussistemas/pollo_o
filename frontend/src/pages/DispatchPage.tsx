@@ -3,6 +3,7 @@ import type { FormEvent } from "react"
 import { Link, Navigate, useSearchParams } from "react-router-dom"
 
 import { ApiError, api } from "../api.ts"
+import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
 import { useAuth } from "../auth/useAuth.ts"
 import { SearchableSelect } from "../components/SearchableSelect.tsx"
 import {
@@ -465,6 +466,7 @@ export function DispatchPage() {
             Cada camión pasa por chequeo de bodega antes de salir y al regresar. El sobrante que no se entrega siempre se descarga en bodega y deja el camión disponible.
           </p>
         </div>
+        <QuickGuideButton screen="despacho" />
       </header>
 
       {error ? (

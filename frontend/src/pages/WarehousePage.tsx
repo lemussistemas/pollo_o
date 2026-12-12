@@ -3,6 +3,7 @@ import type { FormEvent } from "react"
 import { Navigate } from "react-router-dom"
 
 import { ApiError, api } from "../api.ts"
+import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
 import { useAuth } from "../auth/useAuth.ts"
 import type { Existencia, MovimientoBodega, Paginated } from "../types.ts"
 
@@ -338,6 +339,7 @@ export function WarehousePage() {
             Consulta existencias actuales, registra nuevos ingresos con lote y vencimiento, o corrige cualquier registro.
           </p>
         </div>
+        <QuickGuideButton screen="bodega" />
         {canOperate ? (
           <button
             type="button"

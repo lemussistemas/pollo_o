@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { ChangeEvent, FormEvent } from "react"
 
 import { ApiError, api } from "../api.ts"
+import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
 import { VouchersBancosPanel } from "../components/VouchersBancosPanel.tsx"
 import { BANCOS_HONDURAS, TIPOS_PAGO_BANCO } from "../constants/bancos.ts"
 import { Modal } from "../components/Modal.tsx"
@@ -610,6 +611,7 @@ export function PurchasesPage() {
           </p>
         </div>
         <div className="actions">
+          <QuickGuideButton screen="compras" />
           <button type="button" className="button button-quiet" onClick={() => setShowProvModal(true)}>
             + Nuevo proveedor
           </button>
