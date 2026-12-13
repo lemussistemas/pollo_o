@@ -52,6 +52,29 @@ def _rango(rango):
     }
 
 
+def _cliente_zona_label(codigo):
+    if not codigo:
+        return ""
+    from clientes.models import Zona, ZonaCliente
+
+    z = Zona.objects.filter(codigo=codigo).only("nombre").first()
+    if z:
+        return z.nombre
+    return dict(ZonaCliente.choices).get(codigo, codigo)
+
+
+def _cliente_ruta_label(codigo):
+    if not codigo:
+        return ""
+    from clientes.models import RutaCliente
+    from distribucion.models import Ruta
+
+    r = Ruta.objects.filter(codigo=codigo).only("nombre").first()
+    if r:
+        return r.nombre
+    return dict(RutaCliente.choices).get(codigo, codigo)
+
+
 def _factura(factura):
     acreditado = {}
     for nota in factura.notas.all():
@@ -83,7 +106,7 @@ def _factura(factura):
             if factura.creado_por_id
             else ""
         ),
-        "ruta_label": factura.cliente.get_ruta_display() if factura.cliente_id else "",
+        "ruta_label": _cliente_ruta_label(factura.cliente.ruta) if factura.cliente_id else "",
         "fecha": factura.fecha,
         "fecha_vencimiento": factura.fecha_vencimiento,
         "estado": factura.estado,
@@ -106,16 +129,32 @@ def _factura(factura):
         "total_documento": factura.total_documento,
         "motivo_anulacion": factura.motivo_anulacion,
         "anulado_en": factura.anulado_en,
-        "cliente": {
-            "id": factura.cliente_id,
-            "nombre": factura.cliente.nombre,
-            "rtn": factura.cliente.rtn,
-            "codigo": factura.cliente.codigo,
-            "direccion": factura.cliente.direccion,
-            "telefono": factura.cliente.telefono,
-            "zona": factura.cliente.get_zona_display() if factura.cliente.zona else "",
-        },
-        "punto": {"id": factura.punto_id, "name": factura.punto.name},
+        "cliente": (
+            {
+                "id": factura.cliente_id,
+                "nombre": factura.cliente.nombre or "",
+                "rtn": factura.cliente.rtn or "",
+                "codigo": factura.cliente.codigo or "",
+                "direccion": factura.cliente.direccion or "",
+                "telefono": factura.cliente.telefono or "",
+                "zona": _cliente_zona_label(factura.cliente.zona),
+            }
+            if factura.cliente_id
+            else {
+                "id": None,
+                "nombre": "-",
+                "rtn": "",
+                "codigo": "",
+                "direccion": "",
+                "telefono": "",
+                "zona": "",
+            }
+        ),
+        "punto": (
+            {"id": factura.punto_id, "name": factura.punto.name}
+            if factura.punto_id
+            else {"id": None, "name": "-"}
+        ),
         "total": factura.total(),
         "pagado": factura.pagado(),
         "saldo": factura.saldo(),
@@ -880,8 +919,9 @@ class FacturaHistoricoView(APIView):
             qs = qs.filter(Q(creado_por=user) | Q(cliente__vendedor=user))
 
         params = request.query_params
-        if params.get("punto"):
-            qs = qs.filter(punto_id=params["punto"])
+        punto_param = (params.get("punto") or "").strip()
+        if punto_param.isdigit():
+            qs = qs.filter(punto_id=int(punto_param))
         if params.get("canal"):
             qs = qs.filter(canal=params["canal"])
         if params.get("estado"):
