@@ -350,7 +350,7 @@ export function PurchasesPage() {
 
       if (d.lineas.length > 0) {
         setLineas(
-          d.lineas.map((l) => ({
+          (d.lineas ?? []).map((l) => ({
             producto_id: l.producto_id,
             codigo_extraido: l.codigo,
             descripcion_extraida: l.descripcion,
@@ -972,7 +972,7 @@ export function PurchasesPage() {
                     <td colSpan={isGerencia ? 8 : 7}>Sin proveedores registrados.</td>
                   </tr>
                 ) : (
-                  data.proveedores.map((p, idx) => (
+                  (data.proveedores ?? []).map((p, idx) => (
                     <tr key={p.id}>
                       <td className="muted">{idx + 1}</td>
                       <td><strong>{p.nombre}</strong></td>
@@ -1092,7 +1092,7 @@ export function PurchasesPage() {
                     Proveedor *
                     <select ref={provRef} value={provId} onChange={(e) => handleSelectProveedor(e.target.value)}>
                       <option value="">Selecciona proveedor…</option>
-                      {data.proveedores.map((p) => (
+                      {(data.proveedores ?? []).map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.nombre} {p.condicion_pago === "contado" ? "(Solo Contado)" : ""}
                         </option>
@@ -1123,7 +1123,7 @@ export function PurchasesPage() {
                   <label>
                     Recibir mercadería en *
                     <select value={ubicacionId} onChange={(e) => setUbicacionId(e.target.value)} required>
-                      {data.ubicaciones.map((u) => (
+                      {(data.ubicaciones ?? []).map((u) => (
                         <option key={u.id} value={u.id}>{u.nombre}</option>
                       ))}
                     </select>
@@ -1172,7 +1172,7 @@ export function PurchasesPage() {
                         }}
                         placeholder="Selecciona producto…"
                         searchPlaceholder="Buscar por nombre o código…"
-                        options={data.productos.map((p) => ({
+                        options={(data.productos ?? []).map((p) => ({
                           value: String(p.id),
                           label: p.nombre,
                           sublabel: `ISV ${Number(p.tasa_impuesto)}%`,
@@ -1290,7 +1290,7 @@ export function PurchasesPage() {
                                       onChange={(val) => assignCatalogProductToLine(idx, val)}
                                       placeholder="Asignar producto del catálogo…"
                                       searchPlaceholder="Buscar en catálogo…"
-                                      options={data.productos.map((p) => ({
+                                      options={(data.productos ?? []).map((p) => ({
                                         value: String(p.id),
                                         label: p.nombre,
                                         sublabel: p.codigo ? `Cód. ${p.codigo}` : p.unidad,

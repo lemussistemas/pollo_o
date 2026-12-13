@@ -569,7 +569,7 @@ export function DispatchPage() {
                           }}
                         >
                           <span>
-                            <strong>{a.vehiculo_nombre}</strong> lleva <strong>{a.horas_en_estado.toFixed(1)} horas</strong>{" "}
+                            <strong>{a.vehiculo_nombre ?? "-"}</strong> lleva <strong>{Number(a.horas_en_estado ?? 0).toFixed(1)} horas</strong>{" "}
                             en estado <em>{a.estado_flota_label}</em>.
                           </span>
                           <div style={{ display: "flex", gap: "0.4rem" }}>
@@ -738,7 +738,7 @@ export function DispatchPage() {
                         <td>{c.ruta_label || c.ruta_autorizada || "—"}</td>
                         <td>{c.vendedor_nombre}</td>
                         <td>
-                          {c.lineas.map((l) => (
+                          {(c.lineas ?? []).map((l) => (
                             <div key={l.id} className="perm-help">
                               {l.producto_nombre} ({fmtQty(l.cargado ?? l.cantidad ?? "0", l.unidad)})
                             </div>
@@ -802,7 +802,7 @@ export function DispatchPage() {
                         </td>
                         <td>{c.vendedor_nombre}</td>
                         <td>
-                          {c.lineas.map((l) => (
+                          {(c.lineas ?? []).map((l) => (
                             <div key={l.id} className="perm-help">
                               {l.producto_nombre}: <strong>{fmtQty(l.sobrante ?? "0", l.unidad)}</strong> sobrante
                             </div>
@@ -869,7 +869,7 @@ export function DispatchPage() {
                         </td>
                         <td>{c.vendedor_nombre}</td>
                         <td>
-                          {c.lineas.map((l) => (
+                          {(c.lineas ?? []).map((l) => (
                             <div key={l.id} className="perm-help">
                               {l.producto_nombre}:{" "}
                               <strong style={Number(l.sobrante) < 0 ? { color: "#b91c1c" } : undefined}>
@@ -1058,7 +1058,7 @@ export function DispatchPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {carga.lineas.map((l) => (
+                  {(carga.lineas ?? []).map((l) => (
                     <tr key={l.id}>
                       <td>
                         <strong>{l.producto_nombre}</strong>
@@ -1135,7 +1135,7 @@ export function DispatchPage() {
                     </thead>
                     <tbody>
                       {despachoData.despachos.flatMap((d) =>
-                        d.lineas.map((l) => (
+                        (d.lineas ?? []).map((l) => (
                           <tr key={`${d.id}-${l.id}`}>
                             <td>
                               <strong>{d.punto.name}</strong>

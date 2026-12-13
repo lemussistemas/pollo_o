@@ -2,6 +2,7 @@ from django.urls import path
 from rest_framework_simplejwt.views import TokenRefreshView
 
 from .views import (
+    AppVersionView,
     LoginView,
     MeView,
     RoleListView,
@@ -18,4 +19,5 @@ urlpatterns = [
     path("roles/", RoleListView.as_view()),
     path("usuarios/", UserListCreateView.as_view()),
     path("usuarios/<int:pk>/", UserDetailView.as_view()),
+    path("app-version/", AppVersionView.as_view()),
 ]

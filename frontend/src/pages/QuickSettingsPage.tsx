@@ -59,6 +59,18 @@ type FlotaVehiculo = {
 
 type SettingsTab = "puntos" | "rutas_zonas" | "proveedores" | "flota"
 
+type AppVersionConfig = {
+  min_version_code: number
+  latest_version_name: string
+  download_url: string
+  update_message: string
+  force_update: boolean
+  updated_at?: string
+}
+
+const DEFAULT_APK_URL =
+  "https://github.com/Gustavo1490/pollo-o-vendedor-apk/releases/latest/download/pollo-o-vendedor.apk"
+
 export function QuickSettingsPage() {
   const { user } = useAuth()
   const isGerencia = user?.role?.code === "gerencia"
@@ -95,14 +107,25 @@ export function QuickSettingsPage() {
   const [flota, setFlota] = useState<FlotaVehiculo[]>([])
   const [mantMotivoDraft, setMantMotivoDraft] = useState<Record<number, string>>({})
 
+  // App Vendedores (Android)
+  const [minVersionCode, setMinVersionCode] = useState("1")
+  const [latestVersionName, setLatestVersionName] = useState("1.0.0")
+  const [downloadUrl, setDownloadUrl] = useState(DEFAULT_APK_URL)
+  const [updateMessage, setUpdateMessage] = useState(
+    "Hay una nueva versión obligatoria de la app. Actualiza para continuar."
+  )
+  const [forceUpdate, setForceUpdate] = useState(true)
+  const [savingAppVersion, setSavingAppVersion] = useState(false)
+
   const loadAll = useCallback(async () => {
     if (!isGerencia) return
-    const [pRes, rRes, zRes, provRes, flotaRes] = await Promise.all([
+    const [pRes, rRes, zRes, provRes, flotaRes, appVerRes] = await Promise.all([
       api<{ puntos: PuntoAdmin[] }>("/api/clientes/puntos/"),
       api<RutaAdmin[]>("/api/distribucion/rutas/?incluir_inactivas=1"),
       api<{ zonas: ZonaAdmin[] }>("/api/clientes/zonas/"),
       api<{ proveedores: ProveedorAdmin[] }>("/api/proveedores/"),
       api<{ flota: FlotaVehiculo[] }>("/api/distribucion/chequeos/"),
+      api<AppVersionConfig>("/api/app-version/"),
     ])
     setPuntos(pRes.puntos)
     setRutas(rRes)
@@ -114,6 +137,14 @@ export function QuickSettingsPage() {
     }
     setProvDiasDraft(diasMap)
     setFlota(flotaRes.flota)
+    setMinVersionCode(String(appVerRes.min_version_code ?? 1))
+    setLatestVersionName(appVerRes.latest_version_name || "1.0.0")
+    setDownloadUrl(appVerRes.download_url || DEFAULT_APK_URL)
+    setUpdateMessage(
+      appVerRes.update_message ||
+        "Hay una nueva versión obligatoria de la app. Actualiza para continuar."
+    )
+    setForceUpdate(Boolean(appVerRes.force_update))
   }, [isGerencia])
 
   useEffect(() => {
@@ -408,6 +439,40 @@ export function QuickSettingsPage() {
       setError(e instanceof ApiError ? e.message : "No se pudo restablecer el vehículo.")
     } finally {
       setSaving(false)
+    }
+  }
+
+  // --- App Vendedores (Android) ---
+  async function onSaveAppVersion(e: FormEvent) {
+    e.preventDefault()
+    const code = Math.max(parseInt(minVersionCode, 10) || 1, 1)
+    setSavingAppVersion(true)
+    setError("")
+    setSuccess("")
+    try {
+      const updated = await api<AppVersionConfig>("/api/app-version/", {
+        method: "PATCH",
+        body: JSON.stringify({
+          min_version_code: code,
+          latest_version_name: latestVersionName.trim() || "1.0.0",
+          update_message: updateMessage.trim(),
+          force_update: forceUpdate,
+        }),
+      })
+      setMinVersionCode(String(updated.min_version_code))
+      setLatestVersionName(updated.latest_version_name)
+      setDownloadUrl(updated.download_url || DEFAULT_APK_URL)
+      setUpdateMessage(updated.update_message)
+      setForceUpdate(Boolean(updated.force_update))
+      setSuccess(
+        `Aviso de actualización publicado (v${updated.latest_version_name}, versionCode mínimo ${updated.min_version_code}).`
+      )
+    } catch (e: unknown) {
+      setError(
+        e instanceof ApiError ? e.message : "No se pudo publicar el aviso de actualización."
+      )
+    } finally {
+      setSavingAppVersion(false)
     }
   }
 
@@ -938,6 +1003,108 @@ export function QuickSettingsPage() {
           </div>
         </section>
       ) : null}
+
+      <section className="panel stack" style={{ marginTop: "1rem" }}>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: "1rem",
+            flexWrap: "wrap",
+          }}
+        >
+          <div>
+            <h2>Actualización App Vendedores (Android)</h2>
+            <p className="perm-help" style={{ marginBottom: 0 }}>
+              Controla la versión mínima permitida en campo y comparte el enlace directo de descarga del APK.
+            </p>
+          </div>
+          <a
+            href={downloadUrl || DEFAULT_APK_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="button button-quiet"
+          >
+            Descargar APK actual (v{latestVersionName || "1.0.0"})
+          </a>
+        </div>
+
+        <form onSubmit={onSaveAppVersion} className="stack" style={{ gap: "0.75rem" }}>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+              gap: "0.75rem",
+            }}
+          >
+            <label style={{ margin: 0 }}>
+              Código de versión mínimo (versionCode)
+              <input
+                type="number"
+                min={1}
+                step={1}
+                value={minVersionCode}
+                onChange={(e) => setMinVersionCode(e.target.value)}
+                required
+              />
+            </label>
+            <label style={{ margin: 0 }}>
+              Nombre de versión (ej. 1.0.1)
+              <input
+                type="text"
+                value={latestVersionName}
+                onChange={(e) => setLatestVersionName(e.target.value)}
+                placeholder="1.0.1"
+                required
+              />
+            </label>
+          </div>
+
+          <label style={{ margin: 0 }}>
+            Mensaje de aviso
+            <textarea
+              rows={2}
+              value={updateMessage}
+              onChange={(e) => setUpdateMessage(e.target.value)}
+              placeholder="Hay una nueva versión obligatoria de la app. Actualiza para continuar."
+              required
+            />
+          </label>
+
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: "1rem",
+              flexWrap: "wrap",
+            }}
+          >
+            <label
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "0.5rem",
+                margin: 0,
+                cursor: "pointer",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={forceUpdate}
+                onChange={(e) => setForceUpdate(e.target.checked)}
+                style={{ width: "auto" }}
+              />
+              <span>Bloqueo obligatorio</span>
+            </label>
+
+            <button type="submit" className="button" disabled={savingAppVersion}>
+              {savingAppVersion ? "Publicando…" : "Publicar aviso de actualización"}
+            </button>
+          </div>
+        </form>
+      </section>
     </div>
   )
 }

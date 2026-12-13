@@ -326,7 +326,7 @@ export function InvoiceSheet({
             </tr>
           </thead>
           <tbody>
-            {factura.lineas.map((line) => {
+            {(factura.lineas ?? []).map((line) => {
               const um = line.unidad_medida || (line.unidad === "libra" ? "LB" : "UN")
               const librasNum = Number(line.libras ?? (line.unidad === "libra" ? line.cantidad : 0))
               const cantNum = Number(line.cantidad)
@@ -473,7 +473,7 @@ export function InvoiceSheet({
           </table>
 
           <div style={{ marginTop: "0.55rem", fontSize: "0.84rem" }}>
-            {factura.pagos.map((pago) => (
+            {(factura.pagos ?? []).map((pago) => (
               <div key={pago.id}>
                 {FORMAS[pago.forma] ?? pago.forma}: <strong>{lempiras(pago.monto)}</strong>
                 {pago.referencia ? ` · ${pago.referencia}` : ""} ({fecha(pago.creado_en)})
@@ -486,7 +486,7 @@ export function InvoiceSheet({
         </div>
       </div>
 
-      {factura.notas.map((nota) => (
+      {(factura.notas ?? []).map((nota) => (
         <p key={nota.id} className="perm-help" style={{ marginTop: "0.45rem" }}>
           Nota de crédito {nota.codigo} · {fecha(nota.fecha)} · {nota.motivo} · {lempiras(nota.total)}
         </p>
@@ -526,7 +526,7 @@ export function InvoiceSheet({
         <form className="invoice-actions" onSubmit={acreditar}>
           <h3>Nota de crédito</h3>
           <p className="perm-help">Devuelve cantidad a lo pendiente y baja el saldo. No puede dejar el documento por debajo de lo cobrado.</p>
-          {factura.lineas.map((line) => (
+          {(factura.lineas ?? []).map((line) => (
             <label key={line.id}>
               {line.producto_nombre}
               <input

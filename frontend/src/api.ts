@@ -100,23 +100,53 @@ export function formatApiError(payload: unknown): string {
 
 let refreshPromise: Promise<string | null> | null = null
 
+const NETWORK_ERROR_MSG = "Sin conexión con el servidor. Revisa tu internet e intenta de nuevo."
+const SESSION_EXPIRED_MSG = "Tu sesión venció. Inicia sesión nuevamente."
+
+function isAuthExcludedPath(path: string): boolean {
+  const lower = path.toLowerCase()
+  return (
+    lower.includes("/auth/login") ||
+    lower.includes("/auth/refresh") ||
+    lower.includes("/token/") ||
+    lower.includes("/token/refresh")
+  )
+}
+
+function isNetworkError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false
+  const msg = `${err.name} ${err.message}`.toLowerCase()
+  return (
+    msg.includes("failed to fetch") ||
+    msg.includes("networkerror") ||
+    msg.includes("network error") ||
+    msg.includes("timeout") ||
+    msg.includes("econnaborted") ||
+    msg.includes("load failed")
+  )
+}
+
 async function refreshAccess(): Promise<string | null> {
   const refresh = localStorage.getItem(REFRESH_KEY)
   if (!refresh) return null
-  const response = await fetch(resolveApiUrl("/api/auth/refresh/"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ refresh }),
-  })
-  if (!response.ok) return null
-  const data = (await response.json()) as { access?: string; refresh?: string }
-  if (!data.access) return null
-  localStorage.setItem(ACCESS_KEY, data.access)
-  if (data.refresh) localStorage.setItem(REFRESH_KEY, data.refresh)
-  return data.access
+  try {
+    const response = await fetch(resolveApiUrl("/api/auth/refresh/"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refresh }),
+    })
+    if (!response.ok) return null
+    const data = (await response.json()) as { access?: string; refresh?: string }
+    if (!data.access) return null
+    localStorage.setItem(ACCESS_KEY, data.access)
+    if (data.refresh) localStorage.setItem(REFRESH_KEY, data.refresh)
+    return data.access
+  } catch {
+    return null
+  }
 }
 
-export async function api<T>(path: string, init: RequestInit = {}, retry = true): Promise<T> {
+export async function api<T>(path: string, init: RequestInit = {}, _retry = false): Promise<T> {
   const headers = new Headers(init.headers)
   if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json")
@@ -124,22 +154,43 @@ export async function api<T>(path: string, init: RequestInit = {}, retry = true)
   const access = localStorage.getItem(ACCESS_KEY)
   if (access) headers.set("Authorization", `Bearer ${access}`)
 
-  const response = await fetch(resolveApiUrl(path), { ...init, headers })
-  if (response.status === 401 && retry && !path.endsWith("/auth/login/")) {
+  let response: Response
+  try {
+    response = await fetch(resolveApiUrl(path), { ...init, headers })
+  } catch (err: unknown) {
+    if (isNetworkError(err)) {
+      throw new ApiError(0, NETWORK_ERROR_MSG)
+    }
+    throw new ApiError(0, NETWORK_ERROR_MSG)
+  }
+
+  if (response.status === 401 && !_retry && !isAuthExcludedPath(path)) {
     refreshPromise ??= refreshAccess().finally(() => {
       refreshPromise = null
     })
     const next = await refreshPromise
-    if (next) return api<T>(path, init, false)
-    localStorage.removeItem(ACCESS_KEY)
-    localStorage.removeItem(REFRESH_KEY)
+    if (next) return api<T>(path, init, true)
+    clearSession()
     window.dispatchEvent(new Event("pollo:unauthorized"))
-    throw new ApiError(401, "La sesión expiró. Entra de nuevo.")
+    if (typeof window !== "undefined" && window.location.pathname !== "/login") {
+      window.location.assign("/login")
+    }
+    throw new ApiError(401, SESSION_EXPIRED_MSG)
   }
 
   const text = await response.text()
-  const data = text ? (JSON.parse(text) as unknown) : null
-  if (!response.ok) throw new ApiError(response.status, formatApiError(data))
+  let data: unknown = null
+  try {
+    data = text ? (JSON.parse(text) as unknown) : null
+  } catch {
+    data = null
+  }
+  if (!response.ok) {
+    if (response.status === 401 && !isAuthExcludedPath(path)) {
+      throw new ApiError(401, SESSION_EXPIRED_MSG)
+    }
+    throw new ApiError(response.status, formatApiError(data))
+  }
   return data as T
 }
 

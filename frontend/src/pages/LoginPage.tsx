@@ -213,6 +213,25 @@ export function LoginPage() {
           <p className="login-security-footnote">
             Acceso exclusivo para personal autorizado de Depósito Olanchito.
           </p>
+          <p
+            style={{
+              marginTop: "0.65rem",
+              textAlign: "center",
+              fontSize: "0.82rem",
+            }}
+          >
+            <a
+              href="https://github.com/Gustavo1490/pollo-o-vendedor-apk/releases/latest/download/pollo-o-vendedor.apk"
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{
+                color: "var(--muted, #64748b)",
+                textDecoration: "underline",
+              }}
+            >
+              Descargar App Vendedores (Android)
+            </a>
+          </p>
         </div>
       </section>
     </div>

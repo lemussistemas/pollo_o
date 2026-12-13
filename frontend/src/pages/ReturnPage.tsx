@@ -175,7 +175,7 @@ export function ReturnPage() {
     setError("")
     setSuccess("")
     try {
-      const lineas = detalle.carga.lineas.map((l) => ({
+      const lineas = (detalle.carga?.lineas ?? []).map((l) => ({
         linea_id: l.id,
         regresado: counts[l.id] ?? "0",
       }))
@@ -299,7 +299,7 @@ export function ReturnPage() {
                       </tr>
                     </thead>
                     <tbody>
-                      {detalle.carga.lineas.map((l, idx) => {
+                      {(detalle.carga?.lineas ?? []).map((l, idx) => {
                         const entregado = Number(l.despachado) + Number(l.vendido)
                         const pendNum = Number(l.pendiente)
                         const maxFisico = Math.max(0, pendNum)
@@ -489,7 +489,7 @@ export function ReturnPage() {
                     <td>{m.ruta_label}</td>
                     <td>{m.vendedor_nombre}</td>
                     <td>
-                      {m.lineas.map((l) => (
+                      {(m.lineas ?? []).map((l) => (
                         <div key={l.id} className="perm-help">
                           {l.producto_nombre}: {fmtQty(l.cargado, l.unidad)} (sobrante {fmtQty(l.sobrante, l.unidad)})
                         </div>

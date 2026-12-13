@@ -5,7 +5,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
 from .catalog import MODULE_LABELS
-from .models import Role, RoleCode, User
+from .models import AppVersionConfig, Role, RoleCode, User
 
 USERNAME_PATTERN = re.compile(r"[a-z0-9._-]{3,150}")
 
@@ -217,3 +217,28 @@ class UserWriteSerializer(serializers.ModelSerializer):
         instance.save()
         instance._access_map = None
         return instance
+
+
+class AppVersionConfigSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AppVersionConfig
+        fields = (
+            "min_version_code",
+            "latest_version_name",
+            "download_url",
+            "update_message",
+            "force_update",
+            "updated_at",
+        )
+        read_only_fields = ("updated_at",)
+
+    def validate_min_version_code(self, value):
+        if value < 1:
+            raise serializers.ValidationError("El código de versión mínimo debe ser al menos 1.")
+        return value
+
+    def validate_latest_version_name(self, value):
+        value = (value or "").strip()
+        if not value:
+            raise serializers.ValidationError("El nombre de versión es obligatorio.")
+        return value

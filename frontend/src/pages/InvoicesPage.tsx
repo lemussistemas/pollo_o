@@ -753,7 +753,7 @@ export function InvoicesPage() {
                       <td colSpan={9}>No hay facturas registradas todavía.</td>
                     </tr>
                   ) : (
-                    historico.facturas.map((fac, idx) => (
+                    (historico.facturas ?? []).map((fac, idx) => (
                       <tr key={fac.id}>
                         <td className="muted">{idx + 1}</td>
                         <td className="code-mono">
@@ -836,7 +836,7 @@ export function InvoicesPage() {
                 </Link>
               </div>
               <div className="low-change-chips">
-                {dia.caja_abierta.alertas_sencillo.map((al) => (
+                {(dia.caja_abierta?.alertas_sencillo ?? []).map((al) => (
                   <span key={al.denominacion} className="low-change-chip">
                     {al.etiqueta}: {al.cantidad_actual} disp. (mín. {al.cantidad_minima})
                   </span>

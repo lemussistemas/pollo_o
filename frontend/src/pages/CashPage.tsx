@@ -414,7 +414,7 @@ export function CashPage() {
               <div key={item.turno_id} style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
                 <strong>{item.punto_nombre}:</strong>
                 <div className="low-change-chips">
-                  {item.alertas.map((al) => (
+                  {(item.alertas ?? []).map((al) => (
                     <span key={al.denominacion} className="low-change-chip">
                       {al.etiqueta}: {al.cantidad_actual} (mín. {al.cantidad_minima})
                     </span>
@@ -599,7 +599,7 @@ export function CashPage() {
                       <td colSpan={9}>No hay turnos de caja registrados. Pulsa "+ Abrir turno de caja" para iniciar.</td>
                     </tr>
                   ) : (
-                    caja.turnos.map((t, idx) => (
+                    (caja.turnos ?? []).map((t, idx) => (
                       <tr key={t.id}>
                         <td className="muted">{idx + 1}</td>
                         <td>
@@ -680,7 +680,7 @@ export function CashPage() {
                     <td colSpan={8}>No hay facturas al crédito pendientes de cobro.</td>
                   </tr>
                 ) : (
-                  cxc.cuentas.map((c, idx) => (
+                  (cxc.cuentas ?? []).map((c, idx) => (
                     <tr key={c.factura_id}>
                       <td className="muted">{idx + 1}</td>
                       <td>
@@ -742,7 +742,7 @@ export function CashPage() {
                   <label>
                     Punto de venta *
                     <select value={puntoId} onChange={(e) => setPuntoId(e.target.value)} required>
-                      {caja.puntos.map((p) => (
+                      {(caja.puntos ?? []).map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.name}
                         </option>
@@ -988,7 +988,7 @@ export function CashPage() {
                     }}
                   >
                     <option value="">Global (todos los puntos de venta)</option>
-                    {caja.puntos.map((p) => (
+                    {(caja.puntos ?? []).map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name}
                       </option>

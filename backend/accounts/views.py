@@ -1,15 +1,15 @@
 from django.contrib.auth import authenticate
 from django.db.models import Count, Q
 from rest_framework import generics, status
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from .catalog import NOMBRE, POLITICA_DEVOLUCION, PUNTOS, VEHICULOS, flujo_for
-from .models import Role, User
+from .models import AppVersionConfig, Role, RoleCode, User
 from .permissions import require_access
-from .serializers import RoleSerializer, UserSerializer, UserWriteSerializer
+from .serializers import AppVersionConfigSerializer, RoleSerializer, UserSerializer, UserWriteSerializer
 
 
 class LoginView(APIView):
@@ -128,3 +128,39 @@ class UserDetailView(generics.RetrieveUpdateAPIView):
         user = serializer.save()
         user = User.objects.with_access().get(pk=user.pk)
         return Response(UserSerializer(user).data)
+
+
+class IsGerenciaOrAdmin(BasePermission):
+    message = "Solo Gerencia o Administradores pueden modificar la versión de la app."
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not user or not user.is_authenticated or not user.is_active:
+            return False
+        if user.is_superuser:
+            return True
+        return bool(user.role_id and user.role.code in (RoleCode.GERENCIA, RoleCode.ADMIN))
+
+
+class AppVersionView(APIView):
+    def get_permissions(self):
+        if self.request.method == "GET":
+            return [AllowAny()]
+        return [IsAuthenticated(), IsGerenciaOrAdmin()]
+
+    def get(self, request):
+        config = AppVersionConfig.get_solo()
+        return Response(AppVersionConfigSerializer(config).data)
+
+    def _update(self, request, partial):
+        config = AppVersionConfig.get_solo()
+        serializer = AppVersionConfigSerializer(config, data=request.data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
+
+    def patch(self, request):
+        return self._update(request, partial=True)
+
+    def put(self, request):
+        return self._update(request, partial=False)

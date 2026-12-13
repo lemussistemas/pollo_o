@@ -257,7 +257,7 @@ export function WarehousePage() {
     setVerifyCestas(String(compra.cestas_facturadas ?? 0))
     setVerifyNota("")
     setVerifyLineas(
-      compra.lineas.map((l) => ({
+      (compra.lineas ?? []).map((l) => ({
         linea_id: l.id,
         producto_nombre: l.producto_nombre,
         producto_codigo: l.producto_codigo,
@@ -674,7 +674,7 @@ export function WarehousePage() {
                 >
                   <strong>Alertas registradas al ingresar la factura:</strong>
                   <ul style={{ margin: "0.3rem 0 0", paddingLeft: "1.2rem" }}>
-                    {verifyingCompra.anomalias_detectadas.map((a, i) => (
+                    {(verifyingCompra.anomalias_detectadas ?? []).map((a, i) => (
                       <li key={i}>{a}</li>
                     ))}
                   </ul>

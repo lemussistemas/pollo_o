@@ -130,3 +130,34 @@ class User(AbstractUser):
             return False
         current = self.access_map().get(code, AccessLevel.NONE)
         return LEVEL_RANK[current] >= LEVEL_RANK[minimum]
+
+
+DEFAULT_APK_DOWNLOAD_URL = (
+    "https://github.com/Gustavo1490/pollo-o-vendedor-apk/releases/latest/download/pollo-o-vendedor.apk"
+)
+
+
+class AppVersionConfig(models.Model):
+    min_version_code = models.IntegerField("código de versión mínimo", default=1)
+    latest_version_name = models.CharField("nombre de versión", max_length=32, default="1.0.0")
+    download_url = models.URLField("URL de descarga", max_length=500, default=DEFAULT_APK_DOWNLOAD_URL)
+    update_message = models.TextField(
+        "mensaje de actualización",
+        default="Hay una nueva versión obligatoria de la app. Actualiza para continuar.",
+    )
+    force_update = models.BooleanField("actualización obligatoria", default=True)
+    updated_at = models.DateTimeField("actualizado en", auto_now=True)
+
+    class Meta:
+        verbose_name = "configuración de versión de app"
+        verbose_name_plural = "configuración de versión de app"
+
+    def __str__(self):
+        return f"v{self.latest_version_name} (min {self.min_version_code})"
+
+    @classmethod
+    def get_solo(cls):
+        obj = cls.objects.order_by("id").first()
+        if obj is None:
+            obj = cls.objects.create()
+        return obj

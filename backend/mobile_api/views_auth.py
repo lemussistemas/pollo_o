@@ -1,7 +1,8 @@
 import uuid
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.contrib.auth import authenticate
-from django.db.models import Q
+from django.db.models import Q, Sum
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from rest_framework import status
@@ -12,9 +13,11 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenRefreshView
 
+from bodega.models import Existencia, TipoUbicacion
 from clientes.models import Cliente, PuntoVenta, RutaCliente, ZonaCliente
 from distribucion.models import Vehiculo
 from productos.models import Categoria, Producto
+from productos.views import ensure_niveles_precio
 
 
 def _assigned_vehicle(user):
@@ -158,13 +161,73 @@ class MobileAssignedVehicleView(APIView):
         )
 
 
+def _bodega_stock_map(product_ids):
+    if not product_ids:
+        return {}
+    rows = (
+        Existencia.objects.filter(
+            producto_id__in=product_ids,
+            cantidad__gt=0,
+        )
+        .filter(
+            Q(ubicacion__isnull=True)
+            | Q(ubicacion__tipo__in=[TipoUbicacion.BODEGA_PRINCIPAL, TipoUbicacion.CUARTO_FRIO])
+        )
+        .values("producto_id")
+        .annotate(total=Sum("cantidad"))
+    )
+    return {row["producto_id"]: row["total"] or Decimal("0.000") for row in rows}
+
+
+def _serialize_mobile_product(p, niveles, stock_map):
+    base = p.precio_base or Decimal("0.00")
+    precios_categoria = {}
+    precios_niveles = []
+    for n in niveles:
+        factor = (Decimal("100.00") - (n.descuento_porcentaje or Decimal("0.00"))) / Decimal("100.00")
+        precio_n = (base * factor).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        precios_categoria[str(n.nivel)] = f"{precio_n:.2f}"
+        precios_niveles.append(
+            {
+                "nivel": n.nivel,
+                "nombre": n.nombre,
+                "descuento_porcentaje": f"{n.descuento_porcentaje:.2f}",
+                "precio": f"{precio_n:.2f}",
+            }
+        )
+
+    stock_dec = stock_map.get(p.id, Decimal("0.000"))
+    return {
+        "id": p.id,
+        "codigo": p.codigo,
+        "sku": p.codigo,
+        "codigo_barra": p.codigo_barra,
+        "descripcion": p.nombre,
+        "nombre": p.nombre,
+        "categoria_id": p.categoria_id,
+        "categoria_nombre": p.categoria.nombre if p.categoria_id else "",
+        "categoria_confirmada": p.categoria_confirmada,
+        "unidad": p.unidad,
+        "unidad_medida": p.unidad_codigo,
+        "precio_vigente": f"{base:.2f}",
+        "precio_base": f"{base:.2f}",
+        "precios_categoria": precios_categoria,
+        "precios_niveles": precios_niveles,
+        "existencia_bodega": float(round(stock_dec, 3)),
+        "usa_decimales": p.usa_decimales,
+        "activo": bool(p.activo),
+        "is_active": bool(p.activo),
+        "actualizado_en": p.actualizado_en.isoformat(),
+    }
+
+
 class MobileProductListView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
         _require_mobile_access(request.user)
         updated_after = _parse_updated_after(request.query_params.get("updated_after"))
-        # Por regla de negocio: Android no consulta productos inactivos para nuevas ventas.
+        # Por regla de negocio: Android sincroniza todos los productos activos.
         qs = Producto.objects.filter(activo=True).select_related("categoria").order_by("nombre")
         if updated_after is not None:
             qs = qs.filter(actualizado_en__gt=updated_after)
@@ -175,23 +238,10 @@ class MobileProductListView(APIView):
         if categoria_id.isdigit():
             qs = qs.filter(categoria_id=int(categoria_id))
 
-        items = [
-            {
-                "id": p.id,
-                "codigo": p.codigo,
-                "descripcion": p.nombre,
-                "categoria_id": p.categoria_id,
-                "categoria_nombre": p.categoria.nombre if p.categoria_id else "",
-                "categoria_confirmada": p.categoria_confirmada,
-                "unidad": p.unidad,
-                "unidad_medida": p.unidad_codigo,
-                "precio_vigente": f"{p.precio_base:.2f}",
-                "usa_decimales": p.usa_decimales,
-                "activo": p.activo,
-                "actualizado_en": p.actualizado_en.isoformat(),
-            }
-            for p in qs
-        ]
+        productos = list(qs)
+        niveles = ensure_niveles_precio()
+        stock_map = _bodega_stock_map([p.id for p in productos])
+        items = [_serialize_mobile_product(p, niveles, stock_map) for p in productos]
         return Response(
             {
                 "count": len(items),
