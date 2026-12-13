@@ -216,6 +216,61 @@ def vehiculos_retorno(user):
     return queryset.none()
 
 
+def _productos_danados_de_carga(carga, vendedor_nombre=None, ruta_nombre=None):
+    from decimal import Decimal, InvalidOperation
+
+    vendedor = carga.vehiculo.vendedor
+    v_name = vendedor_nombre or ((vendedor.get_full_name().strip() or vendedor.username) if vendedor else "Sin asignar")
+    ruta_eff = carga.ruta_autorizada or carga.vehiculo.ruta_predeterminada
+    ruta_label_map = {"olanchito": "Olanchito", "valle_arriba": "Valle Arriba"}
+    r_name = ruta_nombre or ruta_label_map.get(ruta_eff, ruta_eff or "Sin ruta")
+    fecha_str = carga.fecha.isoformat()
+
+    items = []
+    retorno = getattr(carga, "retorno", None)
+    if retorno is not None:
+        for rl in retorno.lineas.select_related("linea__producto").all():
+            if rl.danado > 0:
+                p = rl.linea.producto
+                items.append(
+                    {
+                        "producto_id": p.id,
+                        "codigo": p.codigo or "",
+                        "producto": p.nombre,
+                        "unidad": p.unidad,
+                        "cantidad": f"{rl.danado:.3f}",
+                        "vendedor": v_name,
+                        "ruta": r_name,
+                        "fecha": fecha_str,
+                        "motivo": "Dañado / merma en retorno físico",
+                    }
+                )
+    elif isinstance(carga.declaracion_regreso, dict):
+        for d in carga.declaracion_regreso.get("danados") or []:
+            if not isinstance(d, dict):
+                continue
+            try:
+                qty = Decimal(str(d.get("cantidad") or 0))
+            except (InvalidOperation, TypeError):
+                qty = Decimal("0")
+            if qty <= 0:
+                continue
+            items.append(
+                {
+                    "producto_id": d.get("producto_id"),
+                    "codigo": d.get("codigo") or "",
+                    "producto": d.get("producto") or d.get("nombre") or "Producto declarado",
+                    "unidad": d.get("unidad") or "unidad",
+                    "cantidad": f"{qty:.3f}",
+                    "vendedor": v_name,
+                    "ruta": r_name,
+                    "fecha": fecha_str,
+                    "motivo": (d.get("motivo") or "Declarado por vendedor al finalizar ruta").strip(),
+                }
+            )
+    return items
+
+
 def _linea_retorno(linea):
     from facturacion.services import en_camion
 
@@ -266,6 +321,7 @@ class RetornoListCreateView(APIView):
             "modalidad_jornada": carga.modalidad_jornada,
             "regreso_declarado_en": carga.regreso_declarado_en.isoformat() if carga.regreso_declarado_en else None,
             "declaracion_regreso": carga.declaracion_regreso or None,
+            "productos_danados": _productos_danados_de_carga(carga),
             "lineas": [_linea_retorno(linea) for linea in carga.lineas.all()],
         }
         retorno = getattr(carga, "retorno", None)
@@ -344,6 +400,9 @@ def _resumen_carga(carga):
     vendedor = carga.vehiculo.vendedor
     ruta_eff = carga.ruta_autorizada or carga.vehiculo.ruta_predeterminada
     ruta_label_map = {"olanchito": "Olanchito", "valle_arriba": "Valle Arriba"}
+    vendedor_nombre = (vendedor.get_full_name().strip() or vendedor.username) if vendedor else "Sin asignar"
+    ruta_nombre = ruta_label_map.get(ruta_eff, ruta_eff or "Sin ruta")
+    productos_danados = _productos_danados_de_carga(carga, vendedor_nombre=vendedor_nombre, ruta_nombre=ruta_nombre)
     regreso_por = getattr(carga, "regreso_declarado_por", None)
     return {
         "id": carga.id,
@@ -351,10 +410,10 @@ def _resumen_carga(carga):
         "vehiculo_nombre": carga.vehiculo.nombre,
         "vehiculo_codigo": carga.vehiculo.codigo,
         "ruta": ruta_eff,
-        "ruta_label": ruta_label_map.get(ruta_eff, ruta_eff or "Sin ruta"),
+        "ruta_label": ruta_nombre,
         "modalidad_jornada": carga.modalidad_jornada,
         "modalidad_label": carga.get_modalidad_jornada_display(),
-        "vendedor_nombre": (vendedor.get_full_name().strip() or vendedor.username) if vendedor else "Sin asignar",
+        "vendedor_nombre": vendedor_nombre,
         "fecha": carga.fecha.isoformat(),
         "nota": carga.nota,
         "estado": carga.estado,
@@ -367,6 +426,8 @@ def _resumen_carga(carga):
             (regreso_por.get_full_name().strip() or regreso_por.username) if regreso_por else ""
         ),
         "declaracion_regreso": carga.declaracion_regreso or None,
+        "productos_danados": productos_danados,
+        "total_danado": f"{sum((Decimal(d['cantidad']) for d in productos_danados), Decimal('0.000')):.3f}",
         "tiene_retorno": retorno is not None,
         "retorno_en": retorno.creado_en.isoformat() if retorno is not None else None,
         "lineas_count": len(lineas_data),

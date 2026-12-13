@@ -263,3 +263,141 @@ class MovimientoListCreateView(generics.ListCreateAPIView):
                 )
         movimiento = Movimiento.objects.select_related("producto", "creado_por").get(pk=movimiento.pk)
         return Response(MovimientoSerializer(movimiento).data, status=status.HTTP_201_CREATED)
+
+
+class MermasDanadosView(APIView):
+    permission_classes = [IsAuthenticated, require_access("inventario.ingreso")]
+
+    def get(self, request):
+        from decimal import Decimal, InvalidOperation
+        from distribucion.models import Carga, EstadoCarga, RetornoLinea
+        from .models import SolicitudAjusteInventario
+
+        ruta_label_map = {"olanchito": "Olanchito", "valle_arriba": "Valle Arriba"}
+        mermas_ruta = []
+
+        for rl in (
+            RetornoLinea.objects.filter(danado__gt=0)
+            .select_related("retorno__carga__vehiculo__vendedor", "retorno__creado_por", "linea__producto")
+            .order_by("-retorno__creado_en", "-id")[:100]
+        ):
+            carga = rl.retorno.carga
+            vendedor = carga.vehiculo.vendedor
+            ruta_eff = carga.ruta_autorizada or carga.vehiculo.ruta_predeterminada
+            mermas_ruta.append(
+                {
+                    "id": f"ret-{rl.id}",
+                    "carga_id": carga.id,
+                    "vehiculo": carga.vehiculo.nombre,
+                    "producto_id": rl.linea.producto_id,
+                    "codigo": rl.linea.producto.codigo or "",
+                    "producto": rl.linea.producto.nombre,
+                    "unidad": rl.linea.producto.unidad,
+                    "cantidad": f"{rl.danado:.3f}",
+                    "vendedor": (vendedor.get_full_name().strip() or vendedor.username) if vendedor else "Sin asignar",
+                    "ruta": ruta_label_map.get(ruta_eff, ruta_eff or "Sin ruta"),
+                    "fecha": carga.fecha.isoformat(),
+                    "motivo": "Dañado / merma en retorno físico",
+                    "estado": "Registrado en retorno",
+                }
+            )
+
+        for carga in (
+            Carga.objects.filter(estado=EstadoCarga.REGRESO_PENDIENTE_CHEQUEO)
+            .select_related("vehiculo__vendedor")
+            .order_by("-fecha", "-id")[:50]
+        ):
+            if not isinstance(carga.declaracion_regreso, dict):
+                continue
+            vendedor = carga.vehiculo.vendedor
+            ruta_eff = carga.ruta_autorizada or carga.vehiculo.ruta_predeterminada
+            for idx, d in enumerate(carga.declaracion_regreso.get("danados") or []):
+                if not isinstance(d, dict):
+                    continue
+                try:
+                    qty = Decimal(str(d.get("cantidad") or 0))
+                except (InvalidOperation, TypeError):
+                    qty = Decimal("0")
+                if qty <= 0:
+                    continue
+                mermas_ruta.append(
+                    {
+                        "id": f"dec-{carga.id}-{idx}",
+                        "carga_id": carga.id,
+                        "vehiculo": carga.vehiculo.nombre,
+                        "producto_id": d.get("producto_id"),
+                        "codigo": d.get("codigo") or "",
+                        "producto": d.get("producto") or d.get("nombre") or "Producto declarado",
+                        "unidad": d.get("unidad") or "unidad",
+                        "cantidad": f"{qty:.3f}",
+                        "vendedor": (vendedor.get_full_name().strip() or vendedor.username) if vendedor else "Sin asignar",
+                        "ruta": ruta_label_map.get(ruta_eff, ruta_eff or "Sin ruta"),
+                        "fecha": carga.fecha.isoformat(),
+                        "motivo": (d.get("motivo") or "Declarado por vendedor al finalizar ruta").strip(),
+                        "estado": "Pendiente chequeo físico",
+                    }
+                )
+
+        movs = (
+            Movimiento.objects.filter(tipo=TipoMovimiento.SALIDA_DANADO)
+            .select_related("producto", "creado_por", "ubicacion")
+            .order_by("-creado_en", "-id")[:100]
+        )
+        movimientos_danado = [
+            {
+                "id": m.id,
+                "codigo": m.producto.codigo or "",
+                "producto": m.producto.nombre,
+                "unidad": m.producto.unidad,
+                "cantidad": f"{m.cantidad:.3f}",
+                "costo_unitario": f"{m.costo_unitario:.4f}",
+                "costo_total": f"{m.costo_total:.2f}",
+                "ubicacion": m.ubicacion.nombre if m.ubicacion_id else "Bodega Principal",
+                "usuario": (m.creado_por.get_full_name().strip() or m.creado_por.username) if m.creado_por_id else "Sistema",
+                "nota": m.nota,
+                "fecha": m.creado_en.isoformat(),
+            }
+            for m in movs
+        ]
+
+        ajustes = (
+            SolicitudAjusteInventario.objects.select_related(
+                "existencia__producto", "existencia__ubicacion", "solicitado_por", "resuelto_por"
+            )
+            .order_by("-creado_en", "-id")[:100]
+        )
+        solicitudes_ajuste = [
+            {
+                "id": a.id,
+                "codigo": a.existencia.producto.codigo or "",
+                "producto": a.existencia.producto.nombre,
+                "unidad": a.existencia.producto.unidad,
+                "ubicacion": a.existencia.ubicacion.nombre if a.existencia.ubicacion_id else "Bodega Principal",
+                "cantidad_actual": f"{a.cantidad_actual:.3f}",
+                "cantidad_propuesta": f"{a.cantidad_propuesta:.3f}",
+                "diferencia": f"{a.diferencia:.3f}",
+                "motivo": a.motivo,
+                "estado": a.estado,
+                "estado_label": a.get_estado_display(),
+                "solicitante": (
+                    (a.solicitado_por.get_full_name().strip() or a.solicitado_por.username)
+                    if a.solicitado_por_id
+                    else "Bodega"
+                ),
+                "creado_en": a.creado_en.isoformat(),
+            }
+            for a in ajustes
+        ]
+        pendientes_ajuste_count = sum(1 for a in solicitudes_ajuste if a["estado"] == "pendiente_aprobacion")
+
+        return Response(
+            {
+                "total_count": len(mermas_ruta) + len(movimientos_danado),
+                "mermas_ruta_count": len(mermas_ruta),
+                "movimientos_danado_count": len(movimientos_danado),
+                "pendientes_ajuste_count": pendientes_ajuste_count,
+                "mermas_ruta": mermas_ruta,
+                "movimientos_danado": movimientos_danado,
+                "solicitudes_ajuste": solicitudes_ajuste,
+            }
+        )

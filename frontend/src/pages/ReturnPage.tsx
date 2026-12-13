@@ -27,6 +27,18 @@ type MovimientoCamion = {
   tiene_retorno: boolean
   total_cargado: string
   total_sobrante: string
+  total_danado?: string
+  productos_danados?: {
+    producto_id: number | null
+    codigo: string
+    producto: string
+    unidad: string
+    cantidad: string
+    vendedor: string
+    ruta: string
+    fecha: string
+    motivo: string
+  }[]
   lineas: {
     id: number
     producto_nombre: string
@@ -47,7 +59,15 @@ type RetornoDetalle = {
     estado?: string
     ruta_autorizada?: string
     regreso_declarado_en?: string | null
-    declaracion_regreso?: { observaciones?: string } | null
+    declaracion_regreso?: { observaciones?: string; danados?: { producto?: string; cantidad?: number | string; motivo?: string }[] } | null
+    productos_danados?: {
+      producto_id: number | null
+      codigo: string
+      producto: string
+      unidad: string
+      cantidad: string
+      motivo: string
+    }[]
     lineas: {
       id: number
       producto_nombre: string
@@ -296,6 +316,7 @@ export function ReturnPage() {
                         <th className="num">Entregado / Vendido</th>
                         <th className="num">Sobrante esperado</th>
                         <th className="num">Regresó bien a bodega</th>
+                        <th className="num">Dañado / Merma</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -303,6 +324,10 @@ export function ReturnPage() {
                         const entregado = Number(l.despachado) + Number(l.vendido)
                         const pendNum = Number(l.pendiente)
                         const maxFisico = Math.max(0, pendNum)
+                        const danadoLive =
+                          detalle.retorno || !canOperate
+                            ? Number(l.danado ?? 0)
+                            : Math.max(0, maxFisico - Number(counts[l.id] ?? 0))
                         return (
                           <tr key={l.id}>
                             <td className="muted">{idx + 1}</td>
@@ -339,6 +364,11 @@ export function ReturnPage() {
                                   required
                                 />
                               )}
+                            </td>
+                            <td className="num">
+                              <strong style={{ color: danadoLive > 0 ? "#b91c1c" : "var(--muted)" }}>
+                                {fmtQty(danadoLive, l.unidad)}
+                              </strong>
                             </td>
                           </tr>
                         )
@@ -469,6 +499,7 @@ export function ReturnPage() {
                 <th>Ruta</th>
                 <th>Vendedor</th>
                 <th>Productos</th>
+                <th>Producto dañado / Merma</th>
                 <th>Estado</th>
                 <th>Acción</th>
               </tr>
@@ -476,7 +507,7 @@ export function ReturnPage() {
             <tbody>
               {movimientos.length === 0 ? (
                 <tr>
-                  <td colSpan={8}>No hay movimientos de camiones registrados con estos filtros.</td>
+                  <td colSpan={9}>No hay movimientos de camiones registrados con estos filtros.</td>
                 </tr>
               ) : (
                 movimientos.map((m, idx) => (
@@ -494,6 +525,17 @@ export function ReturnPage() {
                           {l.producto_nombre}: {fmtQty(l.cargado, l.unidad)} (sobrante {fmtQty(l.sobrante, l.unidad)})
                         </div>
                       ))}
+                    </td>
+                    <td>
+                      {(m.productos_danados ?? []).length === 0 ? (
+                        <span className="muted">Sin merma</span>
+                      ) : (
+                        (m.productos_danados ?? []).map((d, i) => (
+                          <div key={`${m.id}-dan-${i}`} style={{ color: "#b91c1c", fontSize: "0.85rem", fontWeight: 600 }}>
+                            {d.producto}: {fmtQty(d.cantidad, d.unidad)}
+                          </div>
+                        ))
+                      )}
                     </td>
                     <td>
                       <span

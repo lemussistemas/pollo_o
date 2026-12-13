@@ -17,13 +17,20 @@ from .compras_views import (
     TrasladoUbicacionView,
     UbicacionListView,
 )
-from .views import BodegaOpcionesView, ExistenciaDetailView, ExistenciaListView, MovimientoListCreateView
+from .views import (
+    BodegaOpcionesView,
+    ExistenciaDetailView,
+    ExistenciaListView,
+    MermasDanadosView,
+    MovimientoListCreateView,
+)
 
 urlpatterns = [
     path("bodega/opciones/", BodegaOpcionesView.as_view(), name="bodega-opciones"),
     path("bodega/existencias/", ExistenciaListView.as_view(), name="bodega-existencias"),
     path("bodega/existencias/<int:pk>/", ExistenciaDetailView.as_view(), name="bodega-existencia-detail"),
     path("bodega/movimientos/", MovimientoListCreateView.as_view(), name="bodega-movimientos"),
+    path("bodega/mermas-danados/", MermasDanadosView.as_view(), name="bodega-mermas-danados"),
     path("ubicaciones/", UbicacionListView.as_view(), name="ubicaciones"),
     path("bodega/traslados/", TrasladoUbicacionView.as_view(), name="bodega-traslados"),
     path("bodega/traslado-punto/", TrasladoAPuntoView.as_view(), name="bodega-traslado-punto"),

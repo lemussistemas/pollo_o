@@ -274,6 +274,8 @@ class GerenciaPendientesView(APIView):
             )
 
         # 2. Cierres / Liquidaciones de ruta pendientes de autorización
+        from .views import _productos_danados_de_carga
+
         for liq in (
             LiquidacionRuta.objects.filter(estado="pendiente_aprobacion")
             .select_related("carga__vehiculo__vendedor", "creado_por")
@@ -307,6 +309,7 @@ class GerenciaPendientesView(APIView):
                     "diferencia_monetaria": f"{liq.diferencia_monetaria:.2f}",
                     "tiene_diferencia_fisica": liq.tiene_diferencia_fisica,
                     "detalle_diferencia_fisica": liq.detalle_diferencia_fisica,
+                    "productos_danados": _productos_danados_de_carga(c),
                 }
             )
 

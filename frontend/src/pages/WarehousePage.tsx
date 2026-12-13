@@ -99,6 +99,56 @@ function fmtDateTime(val: string) {
   return new Date(val).toLocaleString("es-HN", { dateStyle: "short", timeStyle: "short" })
 }
 
+type MermasDanadosPayload = {
+  total_count: number
+  mermas_ruta_count: number
+  movimientos_danado_count: number
+  pendientes_ajuste_count: number
+  mermas_ruta: {
+    id: string
+    carga_id: number
+    vehiculo: string
+    producto_id: number | null
+    codigo: string
+    producto: string
+    unidad: string
+    cantidad: string
+    vendedor: string
+    ruta: string
+    fecha: string
+    motivo: string
+    estado: string
+  }[]
+  movimientos_danado: {
+    id: number
+    codigo: string
+    producto: string
+    unidad: string
+    cantidad: string
+    costo_unitario: string
+    costo_total: string
+    ubicacion: string
+    usuario: string
+    nota: string
+    fecha: string
+  }[]
+  solicitudes_ajuste: {
+    id: number
+    codigo: string
+    producto: string
+    unidad: string
+    ubicacion: string
+    cantidad_actual: string
+    cantidad_propuesta: string
+    diferencia: string
+    motivo: string
+    estado: string
+    estado_label: string
+    solicitante: string
+    creado_en: string
+  }[]
+}
+
 export function WarehousePage() {
   const { user, can } = useAuth()
   const allowed = can("inventario.ingreso")
@@ -113,6 +163,7 @@ export function WarehousePage() {
   const [pendientes, setPendientes] = useState<CompraPendiente[]>([])
   const [recientesConfirmadas, setRecientesConfirmadas] = useState<CompraPendiente[]>([])
   const [pendientesCount, setPendientesCount] = useState(0)
+  const [mermasData, setMermasData] = useState<MermasDanadosPayload | null>(null)
   const [search, setSearch] = useState("")
 
   // New movement form
@@ -125,7 +176,7 @@ export function WarehousePage() {
   const [codigoBarra, setCodigoBarra] = useState("")
   const [nota, setNota] = useState("")
   const [showAddModal, setShowAddModal] = useState(false)
-  const [tab, setTab] = useState<"existencias" | "recepciones" | "movimientos">("existencias")
+  const [tab, setTab] = useState<"existencias" | "recepciones" | "mermas" | "movimientos">("existencias")
 
   // Verificación física de compra pendiente
   const [verifyingCompra, setVerifyingCompra] = useState<CompraPendiente | null>(null)
@@ -146,11 +197,12 @@ export function WarehousePage() {
   const [saving, setSaving] = useState(false)
 
   const loadAll = useCallback(async () => {
-    const [opc, ex, mov, rec] = await Promise.all([
+    const [opc, ex, mov, rec, mer] = await Promise.all([
       api<{ productos: OpcionProducto[] }>("/api/bodega/opciones/"),
       api<Existencia[]>("/api/bodega/existencias/"),
       api<Paginated<MovimientoBodega>>("/api/bodega/movimientos/"),
       api<RecepcionesPayload>("/api/bodega/recepciones-pendientes/"),
+      api<MermasDanadosPayload>("/api/bodega/mermas-danados/"),
     ])
     setProductos(opc.productos)
     setExistencias(ex)
@@ -158,7 +210,23 @@ export function WarehousePage() {
     setPendientes(rec.pendientes)
     setRecientesConfirmadas(rec.recientes_confirmadas)
     setPendientesCount(rec.pendientes_count)
+    setMermasData(mer)
   }, [])
+
+  async function onDecideAjuste(ajusteId: number, aprobar: boolean) {
+    setError("")
+    setSuccess("")
+    try {
+      await api(`/api/bodega/ajustes-solicitud/${ajusteId}/decidir/`, {
+        method: "POST",
+        body: JSON.stringify({ aprobar, comentario: aprobar ? "Aprobado desde Bodega" : "Rechazado desde Bodega" }),
+      })
+      setSuccess(aprobar ? "Ajuste de inventario aprobado." : "Ajuste de inventario rechazado.")
+      await loadAll()
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo decidir el ajuste.")
+    }
+  }
 
   useEffect(() => {
     if (!allowed) return
@@ -449,6 +517,13 @@ export function WarehousePage() {
           >
             {pendientesCount}
           </span>
+        </button>
+        <button
+          type="button"
+          className={tab === "mermas" ? "tab-btn tab-active" : "tab-btn"}
+          onClick={() => setTab("mermas")}
+        >
+          Mermas / Dañados ({mermasData?.total_count ?? 0})
         </button>
         <button
           type="button"
@@ -1062,6 +1137,164 @@ export function WarehousePage() {
           </table>
         </div>
       </section>
+      ) : null}
+
+      {tab === "mermas" ? (
+        <div style={{ display: "grid", gap: "1rem" }}>
+          <section className="panel">
+            <h2>Mermas y productos dañados reportados en ruta ({mermasData?.mermas_ruta_count ?? 0})</h2>
+            <p className="perm-help" style={{ marginBottom: "0.75rem" }}>
+              Unidades reportadas como dañadas al regresar de ruta. No se suman al inventario disponible para la venta.
+            </p>
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Fecha</th>
+                    <th>Producto</th>
+                    <th className="num">Cantidad</th>
+                    <th>Vendedor</th>
+                    <th>Camión / Ruta</th>
+                    <th>Motivo</th>
+                    <th>Estado</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(mermasData?.mermas_ruta ?? []).length === 0 ? (
+                    <tr>
+                      <td colSpan={7}>No hay productos dañados reportados en ruta.</td>
+                    </tr>
+                  ) : (
+                    (mermasData?.mermas_ruta ?? []).map((m) => (
+                      <tr key={m.id}>
+                        <td>{fmtDate(m.fecha)}</td>
+                        <td>
+                          {m.codigo ? <span className="code-mono" style={{ marginRight: "0.35rem" }}>{m.codigo}</span> : null}
+                          <strong>{m.producto}</strong>
+                        </td>
+                        <td className="num" style={{ color: "#b91c1c", fontWeight: 700 }}>
+                          {Number(m.cantidad).toLocaleString("es-HN", { maximumFractionDigits: 3 })}{" "}
+                          {m.unidad === "libra" ? "LB" : "UN"}
+                        </td>
+                        <td>{m.vendedor}</td>
+                        <td>
+                          <strong>{m.vehiculo}</strong>
+                          <div className="perm-help">{m.ruta}</div>
+                        </td>
+                        <td>{m.motivo}</td>
+                        <td>
+                          <span className="badge-pill badge-warn">{m.estado}</span>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="panel">
+            <h2>Salidas por producto dañado en Bodega ({mermasData?.movimientos_danado_count ?? 0})</h2>
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Fecha</th>
+                    <th>Producto</th>
+                    <th className="num">Cantidad</th>
+                    <th className="num">Costo Total</th>
+                    <th>Ubicación</th>
+                    <th>Usuario</th>
+                    <th>Nota</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(mermasData?.movimientos_danado ?? []).length === 0 ? (
+                    <tr>
+                      <td colSpan={7}>No hay salidas por dañado registradas.</td>
+                    </tr>
+                  ) : (
+                    (mermasData?.movimientos_danado ?? []).map((m) => (
+                      <tr key={m.id}>
+                        <td>{fmtDateTime(m.fecha)}</td>
+                        <td>
+                          {m.codigo ? <span className="code-mono" style={{ marginRight: "0.35rem" }}>{m.codigo}</span> : null}
+                          <strong>{m.producto}</strong>
+                        </td>
+                        <td className="num" style={{ color: "#b91c1c", fontWeight: 700 }}>
+                          {Number(m.cantidad).toLocaleString("es-HN", { maximumFractionDigits: 3 })}{" "}
+                          {m.unidad === "libra" ? "LB" : "UN"}
+                        </td>
+                        <td className="num">L {Number(m.costo_total).toLocaleString("es-HN", { minimumFractionDigits: 2 })}</td>
+                        <td>{m.ubicacion}</td>
+                        <td>{m.usuario}</td>
+                        <td>{m.nota || "—"}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="panel">
+            <h2>Solicitudes de ajuste de inventario ({mermasData?.pendientes_ajuste_count ?? 0} pendientes)</h2>
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Fecha</th>
+                    <th>Producto</th>
+                    <th>Ubicación</th>
+                    <th className="num">Actual</th>
+                    <th className="num">Propuesto</th>
+                    <th>Motivo</th>
+                    <th>Estado</th>
+                    {canVerifyReception ? <th>Acción</th> : null}
+                  </tr>
+                </thead>
+                <tbody>
+                  {(mermasData?.solicitudes_ajuste ?? []).length === 0 ? (
+                    <tr>
+                      <td colSpan={canVerifyReception ? 8 : 7}>No hay solicitudes de ajuste registradas.</td>
+                    </tr>
+                  ) : (
+                    (mermasData?.solicitudes_ajuste ?? []).map((a) => (
+                      <tr key={a.id}>
+                        <td>{fmtDateTime(a.creado_en)}</td>
+                        <td>
+                          {a.codigo ? <span className="code-mono" style={{ marginRight: "0.35rem" }}>{a.codigo}</span> : null}
+                          <strong>{a.producto}</strong>
+                        </td>
+                        <td>{a.ubicacion}</td>
+                        <td className="num">{Number(a.cantidad_actual).toLocaleString("es-HN", { maximumFractionDigits: 3 })}</td>
+                        <td className="num"><strong>{Number(a.cantidad_propuesta).toLocaleString("es-HN", { maximumFractionDigits: 3 })}</strong></td>
+                        <td>{a.motivo}</td>
+                        <td><span className="badge-pill">{a.estado_label}</span></td>
+                        {canVerifyReception ? (
+                          <td>
+                            {a.estado === "pendiente_aprobacion" ? (
+                              <div className="actions" style={{ gap: "0.35rem" }}>
+                                <button type="button" className="button button-sm" onClick={() => void onDecideAjuste(a.id, true)}>
+                                  Aprobar
+                                </button>
+                                <button type="button" className="button button-danger button-sm" onClick={() => void onDecideAjuste(a.id, false)}>
+                                  Rechazar
+                                </button>
+                              </div>
+                            ) : (
+                              "—"
+                            )}
+                          </td>
+                        ) : null}
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
       ) : null}
     </div>
   )
