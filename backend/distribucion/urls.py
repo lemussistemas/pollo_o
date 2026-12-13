@@ -28,6 +28,8 @@ from .views_workflow import (
     SolicitudCargaChequearSalidaView,
     SolicitudCargaDecidirView,
     SolicitudCargaListCreateView,
+    SolicitudProductoEspecialListView,
+    SolicitudProductoEspecialResponderView,
 )
 
 urlpatterns = [
@@ -56,6 +58,8 @@ urlpatterns = [
     path("distribucion/encargos/", EncargoGerenciaListCreateView.as_view(), name="distribucion-encargos"),
     path("distribucion/encargos/<int:pk>/estado/", EncargoGerenciaEstadoView.as_view(), name="distribucion-encargo-estado"),
     path("distribucion/historial/", HistorialTransicionListView.as_view(), name="distribucion-historial"),
+    path("distribucion/solicitudes-productos/", SolicitudProductoEspecialListView.as_view(), name="distribucion-solicitudes-productos"),
+    path("distribucion/solicitudes-productos/<int:pk>/responder/", SolicitudProductoEspecialResponderView.as_view(), name="distribucion-solicitudes-productos-responder"),
     path("distribucion/despachos/", DespachoListCreateView.as_view(), name="despachos"),
     path("distribucion/retornos/", RetornoListCreateView.as_view(), name="retornos"),
 ]

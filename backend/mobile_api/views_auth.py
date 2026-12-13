@@ -224,46 +224,57 @@ def _serialize_mobile_product(p, niveles, stock_map):
     }
 
 
+def _mobile_products_response(request, only_in_stock: bool):
+    _require_mobile_access(request.user)
+    updated_after = _parse_updated_after(request.query_params.get("updated_after"))
+    bodega_product_ids = (
+        Existencia.objects.filter(cantidad__gt=0)
+        .filter(_bodega_ubicacion_q())
+        .values_list("producto_id", flat=True)
+        .distinct()
+    )
+    if only_in_stock:
+        qs = Producto.objects.filter(id__in=bodega_product_ids)
+    else:
+        qs = Producto.objects.filter(Q(activo=True) | Q(id__in=bodega_product_ids))
+    qs = qs.select_related("categoria").order_by("nombre")
+    if updated_after is not None:
+        qs = qs.filter(actualizado_en__gt=updated_after)
+    q = (request.query_params.get("q") or "").strip()
+    if q:
+        qs = qs.filter(Q(nombre__icontains=q) | Q(codigo__icontains=q))
+    categoria_id = (request.query_params.get("categoria_id") or "").strip()
+    if categoria_id.isdigit():
+        qs = qs.filter(categoria_id=int(categoria_id))
+
+    productos = list(qs)
+    niveles = ensure_niveles_precio()
+    stock_map = _bodega_stock_map([p.id for p in productos])
+    items = [_serialize_mobile_product(p, niveles, stock_map) for p in productos]
+    return Response(
+        {
+            "count": len(items),
+            "incremental": updated_after is not None,
+            "server_time": timezone.now().isoformat(),
+            "results": items,
+        }
+    )
+
+
 class MobileProductListView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        _require_mobile_access(request.user)
-        updated_after = _parse_updated_after(request.query_params.get("updated_after"))
-        # Por regla de negocio: Android sincroniza todos los productos activos
-        # y todos los productos que tengan existencias positivas en Bodega.
-        bodega_product_ids = (
-            Existencia.objects.filter(cantidad__gt=0)
-            .filter(_bodega_ubicacion_q())
-            .values_list("producto_id", flat=True)
-            .distinct()
-        )
-        qs = (
-            Producto.objects.filter(Q(activo=True) | Q(id__in=bodega_product_ids))
-            .select_related("categoria")
-            .order_by("nombre")
-        )
-        if updated_after is not None:
-            qs = qs.filter(actualizado_en__gt=updated_after)
-        q = (request.query_params.get("q") or "").strip()
-        if q:
-            qs = qs.filter(Q(nombre__icontains=q) | Q(codigo__icontains=q))
-        categoria_id = (request.query_params.get("categoria_id") or "").strip()
-        if categoria_id.isdigit():
-            qs = qs.filter(categoria_id=int(categoria_id))
+        # Por regla de negocio: el catálogo móvil principal devuelve solo productos con existencia en Bodega.
+        return _mobile_products_response(request, only_in_stock=True)
 
-        productos = list(qs)
-        niveles = ensure_niveles_precio()
-        stock_map = _bodega_stock_map([p.id for p in productos])
-        items = [_serialize_mobile_product(p, niveles, stock_map) for p in productos]
-        return Response(
-            {
-                "count": len(items),
-                "incremental": updated_after is not None,
-                "server_time": timezone.now().isoformat(),
-                "results": items,
-            }
-        )
+
+class MobileGeneralProductListView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        # Catálogo general completo (incluye productos con existencia 0 en Bodega) para búsqueda y solicitudes.
+        return _mobile_products_response(request, only_in_stock=False)
 
 
 class MobileCategoryListView(APIView):

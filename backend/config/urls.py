@@ -12,12 +12,18 @@ Class-based views
     2. Add a URL to urlpatterns:  path('', Home.as_view(), name='home')
 Including another URLconf
     1. Import the include() function: from django.urls import include, path
+
+from mobile_api.views_auth import MobileGeneralProductListView
+from mobile_api.views_inventory import MobileSpecialProductRequestListCreateView
     2. Add a URL to urlpatterns:  path('blog/', include('blog.urls'))
 """
 from django.conf import settings
 from django.conf.urls.static import static
 from django.contrib import admin
 from django.urls import include, path
+
+from mobile_api.views_auth import MobileGeneralProductListView
+from mobile_api.views_inventory import MobileSpecialProductRequestListCreateView
 
 urlpatterns = [
     path("admin/", admin.site.urls),
@@ -29,6 +35,8 @@ urlpatterns = [
     path("api/", include("distribucion.urls")),
     path("api/", include("facturacion.urls")),
     path("api/mobile/v1/", include("mobile_api.urls")),
+    path("api/movil/productos-generales/", MobileGeneralProductListView.as_view(), name="movil-productos-generales"),
+    path("api/movil/solicitudes-productos/", MobileSpecialProductRequestListCreateView.as_view(), name="movil-solicitudes-productos"),
 ]
 
 if settings.DEBUG:

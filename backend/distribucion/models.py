@@ -359,6 +359,60 @@ class SolicitudCarga(models.Model):
         return f"{self.codigo} · {self.vehiculo} ({self.get_estado_display()})"
 
 
+class EstadoSolicitudProductoEspecial(models.TextChoices):
+    PENDIENTE = "PENDIENTE", "Pendiente"
+    DISPONIBLE_EN_BODEGA = "DISPONIBLE_EN_BODEGA", "Disponible en Bodega"
+    PROGRAMADO = "PROGRAMADO", "Programado"
+    RECHAZADO = "RECHAZADO", "Rechazado"
+
+
+class SolicitudProductoEspecial(models.Model):
+    vendedor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        verbose_name="vendedor",
+        related_name="solicitudes_producto_especial",
+        on_delete=models.PROTECT,
+    )
+    producto = models.ForeignKey(
+        "productos.Producto",
+        verbose_name="producto",
+        null=True,
+        blank=True,
+        related_name="solicitudes_especiales",
+        on_delete=models.SET_NULL,
+    )
+    producto_descripcion = models.CharField("descripción del producto", max_length=200, blank=True)
+    cantidad_solicitada = models.DecimalField("cantidad solicitada", max_digits=14, decimal_places=3, default=1)
+    nota_vendedor = models.TextField("nota del vendedor", blank=True)
+    estado = models.CharField(
+        "estado",
+        max_length=24,
+        choices=EstadoSolicitudProductoEspecial.choices,
+        default=EstadoSolicitudProductoEspecial.PENDIENTE,
+    )
+    respuesta_gerencia = models.TextField("respuesta de gerencia", blank=True)
+    fecha_disponibilidad = models.DateField("fecha de disponibilidad", null=True, blank=True)
+    resuelto_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        verbose_name="resuelto por",
+        null=True,
+        blank=True,
+        related_name="solicitudes_producto_resueltas",
+        on_delete=models.SET_NULL,
+    )
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+    actualizado_en = models.DateTimeField("actualizado en", auto_now=True)
+
+    class Meta:
+        ordering = ["-creado_en", "-id"]
+        verbose_name = "solicitud de producto especial"
+        verbose_name_plural = "solicitudes de productos especiales"
+
+    def __str__(self):
+        label = self.producto.nombre if self.producto_id else (self.producto_descripcion or "Producto")
+        return f"#{self.pk} · {label} ({self.get_estado_display()})"
+
+
 class SolicitudCargaLinea(models.Model):
     solicitud = models.ForeignKey(SolicitudCarga, related_name="lineas", on_delete=models.CASCADE)
     producto = models.ForeignKey("productos.Producto", on_delete=models.PROTECT)

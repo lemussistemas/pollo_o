@@ -504,3 +504,77 @@ class MobileEncargoEstadoView(APIView):
                 "server_time": timezone.now().isoformat(),
             }
         )
+
+
+class MobileSpecialProductRequestListCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from distribucion.models import SolicitudProductoEspecial
+        from distribucion.views_workflow import _serializar_solicitud_especial
+
+        _require_mobile_access(request.user)
+        qs = (
+            SolicitudProductoEspecial.objects.filter(vendedor=request.user)
+            .select_related("vendedor", "producto", "resuelto_por")
+            .order_by("-creado_en", "-id")[:50]
+        )
+        return Response(
+            {
+                "count": qs.count(),
+                "results": [_serializar_solicitud_especial(s) for s in qs],
+                "server_time": timezone.now().isoformat(),
+            }
+        )
+
+    def post(self, request):
+        from distribucion.models import SolicitudProductoEspecial
+        from distribucion.views_workflow import _serializar_solicitud_especial
+
+        _require_mobile_access(request.user)
+        prod_id = request.data.get("producto_id") or request.data.get("producto")
+        producto = None
+        if prod_id not in (None, ""):
+            try:
+                prod_id_int = int(prod_id)
+            except (TypeError, ValueError) as exc:
+                raise ValidationError({"producto_id": "producto_id inválido."}) from exc
+            producto = Producto.objects.filter(pk=prod_id_int).first()
+            if producto is None:
+                raise ValidationError({"producto_id": f"El producto #{prod_id_int} no existe."})
+
+        descripcion = (
+            request.data.get("producto_descripcion")
+            or request.data.get("descripcion")
+            or (producto.nombre if producto else "")
+        ).strip()[:200]
+        if producto is None and not descripcion:
+            raise ValidationError(
+                {"producto_descripcion": "Debes indicar un producto o descripción del producto solicitado."}
+            )
+
+        raw_qty = request.data.get("cantidad_solicitada", request.data.get("cantidad", "1"))
+        try:
+            cantidad = Decimal(str(raw_qty))
+        except (InvalidOperation, TypeError) as exc:
+            raise ValidationError({"cantidad_solicitada": "Cantidad solicitada inválida."}) from exc
+        if cantidad <= 0:
+            raise ValidationError({"cantidad_solicitada": "La cantidad solicitada debe ser mayor que cero."})
+
+        nota = (request.data.get("nota_vendedor") or request.data.get("nota") or "").strip()
+        sol = SolicitudProductoEspecial.objects.create(
+            vendedor=request.user,
+            producto=producto,
+            producto_descripcion=descripcion,
+            cantidad_solicitada=cantidad,
+            nota_vendedor=nota,
+        )
+        sol = SolicitudProductoEspecial.objects.select_related("vendedor", "producto", "resuelto_por").get(pk=sol.pk)
+        return Response(
+            {
+                "status": "created",
+                "solicitud": _serializar_solicitud_especial(sol),
+                "server_time": timezone.now().isoformat(),
+            },
+            status=status.HTTP_201_CREATED,
+        )

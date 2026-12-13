@@ -524,17 +524,31 @@ class ClientePreciosView(APIView):
     permission_classes = [IsAuthenticated, require_access("clientes.ver", "view")]
 
     def get(self, request, cliente_id):
+        from decimal import Decimal
+        from django.db.models import Q, Sum
+        from bodega.models import Existencia, TipoUbicacion
         from productos.models import PrecioCliente, Producto
-        from productos.views import _ensure_niveles_precio, _serialize_nivel
+        from productos.views import _serialize_nivel, ensure_niveles_precio
 
         cliente = get_object_or_404(clientes_para(request.user), pk=cliente_id)
-        niveles = _ensure_niveles_precio()
+        niveles = ensure_niveles_precio()
         precios = (
             PrecioCliente.objects.filter(cliente=cliente)
             .select_related("producto")
             .order_by("producto__nombre")
         )
-        productos = Producto.objects.filter(activo=True).order_by("nombre")
+        stock_rows = (
+            Existencia.objects.filter(cantidad__gt=0)
+            .filter(
+                Q(ubicacion__isnull=True)
+                | Q(ubicacion__tipo__in=[TipoUbicacion.BODEGA_PRINCIPAL, TipoUbicacion.CUARTO_FRIO])
+            )
+            .values("producto_id")
+            .annotate(total=Sum("cantidad"))
+        )
+        stock_map = {row["producto_id"]: row["total"] or Decimal("0.000") for row in stock_rows}
+        productos = list(Producto.objects.filter(activo=True).order_by("nombre"))
+        productos.sort(key=lambda prod: (0 if stock_map.get(prod.id, Decimal("0")) > 0 else 1, (prod.nombre or "").lower()))
         return Response(
             {
                 "cliente_id": cliente.id,
@@ -545,8 +559,8 @@ class ClientePreciosView(APIView):
                         "producto_id": p.producto_id,
                         "producto_codigo": p.producto.codigo or "",
                         "producto_nombre": p.producto.nombre,
-                        "precio_base": f"{p.producto.precio_base:.2f}",
-                        "precio": f"{p.precio:.2f}",
+                        "precio_base": f"{(p.producto.precio_base if p.producto.precio_base is not None else Decimal('0.00')):.2f}",
+                        "precio": f"{(p.precio if p.precio is not None else Decimal('0.00')):.2f}",
                     }
                     for p in precios
                 ],
@@ -555,7 +569,8 @@ class ClientePreciosView(APIView):
                         "id": prod.id,
                         "codigo": prod.codigo or "",
                         "nombre": prod.nombre,
-                        "precio_base": f"{prod.precio_base:.2f}",
+                        "precio_base": f"{(prod.precio_base if prod.precio_base is not None else Decimal('0.00')):.2f}",
+                        "existencia_bodega": float(round(stock_map.get(prod.id, Decimal("0.000")), 3)),
                     }
                     for prod in productos
                 ],

@@ -11,6 +11,7 @@ import {
   HistorialTransicionesPanel,
   SolicitudesCargaPanel,
 } from "../components/WorkflowPanels.tsx"
+import { SolicitudesProductosPanel } from "../components/SolicitudesProductosPanel.tsx"
 
 type RutaCatalogo = {
   id: number
@@ -181,7 +182,8 @@ export function DispatchPage() {
   const isGerencia = user?.role?.code === "gerencia"
 
   const initialTab = searchParams.get("tab") === "puntos" ? "puntos" : "flota"
-  const [tab, setTab] = useState<"flota" | "solicitudes" | "encargos" | "puntos" | "historial">(initialTab)
+  const [tab, setTab] = useState<"flota" | "solicitudes" | "productos_especiales" | "encargos" | "puntos" | "historial">(initialTab)
+  const [specialReqCount, setSpecialReqCount] = useState<number>(0)
   const [chequeos, setChequeos] = useState<ChequeosData | null>(null)
   const [despachoData, setDespachoData] = useState<DespachoPayload | null>(null)
   const [trasladoData, setTrasladoData] = useState<TrasladoPuntoPayload | null>(null)
@@ -495,6 +497,13 @@ export function DispatchPage() {
         </button>
         <button
           type="button"
+          className={tab === "productos_especiales" ? "tab-btn tab-active" : "tab-btn"}
+          onClick={() => setTab("productos_especiales")}
+        >
+          Productos solicitados{specialReqCount > 0 ? ` (${specialReqCount})` : ""}
+        </button>
+        <button
+          type="button"
           className={tab === "encargos" ? "tab-btn tab-active" : "tab-btn"}
           onClick={() => setTab("encargos")}
         >
@@ -517,6 +526,7 @@ export function DispatchPage() {
       </div>
 
       {tab === "solicitudes" ? <SolicitudesCargaPanel onUpdated={loadChequeos} /> : null}
+      {tab === "productos_especiales" ? <SolicitudesProductosPanel onCountChange={setSpecialReqCount} /> : null}
       {tab === "encargos" ? <EncargosGerenciaPanel onUpdated={loadChequeos} /> : null}
       {tab === "historial" ? <HistorialTransicionesPanel /> : null}
 

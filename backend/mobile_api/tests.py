@@ -223,6 +223,66 @@ class MobileApiIntegrationTests(TestCase):
         self.assertEqual(by_name["Cliente Otro Vendedor"]["zona"], "Tierra Blanca")
         self.assertEqual(by_name["Cliente Otro Vendedor"]["ruta"], "Valle Arriba")
 
+        # Producto activo sin stock en bodega NO sale en /products/, SÍ sale en /api/movil/productos-generales/
+        prod_sin_stock = Producto.objects.create(
+            codigo="8880",
+            nombre="PRODUCTO SIN STOCK ACTIVO",
+            unidad="unidad",
+            precio_base=Decimal("55.00"),
+            activo=True,
+        )
+        prods_after = client.get("/api/mobile/v1/products/")
+        self.assertNotIn("8880", [p["codigo"] for p in prods_after.data["results"]])
+
+        gen_prods = client.get("/api/movil/productos-generales/", {"q": "8880"})
+        self.assertEqual(gen_prods.status_code, 200)
+        self.assertEqual(gen_prods.data["count"], 1)
+        self.assertEqual(gen_prods.data["results"][0]["existencia_bodega"], 0.0)
+
+        # Vendedor solicita producto agotado; Gerencia lo habilita en Bodega
+        req_res = client.post(
+            "/api/movil/solicitudes-productos/",
+            {
+                "producto_id": prod_sin_stock.id,
+                "cantidad_solicitada": "15.000",
+                "nota_vendedor": "Cliente lo pide para mañana",
+            },
+            format="json",
+        )
+        self.assertEqual(req_res.status_code, 201, req_res.content)
+        sol_id = req_res.data["solicitud"]["id"]
+
+        my_reqs = client.get("/api/movil/solicitudes-productos/")
+        self.assertEqual(my_reqs.status_code, 200)
+        self.assertEqual(my_reqs.data["count"], 1)
+
+        ger_client = APIClient()
+        ger_client.force_authenticate(user=self.gerencia)
+        list_ger = ger_client.get("/api/distribucion/solicitudes-productos/?estado=PENDIENTE")
+        self.assertEqual(list_ger.status_code, 200)
+        self.assertEqual(list_ger.data["pendientes_count"], 1)
+
+        resp_ger = ger_client.post(
+            f"/api/distribucion/solicitudes-productos/{sol_id}/responder/",
+            {"estado": "DISPONIBLE_EN_BODEGA", "respuesta_gerencia": "Listo en bodega"},
+            format="json",
+        )
+        self.assertEqual(resp_ger.status_code, 200, resp_ger.content)
+        self.assertEqual(resp_ger.data["solicitud"]["estado"], "DISPONIBLE_EN_BODEGA")
+
+        # Ahora 8880 ya aparece en el catálogo móvil con existencia_bodega == 15.0
+        prods_enabled = client.get("/api/mobile/v1/products/")
+        enabled_by_code = {p["codigo"]: p for p in prods_enabled.data["results"]}
+        self.assertIn("8880", enabled_by_code)
+        self.assertEqual(enabled_by_code["8880"]["existencia_bodega"], 15.0)
+
+        # ClientePreciosView responde 200 sin error 500
+        cli_id = by_name["Cliente Sin Vendedor"]["id"]
+        cli_prices = ger_client.get(f"/api/clientes/{cli_id}/precios/")
+        self.assertEqual(cli_prices.status_code, 200, cli_prices.content)
+        self.assertGreaterEqual(len(cli_prices.data["niveles_precio"]), 5)
+        self.assertGreater(cli_prices.data["productos"][0]["existencia_bodega"], 0)
+
     def test_transfers_offline_invoicing_idempotency_conflicts_and_react_integration(self):
         client, res = self.mobile_login("vendedor")
         client.credentials(HTTP_AUTHORIZATION=f"Bearer {res.data['access']}")

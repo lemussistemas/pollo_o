@@ -487,3 +487,158 @@ class HistorialTransicionListView(APIView):
                 ]
             }
         )
+
+
+def _serializar_solicitud_especial(sol):
+    return {
+        "id": sol.id,
+        "vendedor_id": sol.vendedor_id,
+        "vendedor_nombre": _nombre_usuario(sol.vendedor),
+        "producto_id": sol.producto_id,
+        "producto_codigo": sol.producto.codigo if sol.producto_id else "",
+        "producto_nombre": sol.producto.nombre if sol.producto_id else sol.producto_descripcion,
+        "producto_descripcion": sol.producto_descripcion,
+        "unidad": sol.producto.unidad if sol.producto_id else "unidad",
+        "cantidad_solicitada": f"{sol.cantidad_solicitada:.3f}",
+        "nota_vendedor": sol.nota_vendedor,
+        "estado": sol.estado,
+        "estado_label": sol.get_estado_display(),
+        "respuesta_gerencia": sol.respuesta_gerencia,
+        "fecha_disponibilidad": sol.fecha_disponibilidad.isoformat() if sol.fecha_disponibilidad else None,
+        "resuelto_por_nombre": _nombre_usuario(sol.resuelto_por),
+        "creado_en": sol.creado_en.isoformat(),
+        "actualizado_en": sol.actualizado_en.isoformat(),
+    }
+
+
+class SolicitudProductoEspecialListView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .models import EstadoSolicitudProductoEspecial, SolicitudProductoEspecial
+
+        if not (
+            request.user.has_access("distribucion.despacho", "view")
+            or request.user.has_access("usuarios.gestionar", "full")
+        ):
+            raise PermissionDenied("No tienes permiso para ver solicitudes de productos de vendedores.")
+
+        qs = SolicitudProductoEspecial.objects.select_related("vendedor", "producto", "resuelto_por").all()
+        estado = (request.query_params.get("estado") or "").strip().upper()
+        if estado and estado != "ALL":
+            qs = qs.filter(estado=estado)
+        pendientes = SolicitudProductoEspecial.objects.filter(
+            estado=EstadoSolicitudProductoEspecial.PENDIENTE
+        ).count()
+        return Response(
+            {
+                "pendientes_count": pendientes,
+                "results": [_serializar_solicitud_especial(s) for s in qs[:100]],
+            }
+        )
+
+
+class SolicitudProductoEspecialResponderView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        from datetime import date as date_cls
+        from decimal import Decimal, InvalidOperation
+
+        from django.db import transaction
+        from django.db.models import Q, Sum
+        from bodega.models import Existencia, Movimiento, TipoMovimiento, TipoUbicacion
+        from bodega.services import aplicar_movimiento
+
+        from .models import EstadoSolicitudProductoEspecial, SolicitudProductoEspecial
+
+        if not (
+            request.user.has_access("distribucion.despacho", "operate")
+            or request.user.has_access("usuarios.gestionar", "full")
+        ):
+            raise PermissionDenied("Solo Gerencia o Despacho autorizado puede responder estas solicitudes.")
+
+        sol = get_object_or_404(
+            SolicitudProductoEspecial.objects.select_related("vendedor", "producto", "resuelto_por"),
+            pk=pk,
+        )
+        raw_estado = (request.data.get("estado") or request.data.get("accion") or "").strip().upper()
+        action_aliases = {
+            "HABILITAR": EstadoSolicitudProductoEspecial.DISPONIBLE_EN_BODEGA,
+            "DISPONIBLE_EN_BODEGA": EstadoSolicitudProductoEspecial.DISPONIBLE_EN_BODEGA,
+            "PROGRAMAR": EstadoSolicitudProductoEspecial.PROGRAMADO,
+            "PROGRAMADO": EstadoSolicitudProductoEspecial.PROGRAMADO,
+            "RECHAZAR": EstadoSolicitudProductoEspecial.RECHAZADO,
+            "RECHAZADO": EstadoSolicitudProductoEspecial.RECHAZADO,
+        }
+        nuevo_estado = action_aliases.get(raw_estado)
+        if not nuevo_estado:
+            raise ValidationError(
+                {"estado": "Estado inválido. Usa DISPONIBLE_EN_BODEGA, PROGRAMADO o RECHAZADO."}
+            )
+
+        respuesta = (request.data.get("respuesta_gerencia") or request.data.get("respuesta") or "").strip()
+        fecha_disp = None
+        if nuevo_estado == EstadoSolicitudProductoEspecial.PROGRAMADO:
+            raw_fecha = (request.data.get("fecha_disponibilidad") or "").strip()
+            if not raw_fecha:
+                raise ValidationError({"fecha_disponibilidad": "Debes indicar la fecha estimada de disponibilidad."})
+            try:
+                fecha_disp = date_cls.fromisoformat(raw_fecha)
+            except ValueError as exc:
+                raise ValidationError({"fecha_disponibilidad": "Fecha inválida. Usa formato YYYY-MM-DD."}) from exc
+
+        qty_ingreso = None
+        raw_qty = request.data.get("cantidad_ingreso")
+        if raw_qty not in (None, ""):
+            try:
+                qty_ingreso = Decimal(str(raw_qty))
+            except (InvalidOperation, TypeError) as exc:
+                raise ValidationError({"cantidad_ingreso": "Cantidad de ingreso inválida."}) from exc
+            if qty_ingreso < 0:
+                raise ValidationError({"cantidad_ingreso": "La cantidad de ingreso no puede ser negativa."})
+
+        with transaction.atomic():
+            sol.estado = nuevo_estado
+            sol.respuesta_gerencia = respuesta
+            sol.fecha_disponibilidad = fecha_disp
+            sol.resuelto_por = request.user
+            sol.save(
+                update_fields=[
+                    "estado",
+                    "respuesta_gerencia",
+                    "fecha_disponibilidad",
+                    "resuelto_por",
+                    "actualizado_en",
+                ]
+            )
+
+            if nuevo_estado == EstadoSolicitudProductoEspecial.DISPONIBLE_EN_BODEGA and sol.producto_id:
+                prod = sol.producto
+                if not prod.activo:
+                    prod.activo = True
+                    prod.save(update_fields=["activo"])
+                current_stock = (
+                    Existencia.objects.filter(producto=prod, cantidad__gt=0)
+                    .filter(
+                        Q(ubicacion__isnull=True)
+                        | Q(ubicacion__tipo__in=[TipoUbicacion.BODEGA_PRINCIPAL, TipoUbicacion.CUARTO_FRIO])
+                    )
+                    .aggregate(t=Sum("cantidad"))["t"]
+                    or Decimal("0.000")
+                )
+                to_add = qty_ingreso if qty_ingreso is not None else (
+                    sol.cantidad_solicitada if current_stock <= 0 else Decimal("0.000")
+                )
+                if to_add > 0:
+                    mov = Movimiento.objects.create(
+                        tipo=TipoMovimiento.INGRESO,
+                        producto=prod,
+                        cantidad=to_add,
+                        nota=f"Habilitado en bodega por solicitud #{sol.id}",
+                        creado_por=request.user,
+                    )
+                    aplicar_movimiento(mov)
+
+        sol = SolicitudProductoEspecial.objects.select_related("vendedor", "producto", "resuelto_por").get(pk=sol.pk)
+        return Response({"solicitud": _serializar_solicitud_especial(sol)})

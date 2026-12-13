@@ -30,6 +30,7 @@ type ProductoCatalogoItem = {
   codigo: string
   nombre: string
   precio_base: string
+  existencia_bodega?: number
 }
 
 type ClientePreciosPayload = {
@@ -257,12 +258,15 @@ export function ClientsPage() {
   }
 
   const productSelectOptions = useMemo(() => {
-    return (clientPricesData?.productos || []).map((p) => ({
-      value: String(p.id),
-      label: p.codigo ? `${p.codigo} · ${p.nombre}` : p.nombre,
-      sublabel: `Base: ${money(p.precio_base)}`,
-      keywords: `${p.codigo} ${p.nombre}`,
-    }))
+    return (clientPricesData?.productos || []).map((p) => {
+      const stock = p.existencia_bodega ?? 0
+      return {
+        value: String(p.id),
+        label: p.codigo ? `${p.codigo} · ${p.nombre}` : p.nombre,
+        sublabel: stock > 0 ? `★ En bodega: ${stock} · Base: ${money(p.precio_base)}` : `Base: ${money(p.precio_base)}`,
+        keywords: `${p.codigo} ${p.nombre}`,
+      }
+    })
   }, [clientPricesData])
 
   function handlePriceProductChange(nextProdId: string) {
