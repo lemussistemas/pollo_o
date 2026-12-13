@@ -14,7 +14,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenRefreshView
 
 from bodega.models import Existencia, TipoUbicacion
-from clientes.models import Cliente, PuntoVenta, RutaCliente, ZonaCliente
+from clientes.models import Cliente, PuntoVenta, RutaCliente, Zona, ZonaCliente
 from distribucion.models import Vehiculo
 from productos.models import Categoria, Producto
 from productos.views import ensure_niveles_precio
@@ -161,6 +161,12 @@ class MobileAssignedVehicleView(APIView):
         )
 
 
+def _bodega_ubicacion_q():
+    return Q(ubicacion__isnull=True) | Q(
+        ubicacion__tipo__in=[TipoUbicacion.BODEGA_PRINCIPAL, TipoUbicacion.CUARTO_FRIO]
+    )
+
+
 def _bodega_stock_map(product_ids):
     if not product_ids:
         return {}
@@ -169,10 +175,7 @@ def _bodega_stock_map(product_ids):
             producto_id__in=product_ids,
             cantidad__gt=0,
         )
-        .filter(
-            Q(ubicacion__isnull=True)
-            | Q(ubicacion__tipo__in=[TipoUbicacion.BODEGA_PRINCIPAL, TipoUbicacion.CUARTO_FRIO])
-        )
+        .filter(_bodega_ubicacion_q())
         .values("producto_id")
         .annotate(total=Sum("cantidad"))
     )
@@ -227,8 +230,19 @@ class MobileProductListView(APIView):
     def get(self, request):
         _require_mobile_access(request.user)
         updated_after = _parse_updated_after(request.query_params.get("updated_after"))
-        # Por regla de negocio: Android sincroniza todos los productos activos.
-        qs = Producto.objects.filter(activo=True).select_related("categoria").order_by("nombre")
+        # Por regla de negocio: Android sincroniza todos los productos activos
+        # y todos los productos que tengan existencias positivas en Bodega.
+        bodega_product_ids = (
+            Existencia.objects.filter(cantidad__gt=0)
+            .filter(_bodega_ubicacion_q())
+            .values_list("producto_id", flat=True)
+            .distinct()
+        )
+        qs = (
+            Producto.objects.filter(Q(activo=True) | Q(id__in=bodega_product_ids))
+            .select_related("categoria")
+            .order_by("nombre")
+        )
         if updated_after is not None:
             qs = qs.filter(actualizado_en__gt=updated_after)
         q = (request.query_params.get("q") or "").strip()
@@ -281,17 +295,39 @@ class MobileCategoryListView(APIView):
         )
 
 
-def _serialize_mobile_customer(c):
+def _zona_name_map():
+    mapping = dict(ZonaCliente.choices)
+    for z in Zona.objects.all().only("codigo", "nombre"):
+        mapping[z.codigo] = z.nombre
+    return mapping
+
+
+def _ruta_name_map():
+    from distribucion.models import Ruta
+
+    mapping = dict(RutaCliente.choices)
+    for r in Ruta.objects.all().only("codigo", "nombre"):
+        mapping[r.codigo] = r.nombre
+    return mapping
+
+
+def _serialize_mobile_customer(c, zona_map=None, ruta_map=None):
+    zona_map = zona_map if zona_map is not None else _zona_name_map()
+    ruta_map = ruta_map if ruta_map is not None else _ruta_name_map()
+    zona_nombre = zona_map.get(c.zona, c.zona) if c.zona else ""
+    ruta_nombre = ruta_map.get(c.ruta, c.ruta) if c.ruta else ""
     return {
         "id": c.id,
         "codigo": c.codigo,
         "mobile_uuid": str(c.mobile_uuid) if c.mobile_uuid else None,
         "nombre": c.nombre,
         "telefono": c.telefono,
-        "zona": c.zona,
-        "zona_label": c.get_zona_display(),
-        "ruta": c.ruta,
-        "ruta_label": c.get_ruta_display(),
+        "zona": zona_nombre,
+        "zona_codigo": c.zona,
+        "zona_label": zona_nombre,
+        "ruta": ruta_nombre,
+        "ruta_codigo": c.ruta,
+        "ruta_label": ruta_nombre,
         "direccion": c.direccion,
         "punto_id": c.punto_id,
         "punto_code": c.punto.code,
@@ -310,8 +346,6 @@ class MobileCustomerListCreateView(APIView):
         _require_mobile_access(request.user)
         updated_after = _parse_updated_after(request.query_params.get("updated_after"))
         qs = Cliente.objects.select_related("punto").filter(activo=True)
-        if request.user.access_map().get("clientes.ver") == "own":
-            qs = qs.filter(vendedor=request.user)
         if updated_after is not None:
             qs = qs.filter(actualizado_en__gt=updated_after)
         q = (request.query_params.get("q") or "").strip()
@@ -323,7 +357,9 @@ class MobileCustomerListCreateView(APIView):
         ruta = (request.query_params.get("ruta") or "").strip()
         if ruta:
             qs = qs.filter(ruta=ruta)
-        items = [_serialize_mobile_customer(c) for c in qs.order_by("nombre")]
+        zona_map = _zona_name_map()
+        ruta_map = _ruta_name_map()
+        items = [_serialize_mobile_customer(c, zona_map=zona_map, ruta_map=ruta_map) for c in qs.order_by("nombre")]
         return Response(
             {
                 "count": len(items),

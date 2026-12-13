@@ -155,6 +155,74 @@ class MobileApiIntegrationTests(TestCase):
         out = client.post("/api/mobile/v1/auth/logout/")
         self.assertEqual(out.status_code, 200)
 
+    def test_catalog_includes_bodega_stock_and_customers_unfiltered(self):
+        from clientes.models import Cliente, PuntoVenta
+
+        # Producto inactivo pero con existencia positiva en bodega debe incluirse en catálogo móvil
+        prod_con_stock_inactivo = Producto.objects.create(
+            codigo="9991",
+            nombre="PRODUCTO BODEGA INACTIVO",
+            unidad="libra",
+            precio_base=Decimal("100.00"),
+            activo=False,
+        )
+        mov = Movimiento.objects.create(
+            tipo=TipoMovimiento.INGRESO,
+            producto=prod_con_stock_inactivo,
+            cantidad=Decimal("12.500"),
+            nota="Ingreso bodega",
+            creado_por=self.gerencia,
+        )
+        aplicar_movimiento(mov)
+
+        # Cliente sin vendedor y cliente de otro vendedor en distinta zona/ruta
+        punto = PuntoVenta.objects.filter(code="ruta_foranea").first() or PuntoVenta.objects.first()
+        otro_vendedor = User.objects.create_user(
+            username="otro_vend",
+            password=DEMO_PASSWORD,
+            role=self.vendedor.role,
+            is_active=True,
+        )
+        Cliente.objects.create(
+            nombre="Cliente Sin Vendedor",
+            telefono="99000001",
+            zona="24_de_mayo",
+            ruta="olanchito",
+            punto=punto,
+            vendedor=None,
+            activo=True,
+        )
+        Cliente.objects.create(
+            nombre="Cliente Otro Vendedor",
+            telefono="99000002",
+            zona="tierra_blanca",
+            ruta="valle_arriba",
+            punto=punto,
+            vendedor=otro_vendedor,
+            activo=True,
+        )
+
+        client, res = self.mobile_login("vendedor")
+        self.assertEqual(res.status_code, 200)
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {res.data['access']}")
+
+        prods = client.get("/api/mobile/v1/products/")
+        self.assertEqual(prods.status_code, 200)
+        by_code = {p["codigo"]: p for p in prods.data["results"]}
+        self.assertIn("9991", by_code)
+        self.assertEqual(by_code["9991"]["existencia_bodega"], 12.5)
+        self.assertEqual(set(by_code["9991"]["precios_categoria"].keys()), {"1", "2", "3", "4", "5"})
+
+        custs = client.get("/api/mobile/v1/customers/")
+        self.assertEqual(custs.status_code, 200, custs.content)
+        by_name = {c["nombre"]: c for c in custs.data["results"]}
+        self.assertIn("Cliente Sin Vendedor", by_name)
+        self.assertIn("Cliente Otro Vendedor", by_name)
+        self.assertEqual(by_name["Cliente Sin Vendedor"]["zona"], "24 de Mayo")
+        self.assertEqual(by_name["Cliente Sin Vendedor"]["ruta"], "Olanchito")
+        self.assertEqual(by_name["Cliente Otro Vendedor"]["zona"], "Tierra Blanca")
+        self.assertEqual(by_name["Cliente Otro Vendedor"]["ruta"], "Valle Arriba")
+
     def test_transfers_offline_invoicing_idempotency_conflicts_and_react_integration(self):
         client, res = self.mobile_login("vendedor")
         client.credentials(HTTP_AUTHORIZATION=f"Bearer {res.data['access']}")
