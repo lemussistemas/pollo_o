@@ -1,4 +1,10 @@
+import json
+import re
+import urllib.error
+import urllib.request
+
 from django.contrib.auth import authenticate
+from django.core.cache import cache
 from django.db.models import Count, Q
 from rest_framework import generics, status
 from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated
@@ -7,7 +13,7 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from .catalog import NOMBRE, POLITICA_DEVOLUCION, PUNTOS, VEHICULOS, flujo_for
-from .models import AppVersionConfig, Role, RoleCode, User
+from .models import DEFAULT_APK_DOWNLOAD_URL, AppVersionConfig, Role, RoleCode, User
 from .permissions import require_access
 from .serializers import AppVersionConfigSerializer, RoleSerializer, UserSerializer, UserWriteSerializer
 
@@ -164,3 +170,91 @@ class AppVersionView(APIView):
 
     def put(self, request):
         return self._update(request, partial=False)
+
+
+GITHUB_RELEASES_LATEST_URL = (
+    "https://api.github.com/repos/Gustavo1490/pollo-o-vendedor-apk/releases/latest"
+)
+GITHUB_LATEST_CACHE_KEY = "app_version_github_latest"
+GITHUB_LATEST_CACHE_TTL = 180
+
+
+def _extract_suggested_version_code(title: str, tag_name: str) -> int:
+    """Extrae el código de versión desde el título del release o el último segmento del tag."""
+    title_match = re.search(r"\bv(\d+)\b", title or "", re.IGNORECASE)
+    if title_match:
+        return max(int(title_match.group(1)), 1)
+    trailing_match = re.search(r"(\d+)\s*$", title or "")
+    if trailing_match:
+        return max(int(trailing_match.group(1)), 1)
+    tag_digits = re.findall(r"\d+", tag_name or "")
+    if tag_digits:
+        return max(int(tag_digits[-1]), 1)
+    return 1
+
+
+class AppVersionGithubLatestView(APIView):
+    permission_classes = [IsAuthenticated, IsGerenciaOrAdmin]
+
+    def get(self, request):
+        cached = cache.get(GITHUB_LATEST_CACHE_KEY)
+        if cached is not None:
+            return Response(cached)
+
+        req = urllib.request.Request(
+            GITHUB_RELEASES_LATEST_URL,
+            headers={
+                "Accept": "application/vnd.github+json",
+                "User-Agent": "pollo-o-backend",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            err_status = (
+                status.HTTP_503_SERVICE_UNAVAILABLE
+                if exc.code in (403, 429, 503, 504)
+                else status.HTTP_502_BAD_GATEWAY
+            )
+            return Response(
+                {"detail": f"GitHub respondió con estado {exc.code} al consultar el último release."},
+                status=err_status,
+            )
+        except TimeoutError:
+            return Response(
+                {"detail": "Tiempo de espera agotado al consultar la última versión en GitHub."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        except (urllib.error.URLError, json.JSONDecodeError, ValueError):
+            return Response(
+                {"detail": "No se pudo consultar la última versión en GitHub. Intenta de nuevo más tarde."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        tag_name = str(data.get("tag_name") or "").strip()
+        version_name = re.sub(r"^[vV]+", "", tag_name)
+        title = str(data.get("name") or "").strip()
+        release_notes = str(data.get("body") or "").strip()
+        published_at = data.get("published_at") or ""
+
+        download_url = DEFAULT_APK_DOWNLOAD_URL
+        for asset in data.get("assets") or []:
+            if (
+                isinstance(asset, dict)
+                and asset.get("name") == "pollo-o-vendedor.apk"
+                and asset.get("browser_download_url")
+            ):
+                download_url = str(asset["browser_download_url"])
+                break
+
+        payload = {
+            "tag_name": tag_name,
+            "version_name": version_name,
+            "suggested_version_code": _extract_suggested_version_code(title, tag_name),
+            "release_notes": release_notes,
+            "download_url": download_url,
+            "published_at": published_at,
+        }
+        cache.set(GITHUB_LATEST_CACHE_KEY, payload, timeout=GITHUB_LATEST_CACHE_TTL)
+        return Response(payload)

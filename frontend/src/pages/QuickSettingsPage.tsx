@@ -68,8 +68,44 @@ type AppVersionConfig = {
   updated_at?: string
 }
 
+type GithubLatestRelease = {
+  tag_name: string
+  version_name: string
+  suggested_version_code: number
+  release_notes: string
+  download_url: string
+  published_at: string
+}
+
 const DEFAULT_APK_URL =
   "https://github.com/Gustavo1490/pollo-o-vendedor-apk/releases/latest/download/pollo-o-vendedor.apk"
+
+function compareVersionNames(a: string, b: string): number {
+  const partsA = a.replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0)
+  const partsB = b.replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0)
+  const len = Math.max(partsA.length, partsB.length)
+  for (let i = 0; i < len; i++) {
+    const diff = (partsA[i] ?? 0) - (partsB[i] ?? 0)
+    if (diff !== 0) return diff
+  }
+  return 0
+}
+
+function isGithubReleaseNewer(
+  github: GithubLatestRelease,
+  published: AppVersionConfig
+): boolean {
+  if (github.suggested_version_code > published.min_version_code) {
+    return true
+  }
+  if (
+    github.suggested_version_code === published.min_version_code &&
+    compareVersionNames(github.version_name, published.latest_version_name) > 0
+  ) {
+    return true
+  }
+  return false
+}
 
 export function QuickSettingsPage() {
   const { user } = useAuth()
@@ -116,6 +152,10 @@ export function QuickSettingsPage() {
   )
   const [forceUpdate, setForceUpdate] = useState(true)
   const [savingAppVersion, setSavingAppVersion] = useState(false)
+  const [publishedAppVersion, setPublishedAppVersion] = useState<AppVersionConfig | null>(null)
+  const [githubRelease, setGithubRelease] = useState<GithubLatestRelease | null>(null)
+  const [checkingGithub, setCheckingGithub] = useState(false)
+  const [githubError, setGithubError] = useState("")
 
   const loadAll = useCallback(async () => {
     if (!isGerencia) return
@@ -145,13 +185,33 @@ export function QuickSettingsPage() {
         "Hay una nueva versión obligatoria de la app. Actualiza para continuar."
     )
     setForceUpdate(Boolean(appVerRes.force_update))
+    setPublishedAppVersion(appVerRes)
+  }, [isGerencia])
+
+  const checkGithubLatest = useCallback(async () => {
+    if (!isGerencia) return
+    setCheckingGithub(true)
+    setGithubError("")
+    try {
+      const release = await api<GithubLatestRelease>("/api/app-version/github-latest/")
+      setGithubRelease(release)
+    } catch (e: unknown) {
+      setGithubError(
+        e instanceof ApiError
+          ? e.message
+          : "No se pudo verificar la última versión en GitHub."
+      )
+    } finally {
+      setCheckingGithub(false)
+    }
   }, [isGerencia])
 
   useEffect(() => {
     void loadAll().catch((e: unknown) => {
       setError(e instanceof ApiError ? e.message : "No se pudieron cargar los ajustes rápidos.")
     })
-  }, [loadAll])
+    void checkGithubLatest()
+  }, [loadAll, checkGithubLatest])
 
   if (!isGerencia) {
     return <Navigate to="/" replace />
@@ -480,8 +540,52 @@ export function QuickSettingsPage() {
       setDownloadUrl(updated.download_url || DEFAULT_APK_URL)
       setUpdateMessage(updated.update_message)
       setForceUpdate(Boolean(updated.force_update))
+      setPublishedAppVersion(updated)
       setSuccess(
         `Aviso de actualización publicado (v${updated.latest_version_name}, versionCode mínimo ${updated.min_version_code}).`
+      )
+    } catch (e: unknown) {
+      setError(
+        e instanceof ApiError ? e.message : "No se pudo publicar el aviso de actualización."
+      )
+    } finally {
+      setSavingAppVersion(false)
+    }
+  }
+
+  async function onPublishGithubRelease(release: GithubLatestRelease) {
+    const nextCode = Math.max(release.suggested_version_code || 1, 1)
+    const nextVersionName = release.version_name.trim() || "1.0.0"
+    const nextMessage = release.release_notes.trim() || updateMessage.trim()
+    const nextDownloadUrl = release.download_url || DEFAULT_APK_URL
+
+    setMinVersionCode(String(nextCode))
+    setLatestVersionName(nextVersionName)
+    setUpdateMessage(nextMessage)
+    setDownloadUrl(nextDownloadUrl)
+
+    setSavingAppVersion(true)
+    setError("")
+    setSuccess("")
+    try {
+      const updated = await api<AppVersionConfig>("/api/app-version/", {
+        method: "PATCH",
+        body: JSON.stringify({
+          min_version_code: nextCode,
+          latest_version_name: nextVersionName,
+          download_url: nextDownloadUrl,
+          update_message: nextMessage,
+          force_update: forceUpdate,
+        }),
+      })
+      setMinVersionCode(String(updated.min_version_code))
+      setLatestVersionName(updated.latest_version_name)
+      setDownloadUrl(updated.download_url || DEFAULT_APK_URL)
+      setUpdateMessage(updated.update_message)
+      setForceUpdate(Boolean(updated.force_update))
+      setPublishedAppVersion(updated)
+      setSuccess(
+        `Aviso de actualización publicado desde GitHub (v${updated.latest_version_name}, versionCode mínimo ${updated.min_version_code}).`
       )
     } catch (e: unknown) {
       setError(
@@ -1044,15 +1148,61 @@ export function QuickSettingsPage() {
               Controla la versión mínima permitida en campo y comparte el enlace directo de descarga del APK.
             </p>
           </div>
-          <a
-            href={downloadUrl || DEFAULT_APK_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="button button-quiet"
-          >
-            Descargar APK actual (v{latestVersionName || "1.0.0"})
-          </a>
+          <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
+            <button
+              type="button"
+              className="button button-quiet"
+              disabled={checkingGithub}
+              onClick={() => void checkGithubLatest()}
+            >
+              {checkingGithub ? "Verificando…" : "Verificar en GitHub"}
+            </button>
+            <a
+              href={githubRelease?.download_url || downloadUrl || DEFAULT_APK_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="button button-quiet"
+            >
+              Descargar APK (v{githubRelease?.version_name || latestVersionName || "1.0.0"})
+            </a>
+          </div>
         </div>
+
+        {githubError ? <p className="error-banner">{githubError}</p> : null}
+
+        {githubRelease &&
+        publishedAppVersion &&
+        isGithubReleaseNewer(githubRelease, publishedAppVersion) ? (
+          <div
+            style={{
+              border: "1px solid var(--accent, #2563eb)",
+              background: "rgba(37, 99, 235, 0.08)",
+              borderRadius: "8px",
+              padding: "0.75rem 1rem",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: "0.75rem",
+              flexWrap: "wrap",
+            }}
+          >
+            <p style={{ margin: 0 }}>
+              <strong>
+                Nueva versión detectada en GitHub: {githubRelease.tag_name || `v${githubRelease.version_name}`} (código{" "}
+                {githubRelease.suggested_version_code})
+              </strong>
+              {githubRelease.release_notes ? ` — ${githubRelease.release_notes}` : ""}
+            </p>
+            <button
+              type="button"
+              className="button"
+              disabled={savingAppVersion}
+              onClick={() => void onPublishGithubRelease(githubRelease)}
+            >
+              {savingAppVersion ? "Publicando…" : "Cargar y publicar aviso a vendedores"}
+            </button>
+          </div>
+        ) : null}
 
         <form onSubmit={onSaveAppVersion} className="stack" style={{ gap: "0.75rem" }}>
           <div
