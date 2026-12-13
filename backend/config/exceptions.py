@@ -4,6 +4,7 @@ import re
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from django.http import Http404
 from rest_framework import status
+from rest_framework.exceptions import Throttled
 from rest_framework.response import Response
 from rest_framework.views import exception_handler
 
@@ -65,6 +66,13 @@ def custom_exception_handler(exc, context):
         return Response(
             {"detail": "No tienes permisos para realizar esta acción."},
             status=status.HTTP_403_FORBIDDEN,
+        )
+    if isinstance(exc, Throttled):
+        wait_s = int(exc.wait) + 1 if exc.wait is not None else 60
+        return Response(
+            {"detail": f"Demasiados intentos fallidos. Espera {wait_s} segundos antes de reintentar."},
+            status=status.HTTP_429_TOO_MANY_REQUESTS,
+            headers={"Retry-After": str(wait_s)},
         )
 
     response = exception_handler(exc, context)

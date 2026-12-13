@@ -10,10 +10,12 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
-from rest_framework_simplejwt.views import TokenRefreshView
 
-from accounts.audit import registrar_auditoria
+from accounts.audit import client_ip_from_request, registrar_auditoria
+from accounts.authentication import LoginFailedRateThrottle, blacklist_token_jti
+from accounts.views import ActiveUserTokenRefreshView
 from bodega.models import Existencia, TipoUbicacion
 from clientes.models import Cliente, PuntoVenta, RutaCliente, Zona, ZonaCliente
 from distribucion.models import Vehiculo
@@ -86,19 +88,40 @@ def _parse_updated_after(raw):
 
 class MobileLoginView(APIView):
     permission_classes = [AllowAny]
+    throttle_classes = [LoginFailedRateThrottle]
+    throttle_scope = "login"
 
     def post(self, request):
         username = (request.data.get("username") or "").strip()
         password = request.data.get("password") or ""
+        ip = client_ip_from_request(request)
         if not username or not password:
+            LoginFailedRateThrottle.record_failed_attempt(request, self)
+            registrar_auditoria(
+                usuario=None,
+                modulo="AUTH",
+                accion="LOGIN_FALLIDO",
+                detalle=f"Intento de login móvil incompleto para '{username or '-'}' desde IP {ip or 'desconocida'}.",
+                referencia=(username or "-")[:120],
+                origen="ANDROID",
+            )
             return Response(
-                {"detail": "Indica usuario y contraseña."},
+                {"detail": "Usuario o contraseña incorrectos."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         user = authenticate(request=request, username=username, password=password)
         if user is None:
+            LoginFailedRateThrottle.record_failed_attempt(request, self)
+            registrar_auditoria(
+                usuario=None,
+                modulo="AUTH",
+                accion="LOGIN_FALLIDO",
+                detalle=f"Intento de login móvil fallido para '{username}' desde IP {ip or 'desconocida'}.",
+                referencia=username[:120],
+                origen="ANDROID",
+            )
             return Response(
-                {"detail": "Credenciales inválidas o cuenta inactiva."},
+                {"detail": "Usuario o contraseña incorrectos."},
                 status=status.HTTP_401_UNAUTHORIZED,
             )
         try:
@@ -111,7 +134,7 @@ class MobileLoginView(APIView):
             usuario=user,
             modulo="AUTH",
             accion="LOGIN",
-            detalle=f"Inicio de sesión móvil ({user.username}).",
+            detalle=f"Inicio de sesión móvil ({user.username}) desde IP {ip or 'desconocida'}.",
             referencia=user.username,
             origen="ANDROID",
         )
@@ -124,14 +147,31 @@ class MobileLoginView(APIView):
         )
 
 
-class MobileRefreshView(TokenRefreshView):
-    permission_classes = [AllowAny]
+class MobileRefreshView(ActiveUserTokenRefreshView):
+    pass
 
 
 class MobileLogoutView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
+        if request.auth is not None:
+            blacklist_token_jti(request.auth.get("jti"), request.auth.get("exp"))
+        raw_refresh = request.data.get("refresh") if isinstance(request.data, dict) else None
+        if raw_refresh:
+            try:
+                tok = RefreshToken(raw_refresh)
+                blacklist_token_jti(tok.get("jti"), tok.get("exp"))
+            except TokenError:
+                pass
+        registrar_auditoria(
+            usuario=request.user,
+            modulo="AUTH",
+            accion="LOGOUT",
+            detalle=f"Cierre de sesión móvil ({request.user.username}).",
+            referencia=request.user.username,
+            origen="ANDROID",
+        )
         return Response({"status": "logged_out", "server_time": timezone.now().isoformat()})
 
 

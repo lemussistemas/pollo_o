@@ -1,16 +1,21 @@
 import sqlite3
+import subprocess
+import sys
 import tempfile
+from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.core.management import call_command
 from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from accounts.models import Role, RoleCode
+from accounts.models import AuditLog, AuditOrigen, Role, RoleCode
 from accounts.seed import DEMO_PASSWORD, seed
 from bodega.models import Existencia, SolicitudAjusteInventario, TipoUbicacion, Ubicacion
 from clientes.models import Cliente, PuntoVenta, SolicitudCredito
@@ -250,3 +255,262 @@ class BackupDBIntegrityTest(TestCase):
             print(f"RESPALDO WAL VERIFICADO: {backup_file.name} ({backup_file.stat().st_size:,} bytes)")
             print(f"PRAGMA integrity_check: {integrity[0]} | Registros verificados: {count_row[0]}/500")
             print("=" * 80)
+
+
+class LoginSecurityHardeningTest(TestCase):
+    """
+    Auditoría de autenticación y endurecimiento para producción:
+    - Fuerza bruta en login Web y Móvil (5/minute por IP -> HTTP 429 en español).
+    - Mensajes genéricos y registro en AuditLog de LOGIN_FALLIDO con IP y origen.
+    - Bloqueo inmediato de login, access y refresh tokens cuando is_active=False o tras logout.
+    - Configuración de seguridad para producción (CORS, JWT lifetimes, SECRET_KEY/HSTS en DEBUG=False).
+    """
+
+    def setUp(self):
+        cache.clear()
+        seed()
+        self.rol_cajero = Role.objects.get(code=RoleCode.FACTURACION)
+        self.rol_vendedor = Role.objects.get(code=RoleCode.VENDEDOR)
+
+        self.web_user = User.objects.create_user(
+            username="sec_login_cajero",
+            password=DEMO_PASSWORD,
+            role=self.rol_cajero,
+        )
+        self.mobile_user = User.objects.create_user(
+            username="sec_login_vendedor",
+            password=DEMO_PASSWORD,
+            role=self.rol_vendedor,
+        )
+        self.client = APIClient()
+
+    def test_web_login_brute_force_429_and_audit_log(self):
+        ip = "10.20.30.40"
+        expected_msg = "Usuario o contraseña incorrectos."
+
+        for i in range(5):
+            username = "sec_login_cajero" if i % 2 == 0 else "usuario_inexistente_xyz"
+            resp = self.client.post(
+                "/api/auth/login/",
+                {"username": username, "password": "wrong-password"},
+                format="json",
+                REMOTE_ADDR=ip,
+            )
+            self.assertEqual(resp.status_code, 401, resp.content)
+            self.assertEqual(resp.json().get("detail"), expected_msg)
+
+        logs = AuditLog.objects.filter(modulo="AUTH", accion="LOGIN_FALLIDO", origen=AuditOrigen.WEB)
+        self.assertEqual(logs.count(), 5)
+        self.assertTrue(all(ip in log.detalle for log in logs))
+        self.assertTrue(any(log.referencia == "usuario_inexistente_xyz" for log in logs))
+
+        # 6to intento desde la misma IP (incluso con credenciales correctas) -> 429 en español
+        blocked = self.client.post(
+            "/api/auth/login/",
+            {"username": "sec_login_cajero", "password": DEMO_PASSWORD},
+            format="json",
+            REMOTE_ADDR=ip,
+        )
+        self.assertEqual(blocked.status_code, 429, blocked.content)
+        detail = blocked.json().get("detail", "")
+        self.assertIn("Demasiados intentos", detail)
+        self.assertIn("Retry-After", blocked)
+
+        # Otra IP no debe verse afectada
+        other_ip_ok = self.client.post(
+            "/api/auth/login/",
+            {"username": "sec_login_cajero", "password": DEMO_PASSWORD},
+            format="json",
+            REMOTE_ADDR="10.20.30.99",
+        )
+        self.assertEqual(other_ip_ok.status_code, 200, other_ip_ok.content)
+
+    def test_mobile_login_brute_force_429_and_audit_log(self):
+        ip = "10.50.60.70"
+        expected_msg = "Usuario o contraseña incorrectos."
+
+        for i in range(5):
+            username = "sec_login_vendedor" if i < 3 else "no_existe_movil"
+            resp = self.client.post(
+                "/api/mobile/v1/auth/login/",
+                {"username": username, "password": "bad-password"},
+                format="json",
+                REMOTE_ADDR=ip,
+            )
+            self.assertEqual(resp.status_code, 401, resp.content)
+            self.assertEqual(resp.json().get("detail"), expected_msg)
+
+        logs = AuditLog.objects.filter(modulo="AUTH", accion="LOGIN_FALLIDO", origen=AuditOrigen.ANDROID)
+        self.assertEqual(logs.count(), 5)
+        self.assertTrue(all(ip in log.detalle for log in logs))
+        self.assertTrue(any(log.referencia == "no_existe_movil" for log in logs))
+
+        blocked = self.client.post(
+            "/api/mobile/v1/auth/login/",
+            {"username": "sec_login_vendedor", "password": DEMO_PASSWORD},
+            format="json",
+            REMOTE_ADDR=ip,
+        )
+        self.assertEqual(blocked.status_code, 429, blocked.content)
+        self.assertIn("Demasiados intentos", blocked.json().get("detail", ""))
+
+    def test_deactivated_user_cannot_login_nor_use_previous_tokens(self):
+        # 1. Login Web y Móvil válidos
+        web_login = self.client.post(
+            "/api/auth/login/",
+            {"username": "sec_login_cajero", "password": DEMO_PASSWORD},
+            format="json",
+            REMOTE_ADDR="10.1.1.10",
+        )
+        self.assertEqual(web_login.status_code, 200, web_login.content)
+        web_access = web_login.json()["access"]
+        web_refresh = web_login.json()["refresh"]
+
+        mob_login = self.client.post(
+            "/api/mobile/v1/auth/login/",
+            {"username": "sec_login_vendedor", "password": DEMO_PASSWORD},
+            format="json",
+            REMOTE_ADDR="10.1.1.11",
+        )
+        self.assertEqual(mob_login.status_code, 200, mob_login.content)
+        mob_access = mob_login.json()["access"]
+        mob_refresh = mob_login.json()["refresh"]
+
+        # 2. Desactivar ambos usuarios (por ejemplo, desde Gerencia / BD)
+        self.web_user.is_active = False
+        self.web_user.save(update_fields=["is_active"])
+        self.mobile_user.is_active = False
+        self.mobile_user.save(update_fields=["is_active"])
+
+        # 3. No pueden iniciar sesión (y el mensaje sigue siendo genérico)
+        r_web = self.client.post(
+            "/api/auth/login/",
+            {"username": "sec_login_cajero", "password": DEMO_PASSWORD},
+            format="json",
+            REMOTE_ADDR="10.1.1.12",
+        )
+        self.assertEqual(r_web.status_code, 401, r_web.content)
+        self.assertEqual(r_web.json().get("detail"), "Usuario o contraseña incorrectos.")
+
+        r_mob = self.client.post(
+            "/api/mobile/v1/auth/login/",
+            {"username": "sec_login_vendedor", "password": DEMO_PASSWORD},
+            format="json",
+            REMOTE_ADDR="10.1.1.13",
+        )
+        self.assertEqual(r_mob.status_code, 401, r_mob.content)
+        self.assertEqual(r_mob.json().get("detail"), "Usuario o contraseña incorrectos.")
+
+        # 4. Sus access tokens previos quedan rechazados de inmediato (401)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {web_access}")
+        self.assertEqual(self.client.get("/api/auth/me/").status_code, 401)
+
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {mob_access}")
+        self.assertEqual(self.client.get("/api/mobile/v1/users/me/").status_code, 401)
+
+        # 5. Sus refresh tokens previos también son rechazados (401)
+        self.client.credentials()
+        self.assertEqual(
+            self.client.post("/api/auth/refresh/", {"refresh": web_refresh}, format="json").status_code,
+            401,
+        )
+        self.assertEqual(
+            self.client.post("/api/mobile/v1/auth/refresh/", {"refresh": mob_refresh}, format="json").status_code,
+            401,
+        )
+
+    def test_logout_revokes_access_and_refresh_tokens(self):
+        # Web logout
+        web_login = self.client.post(
+            "/api/auth/login/",
+            {"username": "sec_login_cajero", "password": DEMO_PASSWORD},
+            format="json",
+            REMOTE_ADDR="10.2.2.10",
+        )
+        self.assertEqual(web_login.status_code, 200)
+        web_access = web_login.json()["access"]
+        web_refresh = web_login.json()["refresh"]
+
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {web_access}")
+        logout_resp = self.client.post("/api/auth/logout/", {"refresh": web_refresh}, format="json")
+        self.assertEqual(logout_resp.status_code, 200, logout_resp.content)
+
+        # Token access y refresh revocados de inmediato
+        self.assertEqual(self.client.get("/api/auth/me/").status_code, 401)
+        self.client.credentials()
+        self.assertEqual(
+            self.client.post("/api/auth/refresh/", {"refresh": web_refresh}, format="json").status_code,
+            401,
+        )
+
+        # Mobile logout
+        mob_login = self.client.post(
+            "/api/mobile/v1/auth/login/",
+            {"username": "sec_login_vendedor", "password": DEMO_PASSWORD},
+            format="json",
+            REMOTE_ADDR="10.2.2.11",
+        )
+        self.assertEqual(mob_login.status_code, 200)
+        mob_access = mob_login.json()["access"]
+        mob_refresh = mob_login.json()["refresh"]
+
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {mob_access}")
+        mob_logout = self.client.post("/api/mobile/v1/auth/logout/", {"refresh": mob_refresh}, format="json")
+        self.assertEqual(mob_logout.status_code, 200, mob_logout.content)
+
+        self.assertEqual(self.client.get("/api/mobile/v1/users/me/").status_code, 401)
+        self.client.credentials()
+        self.assertEqual(
+            self.client.post("/api/mobile/v1/auth/refresh/", {"refresh": mob_refresh}, format="json").status_code,
+            401,
+        )
+
+    def test_production_settings_hardening(self):
+        self.assertFalse(settings.CORS_ALLOW_ALL_ORIGINS)
+        self.assertEqual(settings.REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]["login"], "5/minute")
+        self.assertEqual(settings.SIMPLE_JWT["ACCESS_TOKEN_LIFETIME"], timedelta(hours=8))
+        self.assertEqual(settings.SIMPLE_JWT["REFRESH_TOKEN_LIFETIME"], timedelta(days=7))
+
+        # Verificar que DEBUG=False sin SECRET_KEY fuerte falla con ImproperlyConfigured
+        backend_dir = str(Path(settings.BASE_DIR))
+        env_bad = {
+            "PATH": "/usr/bin:/bin",
+            "DJANGO_DEBUG": "0",
+            "DJANGO_SECRET_KEY": "",
+        }
+        proc_bad = subprocess.run(
+            [sys.executable, "-c", "import config.settings"],
+            cwd=backend_dir,
+            env=env_bad,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(proc_bad.returncode, 0)
+        self.assertIn("ImproperlyConfigured", proc_bad.stderr)
+
+        # Verificar flags HTTPS/HSTS cuando DEBUG=False y SECRET_KEY válido está presente
+        env_prod = {
+            "PATH": "/usr/bin:/bin",
+            "DJANGO_DEBUG": "0",
+            "DJANGO_SECRET_KEY": "prod-strong-random-key-for-test-only-0123456789abcdef",
+            "DJANGO_ALLOWED_HOSTS": "erp.pollo-o.hn",
+        }
+        proc_prod = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import config.settings as s; "
+                    "assert s.SECURE_SSL_REDIRECT is True; "
+                    "assert s.SESSION_COOKIE_SECURE is True; "
+                    "assert s.CSRF_COOKIE_SECURE is True; "
+                    "assert s.SECURE_HSTS_SECONDS == 31536000; "
+                    "assert s.CORS_ALLOW_ALL_ORIGINS is False"
+                ),
+            ],
+            cwd=backend_dir,
+            env=env_prod,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc_prod.returncode, 0, proc_prod.stderr)

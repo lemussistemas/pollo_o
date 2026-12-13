@@ -7,6 +7,15 @@ from rest_framework.exceptions import ValidationError
 from .models import AuditLog, AuditOrigen
 
 
+def client_ip_from_request(request) -> str:
+    if request is None:
+        return ""
+    xff = (request.META.get("HTTP_X_FORWARDED_FOR") or "").strip()
+    if xff:
+        return xff.split(",")[0].strip()[:45]
+    return (request.META.get("REMOTE_ADDR") or "").strip()[:45]
+
+
 def verificar_no_duplicado(
     *,
     scope: str,

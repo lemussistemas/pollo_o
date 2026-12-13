@@ -1,11 +1,12 @@
 from django.urls import path
-from rest_framework_simplejwt.views import TokenRefreshView
 
 from .audit_views import AuditoriaEnVivoView, OperacionVivoView
 from .views import (
+    ActiveUserTokenRefreshView,
     AppVersionGithubLatestView,
     AppVersionView,
     LoginView,
+    LogoutView,
     MeView,
     RoleListView,
     SistemaView,
@@ -15,7 +16,8 @@ from .views import (
 
 urlpatterns = [
     path("auth/login/", LoginView.as_view()),
-    path("auth/refresh/", TokenRefreshView.as_view()),
+    path("auth/refresh/", ActiveUserTokenRefreshView.as_view()),
+    path("auth/logout/", LogoutView.as_view()),
     path("auth/me/", MeView.as_view()),
     path("sistema/", SistemaView.as_view()),
     path("roles/", RoleListView.as_view()),

@@ -10,9 +10,16 @@ from rest_framework import generics, status
 from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from .audit import registrar_auditoria
+from .audit import client_ip_from_request, registrar_auditoria
+from .authentication import (
+    LoginFailedRateThrottle,
+    blacklist_token_jti,
+    invalidate_user_tokens,
+    issue_access_from_refresh,
+)
 from .catalog import NOMBRE, POLITICA_DEVOLUCION, PUNTOS, VEHICULOS, flujo_for
 from .models import DEFAULT_APK_DOWNLOAD_URL, AppVersionConfig, Role, RoleCode, User
 from .permissions import require_access
@@ -22,12 +29,24 @@ from .serializers import AppVersionConfigSerializer, RoleSerializer, UserSeriali
 class LoginView(APIView):
     permission_classes = []
     authentication_classes = []
+    throttle_classes = [LoginFailedRateThrottle]
+    throttle_scope = "login"
 
     def post(self, request):
         username = str(request.data.get("username") or "").strip()
         password = request.data.get("password") or ""
+        ip = client_ip_from_request(request)
         user = authenticate(request, username=username, password=password)
         if user is None:
+            LoginFailedRateThrottle.record_failed_attempt(request, self)
+            registrar_auditoria(
+                usuario=None,
+                modulo="AUTH",
+                accion="LOGIN_FALLIDO",
+                detalle=f"Intento de login web fallido para '{username or '-'}' desde IP {ip or 'desconocida'}.",
+                referencia=(username or "-")[:120],
+                origen="WEB",
+            )
             return Response(
                 {"detail": "Usuario o contraseña incorrectos."},
                 status=status.HTTP_401_UNAUTHORIZED,
@@ -43,7 +62,7 @@ class LoginView(APIView):
             usuario=user,
             modulo="AUTH",
             accion="LOGIN",
-            detalle=f"Inicio de sesión web ({user.username}).",
+            detalle=f"Inicio de sesión web ({user.username}) desde IP {ip or 'desconocida'}.",
             referencia=user.username,
             origen="WEB",
         )
@@ -54,6 +73,49 @@ class LoginView(APIView):
                 "user": UserSerializer(user).data,
             }
         )
+
+
+class ActiveUserTokenRefreshView(APIView):
+    """Renovación de access token que verifica que el usuario siga activo y el refresh no esté revocado."""
+
+    permission_classes = []
+    authentication_classes = []
+
+    def get_authenticate_header(self, request):
+        return 'Bearer realm="api"'
+
+    def post(self, request):
+        raw_refresh = request.data.get("refresh")
+        if not raw_refresh:
+            return Response(
+                {"detail": "El token de actualización es obligatorio."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response({"access": issue_access_from_refresh(raw_refresh)}, status=status.HTTP_200_OK)
+
+
+class LogoutView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        if request.auth is not None:
+            blacklist_token_jti(request.auth.get("jti"), request.auth.get("exp"))
+        raw_refresh = request.data.get("refresh") if isinstance(request.data, dict) else None
+        if raw_refresh:
+            try:
+                tok = RefreshToken(raw_refresh)
+                blacklist_token_jti(tok.get("jti"), tok.get("exp"))
+            except TokenError:
+                pass
+        registrar_auditoria(
+            usuario=request.user,
+            modulo="AUTH",
+            accion="LOGOUT",
+            detalle=f"Cierre de sesión web ({request.user.username}).",
+            referencia=request.user.username,
+            origen="WEB",
+        )
+        return Response({"status": "logged_out"})
 
 
 class MeView(APIView):
@@ -141,6 +203,8 @@ class UserDetailView(generics.RetrieveUpdateAPIView):
         serializer = self.get_serializer(instance, data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
         user = serializer.save()
+        if not user.is_active:
+            invalidate_user_tokens(user.pk)
         user = User.objects.with_access().get(pk=user.pk)
         return Response(UserSerializer(user).data)
 
