@@ -13,6 +13,7 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenRefreshView
 
+from accounts.audit import registrar_auditoria
 from bodega.models import Existencia, TipoUbicacion
 from clientes.models import Cliente, PuntoVenta, RutaCliente, Zona, ZonaCliente
 from distribucion.models import Vehiculo
@@ -106,6 +107,14 @@ class MobileLoginView(APIView):
             return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
 
         refresh = RefreshToken.for_user(user)
+        registrar_auditoria(
+            usuario=user,
+            modulo="AUTH",
+            accion="LOGIN",
+            detalle=f"Inicio de sesión móvil ({user.username}).",
+            referencia=user.username,
+            origen="ANDROID",
+        )
         return Response(
             {
                 "access": str(refresh.access_token),

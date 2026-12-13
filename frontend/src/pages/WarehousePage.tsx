@@ -164,6 +164,8 @@ export function WarehousePage() {
   const [recientesConfirmadas, setRecientesConfirmadas] = useState<CompraPendiente[]>([])
   const [pendientesCount, setPendientesCount] = useState(0)
   const [mermasData, setMermasData] = useState<MermasDanadosPayload | null>(null)
+  const [jornadaEstado, setJornadaEstado] = useState<"ABIERTA" | "CERRADA">("CERRADA")
+  const [togglingJornada, setTogglingJornada] = useState(false)
   const [search, setSearch] = useState("")
 
   // New movement form
@@ -233,7 +235,31 @@ export function WarehousePage() {
     void loadAll().catch((e: unknown) =>
       setError(e instanceof ApiError ? e.message : "No se pudo cargar la bodega."),
     )
+    void api<{ estado: "ABIERTA" | "CERRADA" }>("/api/bodega/jornada/")
+      .then((res) => setJornadaEstado(res.estado === "ABIERTA" ? "ABIERTA" : "CERRADA"))
+      .catch(() => {})
   }, [allowed, loadAll])
+
+  async function onToggleJornada() {
+    setTogglingJornada(true)
+    setError("")
+    setSuccess("")
+    try {
+      const endpoint =
+        jornadaEstado === "ABIERTA" ? "/api/bodega/jornada/cerrar/" : "/api/bodega/jornada/abrir/"
+      const res = await api<{ estado: "ABIERTA" | "CERRADA" }>(endpoint, { method: "POST" })
+      setJornadaEstado(res.estado === "ABIERTA" ? "ABIERTA" : "CERRADA")
+      setSuccess(
+        res.estado === "ABIERTA"
+          ? "Jornada de bodega abierta correctamente."
+          : "Jornada de bodega cerrada correctamente."
+      )
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo cambiar la jornada de bodega.")
+    } finally {
+      setTogglingJornada(false)
+    }
+  }
 
   if (!allowed) return <Navigate to="/" replace />
 
@@ -410,17 +436,31 @@ export function WarehousePage() {
         <div className="actions">
           <QuickGuideButton screen="bodega" />
           {canOperate ? (
-            <button
-              type="button"
-              className="button"
-              onClick={() => {
-                setError("")
-                setSuccess("")
-                setShowAddModal(true)
-              }}
-            >
-              + Agregar producto
-            </button>
+            <>
+              <button
+                type="button"
+                className="button button-quiet"
+                disabled={togglingJornada}
+                onClick={() => void onToggleJornada()}
+              >
+                {togglingJornada
+                  ? "Procesando…"
+                  : jornadaEstado === "ABIERTA"
+                  ? "Cerrar jornada de Bodega"
+                  : "Abrir jornada de Bodega"}
+              </button>
+              <button
+                type="button"
+                className="button"
+                onClick={() => {
+                  setError("")
+                  setSuccess("")
+                  setShowAddModal(true)
+                }}
+              >
+                + Agregar producto
+              </button>
+            </>
           ) : null}
         </div>
       </header>

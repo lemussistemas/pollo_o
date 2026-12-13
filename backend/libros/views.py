@@ -77,8 +77,15 @@ class LibroResumenView(APIView):
                 "descuentos": _money(totals["descuento"]),
                 "contado": by_condition.get("CONTADO", {"documentos": 0, "total": "0.00"}),
                 "credito": by_condition.get("CREDITO", {"documentos": 0, "total": "0.00"}),
+                "alertas_sar": _get_alertas_sar_cai(),
             }
         )
+
+
+def _get_alertas_sar_cai():
+    from .cierre_diario_views import alertas_sar_cai
+
+    return alertas_sar_cai()
 
 
 def _documentos(params):

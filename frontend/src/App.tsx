@@ -13,6 +13,7 @@ import { EquipmentPage } from "./pages/EquipmentPage.tsx"
 import { LoadsPage } from "./pages/LoadsPage.tsx"
 import { HomePage } from "./pages/HomePage.tsx"
 import { HelpGuidesPage } from "./pages/HelpGuidesPage.tsx"
+import { LiveOperationsPage } from "./pages/LiveOperationsPage.tsx"
 import { ReportsPage } from "./pages/ReportsPage.tsx"
 import { InvoicesPage } from "./pages/InvoicesPage.tsx"
 import { LoginPage } from "./pages/LoginPage.tsx"
@@ -60,6 +61,7 @@ export function App() {
         <Route path="/facturas" element={<InvoicesPage />} />
         <Route path="/ruta" element={<RouteInvoicePage />} />
         <Route path="/guias" element={<HelpGuidesPage />} />
+        <Route path="/en-vivo" element={<LiveOperationsPage />} />
         <Route path="/ajustes-rapidos" element={<QuickSettingsPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

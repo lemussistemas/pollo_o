@@ -6,6 +6,7 @@ from django.db import transaction
 from django.db.models import Sum
 from django.utils import timezone
 
+from accounts.audit import registrar_auditoria
 from bodega.kardex import (
     costo_vigente_producto,
     registrar_kardex_entrada,
@@ -162,9 +163,11 @@ def _preparar_pagos(cliente, total, pagos):
             raise FacturaError("Consumidor Final solo permite ventas de contado.")
         if cliente.punto.code == "ruta_foranea":
             raise FacturaError("Ruta foránea solo permite ventas de contado.")
+        if not getattr(cliente, "credito_autorizado", cliente.credito_habilitado):
+            raise FacturaError("El cliente no tiene crédito autorizado.")
         limite = cliente.limite_credito or Decimal("0.00")
-        if not cliente.credito_habilitado or limite <= 0:
-            raise FacturaError("Este cliente no tiene crédito para el saldo.")
+        if limite <= 0:
+            raise FacturaError("Este cliente no tiene límite de crédito configurado para el saldo.")
         if saldos_de(cliente, bloquear=True) + saldo > limite:
             raise FacturaError("Ese saldo pasa el límite de crédito.")
     return limpios
@@ -470,6 +473,7 @@ def _facturar_atomic(
     ub_punto = ubicacion_de_punto(punto)
     preparadas = []
     total = Decimal("0.00")
+    hoy = timezone.localdate()
     for item in lineas:
         cantidad = cantidad_de(item["cantidad"])
         if cantidad <= 0:
@@ -480,6 +484,11 @@ def _facturar_atomic(
             row = rows[item["despacho_linea_id"]]
             if row.despacho.punto_id != punto.id:
                 raise FacturaError("Esa línea no está despachada a este punto.")
+            if row.linea.fecha_vencimiento and row.linea.fecha_vencimiento < hoy:
+                raise FacturaError(
+                    f"El lote {row.linea.lote or 'seleccionado'} de {row.linea.producto.nombre} "
+                    f"está vencido ({row.linea.fecha_vencimiento:%Y-%m-%d}) y no puede facturarse."
+                )
             pendiente = row.cantidad - _facturado(row)
             if cantidad > pendiente:
                 raise FacturaError("Esa cantidad ya no está pendiente de facturar.")
@@ -489,6 +498,11 @@ def _facturar_atomic(
             lote_linea = row.linea.lote
         else:
             ex_pos = pos_rows[item["existencia_id"]]
+            if ex_pos.fecha_vencimiento and ex_pos.fecha_vencimiento < hoy:
+                raise FacturaError(
+                    f"El lote {ex_pos.lote or 'seleccionado'} de {ex_pos.producto.nombre} "
+                    f"está vencido ({ex_pos.fecha_vencimiento:%Y-%m-%d}) y no puede facturarse."
+                )
             if cantidad > ex_pos.cantidad:
                 raise FacturaError(
                     f"Stock insuficiente en {punto.name} para {ex_pos.producto.nombre} "
@@ -516,8 +530,15 @@ def _facturar_atomic(
 
     limpios = _preparar_pagos(cliente_bloqueado, total, pagos)
 
+    pagado_total = sum(monto for _, monto, _, _ in limpios)
+    es_contado = pagado_total >= total
     cobra_efectivo = any(forma == FormaPago.EFECTIVO and monto > 0 for forma, monto, _, _ in limpios)
-    if cobra_efectivo and not TurnoCaja.objects.filter(punto=punto, estado=EstadoTurnoCaja.ABIERTA).exists():
+    turno_abierto = TurnoCaja.objects.filter(punto=punto, estado=EstadoTurnoCaja.ABIERTA).order_by("-fecha_apertura").first()
+    if es_contado and turno_abierto is not None and timezone.localdate(turno_abierto.fecha_apertura) < timezone.localdate():
+        raise FacturaError(
+            "Hay una caja abierta de un día anterior. Debe cerrarse y arquearse antes de facturar hoy."
+        )
+    if cobra_efectivo and turno_abierto is None:
         raise FacturaError(
             f"No hay una caja abierta en {punto.name}. Abre un turno de caja en 'Caja y CxC' antes de facturar en efectivo."
         )
@@ -593,6 +614,15 @@ def _facturar_atomic(
         referencia=factura.codigo,
         detalle=f"Factura {factura.codigo} emitida en {punto.name} para {cliente_bloqueado.nombre} por L {factura.total_documento:.2f}.",
         datos_nuevos={"factura_id": factura.id, "fecha": factura.fecha.isoformat(), "total": f"{factura.total_documento:.2f}"},
+    )
+    registrar_auditoria(
+        usuario=usuario,
+        modulo="FACTURACION",
+        accion="FACTURA_EMITIDA",
+        detalle=f"Factura {doc_ref} para {cliente_bloqueado.nombre} ({factura.condicion})",
+        referencia=doc_ref,
+        monto=factura.total_documento,
+        origen="WEB",
     )
     return factura
 
@@ -727,6 +757,15 @@ def _anular_atomic(factura, usuario, motivo, modo="anular"):
             datos_nuevos={"eliminado": True, "costo_revertido": f"{costo_revertido:.2f}", "motivo": motivo[:200]},
         )
         _marcar_cierre_revision(fecha, f"Comprobante interno {codigo} eliminado; requiere recálculo de cierre.")
+        registrar_auditoria(
+            usuario=usuario,
+            modulo="FACTURACION",
+            accion="COMPROBANTE_ELIMINADO",
+            detalle=f"Comprobante interno {codigo} eliminado. Motivo: {motivo[:200]}",
+            referencia=codigo,
+            monto=total_prev,
+            origen="WEB",
+        )
         factura.delete()
         return None
 
@@ -748,6 +787,15 @@ def _anular_atomic(factura, usuario, motivo, modo="anular"):
         detalle=f"Factura {factura.codigo} anulada (costo revertido L {costo_revertido:.2f}). Motivo: {factura.motivo_anulacion}",
         datos_anteriores={"estado": "vigente", "total": f"{factura.total_documento:.2f}"},
         datos_nuevos={"estado": "anulada", "costo_revertido": f"{costo_revertido:.2f}", "motivo": factura.motivo_anulacion},
+    )
+    registrar_auditoria(
+        usuario=usuario,
+        modulo="FACTURACION",
+        accion="FACTURA_ANULADA",
+        detalle=f"Factura {factura.codigo} anulada. Motivo: {factura.motivo_anulacion}",
+        referencia=factura.codigo,
+        monto=factura.total_documento,
+        origen="WEB",
     )
     return factura
 
@@ -1029,8 +1077,15 @@ def facturar_ruta(cliente, fecha, lineas, pagos, usuario, lleva_cai=False):
     limpios = _preparar_pagos(cliente_bloqueado, total, pagos)
 
     punto = cliente_bloqueado.punto
+    pagado_total = sum(monto for _, monto, _, _ in limpios)
+    es_contado = pagado_total >= total
     cobra_efectivo = any(forma == FormaPago.EFECTIVO and monto > 0 for forma, monto, _, _ in limpios)
-    if cobra_efectivo and not TurnoCaja.objects.filter(punto=punto, estado=EstadoTurnoCaja.ABIERTA).exists():
+    turno_abierto = TurnoCaja.objects.filter(punto=punto, estado=EstadoTurnoCaja.ABIERTA).order_by("-fecha_apertura").first()
+    if es_contado and turno_abierto is not None and timezone.localdate(turno_abierto.fecha_apertura) < timezone.localdate():
+        raise FacturaError(
+            "Hay una caja abierta de un día anterior. Debe cerrarse y arquearse antes de facturar hoy."
+        )
+    if cobra_efectivo and turno_abierto is None:
         raise FacturaError(
             f"No hay una caja abierta en {punto.name}. Abre un turno de caja en 'Caja y CxC' antes de facturar en efectivo."
         )

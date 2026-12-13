@@ -603,6 +603,30 @@ export function InvoicesPage() {
     await loadHistorico()
   }
 
+  const hasSarAlert = (dia?.rangos ?? []).filter((r) => r.activo).some((r) => {
+    const restantes = Math.max(r.hasta - r.siguiente + 1, 0)
+    const diffDays = Math.floor((new Date(r.fecha_limite).getTime() - Date.now()) / 86400000)
+    return restantes < 50 || diffDays < 7
+  })
+  const sarAlerts = (dia?.rangos ?? [])
+    .filter((r) => r.activo)
+    .flatMap((r) => {
+      const alerts: { key: string; critica: boolean; msg: string }[] = []
+      const restantes = Math.max(r.hasta - r.siguiente + 1, 0)
+      const diffDays = Math.ceil((new Date(`${r.fecha_limite}T23:59:59`).getTime() - Date.now()) / 86400000)
+      if (restantes <= 0) {
+        alerts.push({ key: `${r.id}-agotado`, critica: true, msg: `CAI ${r.cai} agotado (0 correlativos restantes).` })
+      } else if (restantes < 50) {
+        alerts.push({ key: `${r.id}-bajo`, critica: false, msg: `CAI ${r.cai}: quedan solo ${restantes} correlativos.` })
+      }
+      if (diffDays < 0) {
+        alerts.push({ key: `${r.id}-vencido`, critica: true, msg: `CAI ${r.cai} vencido (${r.fecha_limite}).` })
+      } else if (diffDays < 7) {
+        alerts.push({ key: `${r.id}-vence`, critica: false, msg: `CAI ${r.cai} vence en ${diffDays} día(s) (${r.fecha_limite}).` })
+      }
+      return alerts
+    })
+
   return (
     <div className="page">
       <header className="page-head">
@@ -626,6 +650,29 @@ export function InvoicesPage() {
           ) : null}
         </div>
       </header>
+
+      {hasSarAlert && sarAlerts.length > 0 ? (
+        <div
+          role="alert"
+          style={{
+            border: `1px solid ${sarAlerts.some((a) => a.critica) ? "#dc2626" : "#d97706"}`,
+            background: sarAlerts.some((a) => a.critica)
+              ? "rgba(220, 38, 38, 0.08)"
+              : "rgba(217, 119, 6, 0.1)",
+            color: sarAlerts.some((a) => a.critica) ? "#991b1b" : "#92400e",
+            borderRadius: "8px",
+            padding: "0.75rem 1rem",
+            marginBottom: "1rem",
+            display: "grid",
+            gap: "0.2rem",
+          }}
+        >
+          <strong>Alerta SAR / CAI</strong>
+          {sarAlerts.map((a) => (
+            <span key={a.key}>{a.msg}</span>
+          ))}
+        </div>
+      ) : null}
 
       <nav className="account-tabs" aria-label="Vistas de facturación">
         <button

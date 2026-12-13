@@ -11,6 +11,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts.audit import registrar_auditoria
 from bodega.kardex import registrar_kardex_salida, ubicacion_de_vehiculo
 from bodega.models import TipoKardex
 from clientes.models import Cliente, PuntoVenta
@@ -213,6 +214,18 @@ def procesar_factura_movil(payload, user):
             "reason": "cliente_no_autorizado",
         }
 
+    condicion_req = str(payload.get("condicion") or "").strip().upper()
+    if condicion_req == "CREDITO" and not getattr(cliente, "credito_autorizado", cliente.credito_habilitado):
+        return {
+            "uuid": str(uid),
+            "status": "rejected",
+            "factura_id": None,
+            "codigo": None,
+            "recibido_en": timezone.now().isoformat(),
+            "message": "El cliente no tiene crédito autorizado.",
+            "reason": "credito_no_autorizado",
+        }
+
     # 6. Validate lines payload
     raw_lineas = payload.get("lineas")
     if not isinstance(raw_lineas, list) or not raw_lineas:
@@ -381,6 +394,11 @@ def procesar_factura_movil(payload, user):
                     chunk_un = unidades if take == qty_deduct else _d3(unidades * ratio)
                     chunk_lb = libras if take == qty_deduct else _d3(libras * ratio)
                     first_chunk = False
+                    if cl.fecha_vencimiento and cl.fecha_vencimiento < timezone.localdate():
+                        raise FacturaError(
+                            f"El lote {cl.lote or 'seleccionado'} de {cl.producto.nombre} "
+                            f"está vencido ({cl.fecha_vencimiento:%Y-%m-%d}) y no puede facturarse."
+                        )
 
                     prepared_lines.append(
                         {
@@ -495,6 +513,15 @@ def procesar_factura_movil(payload, user):
                     )
                     for pl in prepared_lines
                 ]
+            )
+            registrar_auditoria(
+                usuario=user,
+                modulo="FACTURACION",
+                accion="FACTURA_EMITIDA",
+                detalle=f"Factura móvil {factura.codigo} para {cliente.nombre}.",
+                referencia=factura.codigo,
+                monto=factura.total_documento,
+                origen="ANDROID",
             )
 
     except IntegrityError:

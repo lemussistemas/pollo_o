@@ -1,4 +1,5 @@
 from django.db import transaction
+from django.utils import timezone
 from rest_framework import generics, status
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.pagination import PageNumberPagination
@@ -6,11 +7,12 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts.audit import registrar_auditoria
 from accounts.permissions import require_access
 from productos.models import Producto
 
 from .kardex import _d2 as _k_d2, costo_vigente_producto, registrar_kardex_entrada, registrar_kardex_salida
-from .models import Existencia, Movimiento, TipoKardex, TipoMovimiento
+from .models import EstadoJornadaBodega, Existencia, JornadaBodega, Movimiento, TipoKardex, TipoMovimiento
 from .serializers import ExistenciaSerializer, MovimientoSerializer, MovimientoWriteSerializer
 from .services import StockError, aplicar_movimiento, ubicacion_default
 
@@ -173,6 +175,15 @@ class ExistenciaDetailView(APIView):
                     fallback_global_qty=prev_global_qty,
                     fallback_loc_qty=prev_loc_qty,
                 )
+            registrar_auditoria(
+                usuario=request.user,
+                modulo="BODEGA",
+                accion="AJUSTE_BODEGA",
+                detalle=f"Ajuste en {existencia.producto.nombre}: {summary}",
+                referencia=f"AJU-MOV-{mov_aj.id:05d}",
+                monto=ct,
+                origen="WEB",
+            )
 
             from libros.accounting import registrar_trazabilidad
 
@@ -261,6 +272,15 @@ class MovimientoListCreateView(generics.ListCreateAPIView):
                         "costo_total": f"{movimiento.costo_total:.2f}",
                     },
                 )
+            registrar_auditoria(
+                usuario=request.user,
+                modulo="BODEGA",
+                accion=f"MOVIMIENTO_{tipo.upper()}",
+                detalle=f"{movimiento.get_tipo_display()}: {movimiento.cantidad} {movimiento.producto.nombre}",
+                referencia=f"MOV-{movimiento.id:05d}",
+                monto=movimiento.costo_total,
+                origen="WEB",
+            )
         movimiento = Movimiento.objects.select_related("producto", "creado_por").get(pk=movimiento.pk)
         return Response(MovimientoSerializer(movimiento).data, status=status.HTTP_201_CREATED)
 
@@ -401,3 +421,104 @@ class MermasDanadosView(APIView):
                 "solicitudes_ajuste": solicitudes_ajuste,
             }
         )
+
+
+def _serialize_jornada_bodega(jornada: JornadaBodega | None):
+    if jornada is None:
+        return None
+    return {
+        "id": jornada.id,
+        "fecha": jornada.fecha.isoformat(),
+        "estado": jornada.estado,
+        "abierta_por": (
+            (jornada.abierta_por.get_full_name().strip() or jornada.abierta_por.username)
+            if jornada.abierta_por_id
+            else ""
+        ),
+        "abierta_en": jornada.abierta_en.isoformat(),
+        "cerrada_por": (
+            (jornada.cerrada_por.get_full_name().strip() or jornada.cerrada_por.username)
+            if jornada.cerrada_por_id
+            else ""
+        ),
+        "cerrada_en": jornada.cerrada_en.isoformat() if jornada.cerrada_en else None,
+    }
+
+
+class JornadaBodegaView(APIView):
+    permission_classes = [IsAuthenticated, require_access("inventario.ingreso")]
+
+    def get(self, request):
+        today = timezone.localdate()
+        jornada = (
+            JornadaBodega.objects.filter(estado=EstadoJornadaBodega.ABIERTA)
+            .select_related("abierta_por", "cerrada_por")
+            .order_by("-abierta_en", "-id")
+            .first()
+        )
+        if jornada is None:
+            jornada = (
+                JornadaBodega.objects.filter(fecha=today)
+                .select_related("abierta_por", "cerrada_por")
+                .order_by("-id")
+                .first()
+            )
+        return Response(
+            {
+                "estado": jornada.estado if jornada else EstadoJornadaBodega.CERRADA,
+                "jornada": _serialize_jornada_bodega(jornada),
+            }
+        )
+
+
+class JornadaBodegaAbrirView(APIView):
+    permission_classes = [IsAuthenticated, require_access("inventario.ingreso", "operate")]
+
+    def post(self, request):
+        abierta = JornadaBodega.objects.filter(estado=EstadoJornadaBodega.ABIERTA).first()
+        if abierta is not None:
+            return Response(
+                {"detail": "Ya existe una jornada de bodega abierta."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        jornada = JornadaBodega.objects.create(
+            fecha=timezone.localdate(),
+            abierta_por=request.user,
+            estado=EstadoJornadaBodega.ABIERTA,
+        )
+        registrar_auditoria(
+            usuario=request.user,
+            modulo="BODEGA",
+            accion="JORNADA_ABIERTA",
+            detalle=f"Jornada de bodega abierta para {jornada.fecha:%Y-%m-%d}.",
+            referencia=f"JORNADA-{jornada.id}",
+        )
+        return Response(_serialize_jornada_bodega(jornada), status=status.HTTP_201_CREATED)
+
+
+class JornadaBodegaCerrarView(APIView):
+    permission_classes = [IsAuthenticated, require_access("inventario.ingreso", "operate")]
+
+    def post(self, request):
+        jornada = (
+            JornadaBodega.objects.filter(estado=EstadoJornadaBodega.ABIERTA)
+            .order_by("-abierta_en", "-id")
+            .first()
+        )
+        if jornada is None:
+            return Response(
+                {"detail": "No hay una jornada de bodega abierta para cerrar."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        jornada.estado = EstadoJornadaBodega.CERRADA
+        jornada.cerrada_por = request.user
+        jornada.cerrada_en = timezone.now()
+        jornada.save(update_fields=["estado", "cerrada_por", "cerrada_en"])
+        registrar_auditoria(
+            usuario=request.user,
+            modulo="BODEGA",
+            accion="JORNADA_CERRADA",
+            detalle=f"Jornada de bodega cerrada ({jornada.fecha:%Y-%m-%d}).",
+            referencia=f"JORNADA-{jornada.id}",
+        )
+        return Response(_serialize_jornada_bodega(jornada))

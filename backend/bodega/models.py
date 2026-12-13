@@ -482,3 +482,44 @@ class KardexMovimiento(models.Model):
 
     def __str__(self):
         return f"{self.fecha:%Y-%m-%d} · {self.producto} · {self.get_tipo_movimiento_display()}"
+
+
+class EstadoJornadaBodega(models.TextChoices):
+    ABIERTA = "ABIERTA", "Abierta"
+    CERRADA = "CERRADA", "Cerrada"
+
+
+class JornadaBodega(models.Model):
+    fecha = models.DateField("fecha", default=timezone.localdate)
+    abierta_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        verbose_name="abierta por",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="jornadas_bodega_abiertas",
+    )
+    abierta_en = models.DateTimeField("abierta en", auto_now_add=True)
+    cerrada_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        verbose_name="cerrada por",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="jornadas_bodega_cerradas",
+    )
+    cerrada_en = models.DateTimeField("cerrada en", null=True, blank=True)
+    estado = models.CharField(
+        "estado",
+        max_length=16,
+        choices=EstadoJornadaBodega.choices,
+        default=EstadoJornadaBodega.ABIERTA,
+    )
+
+    class Meta:
+        ordering = ["-fecha", "-id"]
+        verbose_name = "jornada de bodega"
+        verbose_name_plural = "jornadas de bodega"
+
+    def __str__(self):
+        return f"Jornada Bodega {self.fecha:%Y-%m-%d} ({self.estado})"

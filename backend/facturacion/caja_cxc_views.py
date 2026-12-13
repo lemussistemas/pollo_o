@@ -9,6 +9,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts.audit import registrar_auditoria, verificar_no_duplicado
 from clientes.models import PuntoVenta
 from libros.accounting import registrar_trazabilidad
 
@@ -168,6 +169,15 @@ class TurnoCajaListCreateView(APIView):
                 detalle=f"Apertura de caja en {punto.name} con fondo inicial de L {monto_inicial:.2f}.",
                 datos_nuevos={"turno_id": turno.id, "punto": punto.name, "monto_inicial": f"{monto_inicial:.2f}"},
             )
+            registrar_auditoria(
+                usuario=request.user,
+                modulo="CAJA",
+                accion="CAJA_ABIERTA",
+                detalle=f"Apertura de caja en {punto.name} con fondo inicial L {monto_inicial:.2f}.",
+                referencia=f"CAJA-{turno.id}",
+                monto=monto_inicial,
+                origen="WEB",
+            )
 
         try:
             from libros.cierre_diario_views import asegurar_fotografia_apertura
@@ -198,6 +208,14 @@ class TurnoCajaEgresoView(APIView):
         if len(nota) < 3:
             raise ValidationError({"nota": "Indica el motivo del egreso."})
 
+        idem = request.headers.get("Idempotency-Key") or request.data.get("idempotency_key") or ""
+        verificar_no_duplicado(
+            scope="caja_egreso",
+            usuario_id=request.user.id,
+            firma=f"{pk}:{monto}:{nota}",
+            idempotency_key=str(idem),
+        )
+
         with transaction.atomic():
             turno = get_object_or_404(TurnoCaja.objects.select_for_update(), pk=pk)
             if turno.estado != EstadoTurnoCaja.ABIERTA:
@@ -222,6 +240,15 @@ class TurnoCajaEgresoView(APIView):
                 referencia=f"CAJA-{turno.id}",
                 detalle=f"Egreso de efectivo por L {monto:.2f} en {turno.punto.name}: {nota}",
                 datos_nuevos={"turno_id": turno.id, "punto": turno.punto.name, "monto": f"{monto:.2f}"},
+            )
+            registrar_auditoria(
+                usuario=request.user,
+                modulo="CAJA",
+                accion="EGRESO_CAJA",
+                detalle=f"Egreso en {turno.punto.name}: {nota}",
+                referencia=f"CAJA-{turno.id}",
+                monto=monto,
+                origen="WEB",
             )
         turno = TurnoCaja.objects.select_related("punto", "usuario_apertura", "usuario_cierre").prefetch_related("movimientos").get(pk=pk)
         return Response({"turno": _serializar_turno(turno)}, status=status.HTTP_201_CREATED)
@@ -332,6 +359,18 @@ class TurnoCajaCerrarView(APIView):
                     "contado": f"{efectivo_contado:.2f}",
                     "diferencia": f"{turno.diferencia_efectivo:.2f}",
                 },
+            )
+            registrar_auditoria(
+                usuario=request.user,
+                modulo="CAJA",
+                accion="CAJA_CERRADA",
+                detalle=(
+                    f"Cierre de caja en {turno.punto.name}. Contado L {efectivo_contado:.2f}, "
+                    f"Dif L {turno.diferencia_efectivo:.2f}."
+                ),
+                referencia=f"CAJA-{turno.id}",
+                monto=efectivo_contado,
+                origen="WEB",
             )
         turno = TurnoCaja.objects.select_related("punto", "usuario_apertura", "usuario_cierre").prefetch_related("movimientos").get(pk=pk)
         return Response({"turno": _serializar_turno(turno)})

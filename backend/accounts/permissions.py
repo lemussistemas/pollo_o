@@ -11,3 +11,15 @@ def require_access(code, minimum="view"):
 
     RoleAccess.__name__ = f"Access_{code}_{minimum}"
     return RoleAccess
+
+
+class IsGerenciaOnly(BasePermission):
+    message = "Solo Gerencia puede acceder a esta vista."
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not user or not user.is_authenticated or not user.is_active:
+            return False
+        if user.is_superuser:
+            return True
+        return bool(user.role_id and user.role.code == "gerencia")

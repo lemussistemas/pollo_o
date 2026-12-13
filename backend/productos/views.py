@@ -7,6 +7,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts.audit import registrar_auditoria
 from accounts.permissions import require_access
 from clientes.models import Cliente
 from libros.accounting import registrar_trazabilidad
@@ -329,6 +330,15 @@ class PrecioListCreateView(APIView):
             datos_anteriores={"cliente": cliente.nombre, "precio": precio_anterior},
             datos_nuevos={"cliente": cliente.nombre, "precio": f"{nuevo_precio:.2f}"},
         )
+        registrar_auditoria(
+            usuario=request.user,
+            modulo="PRODUCTOS",
+            accion="PRECIO_EDITADO",
+            detalle=f"Precio especial de {product.nombre} para {cliente.nombre}: L {nuevo_precio:.2f}.",
+            referencia=product.codigo or f"PROD-{product.id}",
+            monto=nuevo_precio,
+            origen="WEB",
+        )
         product = productos_queryset().get(pk=product.pk)
         return Response(ProductoSerializer(product, context={"request": request}).data, status=status.HTTP_200_OK)
 
@@ -351,6 +361,15 @@ class PrecioDetailView(APIView):
             detalle=f"Precio especial de {prod_nombre} para {cliente_nombre} (L {precio_anterior:.2f}) eliminado.",
             datos_anteriores={"cliente": cliente_nombre, "precio": f"{precio_anterior:.2f}"},
             datos_nuevos={"cliente": cliente_nombre, "precio": None},
+        )
+        registrar_auditoria(
+            usuario=request.user,
+            modulo="PRODUCTOS",
+            accion="PRECIO_ELIMINADO",
+            detalle=f"Precio especial de {prod_nombre} para {cliente_nombre} eliminado.",
+            referencia=prod_ref,
+            monto=precio_anterior,
+            origen="WEB",
         )
         product = productos_queryset().get(pk=producto_id)
         return Response(ProductoSerializer(product, context={"request": request}).data)

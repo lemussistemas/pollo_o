@@ -115,6 +115,10 @@ class Cliente(models.Model):
     def __str__(self):
         return self.nombre
 
+    @property
+    def credito_autorizado(self):
+        return bool(self.credito_habilitado)
+
     def save(self, *args, **kwargs):
         super().save(*args, **kwargs)
         if not self.codigo:

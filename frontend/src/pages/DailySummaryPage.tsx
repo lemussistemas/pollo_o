@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react"
-import { Navigate } from "react-router-dom"
+import { Link, Navigate } from "react-router-dom"
 
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
@@ -109,6 +109,15 @@ type CierreDiaPayload = {
     rutas: RutaActividad[]
   }
   bitacora: BitacoraItem[]
+  checklist?: {
+    cajas_abiertas: { id: number; punto: string; usuario: string; fecha_apertura: string }[]
+    rutas_sin_liquidar: { id: number; vehiculo: string; fecha: string; estado_label: string }[]
+    recepciones_pendientes: { id: number; codigo: string; proveedor: string; numero_factura: string }[]
+    mermas_sin_aprobar: { id: number; producto: string; diferencia: string; motivo: string }[]
+    alertas: string[]
+    alertas_sar: { rango_id: number; punto: string; cai: string; tipo: string; severidad: string; mensaje: string }[]
+    puede_cerrar: boolean
+  }
 }
 
 function money(val: string | number | null | undefined) {
@@ -146,6 +155,7 @@ export function DailySummaryPage() {
   const [data, setData] = useState<CierreDiaPayload | null>(null)
   const [loading, setLoading] = useState(false)
   const [capturing, setCapturing] = useState(false)
+  const [closingDay, setClosingDay] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [error, setError] = useState("")
   const [success, setSuccess] = useState("")
@@ -313,9 +323,28 @@ export function DailySummaryPage() {
     )
   }
 
+  async function onCloseDay() {
+    setClosingDay(true)
+    setError("")
+    setSuccess("")
+    try {
+      const res = await api<{ detail: string }>("/api/contabilidad/cierre-dia/", {
+        method: "POST",
+        body: JSON.stringify({ fecha }),
+      })
+      setSuccess(res.detail || "Cierre del día registrado correctamente.")
+      await loadData()
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo cerrar el día.")
+    } finally {
+      setClosingDay(false)
+    }
+  }
+
   const inv = data?.inventario
   const fin = data?.finanzas_cajas
   const flo = data?.flota_rutas
+  const checklist = data?.checklist
 
   return (
     <div className="page">
@@ -335,6 +364,14 @@ export function DailySummaryPage() {
           <button type="button" className="button button-quiet" disabled={capturing} onClick={() => void onCaptureSnapshot()}>
             {capturing ? "Capturando…" : "Capturar foto de apertura"}
           </button>
+          <button
+            type="button"
+            className="button"
+            disabled={closingDay || !data || (checklist ? !checklist.puede_cerrar : false)}
+            onClick={() => void onCloseDay()}
+          >
+            {closingDay ? "Cerrando…" : "Cerrar el día"}
+          </button>
           <ExportBar excel={() => void onExportExcel()} pdf={onExportPdf} busy={exporting || !data} />
         </div>
       </header>
@@ -350,6 +387,80 @@ export function DailySummaryPage() {
 
       {data && inv && fin && flo ? (
         <div className="stack">
+          {checklist ? (
+            <section className="panel stack" style={{ gap: "0.75rem" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem" }}>
+                <h2 style={{ margin: 0 }}>Checklist previo al cierre</h2>
+                <span className="perm-help" style={{ margin: 0 }}>
+                  {checklist.puede_cerrar
+                    ? "Listo para cerrar el día"
+                    : "Hay bloqueos pendientes antes de cerrar"}
+                </span>
+              </div>
+
+              {checklist.cajas_abiertas.length > 0 ? (
+                <div
+                  role="alert"
+                  style={{
+                    border: "1px solid #dc2626",
+                    background: "rgba(220, 38, 38, 0.08)",
+                    color: "#991b1b",
+                    borderRadius: "8px",
+                    padding: "0.75rem 1rem",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "0.75rem",
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <div>
+                    <strong>
+                      Bloqueo de cierre: Hay {checklist.cajas_abiertas.length} caja(s) abierta(s).
+                    </strong>{" "}
+                    Debes cerrar y arquear todas las cajas antes de cerrar el día.
+                  </div>
+                  <Link to="/caja" className="button">
+                    Ir a Caja para cerrarlas
+                  </Link>
+                </div>
+              ) : null}
+
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))",
+                  gap: "0.75rem",
+                }}
+              >
+                <div style={{ padding: "0.6rem 0.75rem", borderRadius: "8px", border: "1px solid var(--border, #e2e8f0)" }}>
+                  <p className="perm-help" style={{ margin: 0 }}>Cajas abiertas</p>
+                  <strong style={{ fontSize: "1.15rem", color: checklist.cajas_abiertas.length > 0 ? "#dc2626" : "#16a34a" }}>
+                    {checklist.cajas_abiertas.length}
+                  </strong>
+                </div>
+                <div style={{ padding: "0.6rem 0.75rem", borderRadius: "8px", border: "1px solid var(--border, #e2e8f0)" }}>
+                  <p className="perm-help" style={{ margin: 0 }}>Rutas sin liquidar</p>
+                  <strong style={{ fontSize: "1.15rem", color: checklist.rutas_sin_liquidar.length > 0 ? "#d97706" : "#16a34a" }}>
+                    {checklist.rutas_sin_liquidar.length}
+                  </strong>
+                </div>
+                <div style={{ padding: "0.6rem 0.75rem", borderRadius: "8px", border: "1px solid var(--border, #e2e8f0)" }}>
+                  <p className="perm-help" style={{ margin: 0 }}>Recepciones pendientes</p>
+                  <strong style={{ fontSize: "1.15rem", color: checklist.recepciones_pendientes.length > 0 ? "#d97706" : "#16a34a" }}>
+                    {checklist.recepciones_pendientes.length}
+                  </strong>
+                </div>
+                <div style={{ padding: "0.6rem 0.75rem", borderRadius: "8px", border: "1px solid var(--border, #e2e8f0)" }}>
+                  <p className="perm-help" style={{ margin: 0 }}>Mermas sin aprobar</p>
+                  <strong style={{ fontSize: "1.15rem", color: checklist.mermas_sin_aprobar.length > 0 ? "#d97706" : "#16a34a" }}>
+                    {checklist.mermas_sin_aprobar.length}
+                  </strong>
+                </div>
+              </div>
+            </section>
+          ) : null}
+
           {/* BLOQUE 1: INVENTARIO GLOBAL Y POR UBICACIÓN */}
           <section className="panel">
             <div className="page-head" style={{ marginBottom: "0.75rem" }}>

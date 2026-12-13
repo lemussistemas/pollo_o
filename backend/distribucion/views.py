@@ -9,6 +9,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts.audit import registrar_auditoria
 from accounts.permissions import require_access
 from bodega.services import StockError
 from clientes.models import PuntoVenta
@@ -200,6 +201,14 @@ class DespachoListCreateView(APIView):
             despachar(carga, punto, request.data.get("linea_id"), cantidad, request.user)
         except StockError as exc:
             raise ValidationError({"cantidad": exc.message}) from exc
+        registrar_auditoria(
+            usuario=request.user,
+            modulo="DISTRIBUCION",
+            accion="DESPACHO_PUNTO",
+            detalle=f"Despacho de carga #{carga.id} hacia {punto.name} (cantidad {cantidad}).",
+            referencia=f"CARGA-{carga.id}",
+            origen="WEB",
+        )
         return Response(
             self._dia(request.user, carga.vehiculo_id, carga.fecha.isoformat()),
             status=status.HTTP_201_CREATED,

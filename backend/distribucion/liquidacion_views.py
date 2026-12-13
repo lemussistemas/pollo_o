@@ -9,6 +9,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts.audit import registrar_auditoria
 from accounts.permissions import require_access
 from bodega.models import SolicitudAjusteInventario
 from bodega.services import StockError
@@ -223,6 +224,15 @@ class LiquidacionDecidirView(APIView):
                     observaciones=f"Liquidación rechazada por Gerencia: {motivo or 'Revisar diferencias'}",
                 )
             liq.save(update_fields=["estado", "autorizado_por", "autorizado_en", "motivo_gerencia"])
+            registrar_auditoria(
+                usuario=request.user,
+                modulo="DISTRIBUCION",
+                accion="LIQUIDACION_APROBADA" if decision == "aprobar" else "LIQUIDACION_RECHAZADA",
+                detalle=f"Liquidación de {carga.vehiculo.nombre} ({decision}). {motivo}".strip(),
+                referencia=f"CARGA-{carga.id}",
+                monto=liq.efectivo_entregado,
+                origen="WEB",
+            )
 
         return Response({"id": liq.id, "estado": liq.estado, "carga_estado": carga.estado})
 

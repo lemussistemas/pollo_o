@@ -104,6 +104,7 @@ class User(AbstractUser):
         on_delete=models.SET_NULL,
         related_name="vendedores_asignados",
     )
+    last_seen_at = models.DateTimeField("última actividad", null=True, blank=True)
 
     objects = UserManager()
 
@@ -161,3 +162,45 @@ class AppVersionConfig(models.Model):
         if obj is None:
             obj = cls.objects.create()
         return obj
+
+
+class AuditOrigen(models.TextChoices):
+    WEB = "WEB", "Web"
+    ANDROID = "ANDROID", "Android"
+
+
+class AuditLog(models.Model):
+    usuario = models.ForeignKey(
+        User,
+        verbose_name="usuario",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="audit_logs",
+    )
+    rol = models.CharField("rol", max_length=64, blank=True)
+    modulo = models.CharField("módulo", max_length=64)
+    accion = models.CharField("acción", max_length=80)
+    detalle = models.TextField("detalle", blank=True)
+    referencia = models.CharField("referencia", max_length=120, blank=True)
+    monto = models.DecimalField("monto", max_digits=14, decimal_places=2, null=True, blank=True)
+    origen = models.CharField(
+        "origen",
+        max_length=16,
+        choices=AuditOrigen.choices,
+        default=AuditOrigen.WEB,
+    )
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "bitácora de auditoría"
+        verbose_name_plural = "bitácora de auditoría"
+        ordering = ["-creado_en", "-id"]
+        indexes = [
+            models.Index(fields=["creado_en"], name="audit_creado_idx"),
+            models.Index(fields=["modulo"], name="audit_modulo_idx"),
+            models.Index(fields=["usuario"], name="audit_usuario_idx"),
+        ]
+
+    def __str__(self):
+        return f"[{self.modulo}] {self.accion} ({self.origen})"

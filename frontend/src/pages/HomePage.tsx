@@ -13,6 +13,17 @@ type AlertaSencilloGlobal = {
   alertas: { denominacion: string; etiqueta: string; cantidad_actual: number; cantidad_minima: number }[]
 }
 
+type AlertaSarCai = {
+  rango_id: number
+  punto: string
+  cai: string
+  tipo: string
+  severidad: "critica" | "advertencia" | string
+  restantes: number
+  dias_restantes: number
+  mensaje: string
+}
+
 export function HomePage() {
   const { user, can } = useAuth()
   const seesCompany = can("reportes.finanzas") || can("reportes.operacion") || can("contabilidad.libros")
@@ -21,6 +32,7 @@ export function HomePage() {
   const [reporte, setReporte] = useState<Reporte | null>(null)
   const [nuevos, setNuevos] = useState(0)
   const [alertasCaja, setAlertasCaja] = useState<AlertaSencilloGlobal[]>([])
+  const [alertasSar, setAlertasSar] = useState<AlertaSarCai[]>([])
   const [error, setError] = useState("")
 
   useEffect(() => {
@@ -59,6 +71,11 @@ export function HomePage() {
         if (!cancel) setAlertasCaja(data.alertas ?? [])
       })
       .catch(() => {})
+    api<{ alertas_sar?: AlertaSarCai[] }>("/api/libros/resumen/")
+      .then((data) => {
+        if (!cancel) setAlertasSar(data.alertas_sar ?? [])
+      })
+      .catch(() => {})
     return () => {
       cancel = true
     }
@@ -83,6 +100,37 @@ export function HomePage() {
           <p className="role-card-name">{user?.role?.name}</p>
         </div>
       </header>
+
+      {alertasSar.length > 0 ? (
+        <div
+          role="alert"
+          style={{
+            border: `1px solid ${alertasSar.some((a) => a.severidad === "critica") ? "#dc2626" : "#d97706"}`,
+            background: alertasSar.some((a) => a.severidad === "critica")
+              ? "rgba(220, 38, 38, 0.08)"
+              : "rgba(217, 119, 6, 0.1)",
+            color: alertasSar.some((a) => a.severidad === "critica") ? "#991b1b" : "#92400e",
+            borderRadius: "8px",
+            padding: "0.75rem 1rem",
+            marginBottom: "1rem",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: "0.75rem",
+            flexWrap: "wrap",
+          }}
+        >
+          <div style={{ display: "grid", gap: "0.25rem" }}>
+            <strong>Alertas SAR / CAI ({alertasSar.length})</strong>
+            {alertasSar.map((a, idx) => (
+              <span key={`${a.rango_id}-${a.tipo}-${idx}`}>{a.mensaje}</span>
+            ))}
+          </div>
+          <Link to="/facturas" className="button button-quiet">
+            Ir a Facturas / Rangos CAI
+          </Link>
+        </div>
+      ) : null}
 
       {alertasCaja.length > 0 ? (
         <div className="low-change-banner" role="status" style={{ marginBottom: "1rem" }}>

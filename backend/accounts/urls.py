@@ -1,6 +1,7 @@
 from django.urls import path
 from rest_framework_simplejwt.views import TokenRefreshView
 
+from .audit_views import AuditoriaEnVivoView, OperacionVivoView
 from .views import (
     AppVersionGithubLatestView,
     AppVersionView,
@@ -22,4 +23,6 @@ urlpatterns = [
     path("usuarios/<int:pk>/", UserDetailView.as_view()),
     path("app-version/", AppVersionView.as_view()),
     path("app-version/github-latest/", AppVersionGithubLatestView.as_view()),
+    path("auditoria/en-vivo/", AuditoriaEnVivoView.as_view()),
+    path("gerencia/operacion-vivo/", OperacionVivoView.as_view()),
 ]

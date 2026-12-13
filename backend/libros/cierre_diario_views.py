@@ -3,14 +3,16 @@ from decimal import Decimal
 
 from django.db.models import Sum
 from django.utils import timezone
+from rest_framework import status
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from bodega.models import Compra, EstadoCompra, Existencia, Movimiento, TipoMovimiento, Ubicacion
+from accounts.audit import registrar_auditoria
+from bodega.models import Compra, EstadoCompra, Existencia, Movimiento, SolicitudAjusteInventario, TipoMovimiento, Ubicacion
 from clientes.models import PuntoVenta
-from distribucion.models import Carga, LiquidacionRuta, Vehiculo
+from distribucion.models import Carga, EstadoCarga, LiquidacionRuta, Vehiculo
 from facturacion.billetes import alertas_sencillo_turno, normalizar_desglose
 from facturacion.models import (
     DENOMINACIONES_BILLETES,
@@ -21,10 +23,11 @@ from facturacion.models import (
     FormaPago,
     MovimientoCaja,
     Pago,
+    RangoFiscal,
     TurnoCaja,
 )
 
-from .models import BitacoraContable, InstantaneaAperturaDiaria
+from .models import BitacoraContable, CierreDiario, InstantaneaAperturaDiaria
 
 
 def _es_gerencia_o_contabilidad(user):
@@ -623,6 +626,139 @@ def _construir_bitacora_dia(dia):
     return eventos
 
 
+def alertas_sar_cai():
+    today = timezone.localdate()
+    alertas = []
+    for rango in RangoFiscal.objects.filter(activo=True).select_related("punto").order_by("punto__name", "id"):
+        restantes = max((rango.hasta - rango.siguiente) + 1, 0)
+        dias_restantes = (rango.fecha_limite - today).days
+        punto_nombre = rango.punto.name if rango.punto_id else "PDV"
+        if restantes <= 0:
+            alertas.append(
+                {
+                    "rango_id": rango.id,
+                    "punto": punto_nombre,
+                    "cai": rango.cai,
+                    "tipo": "agotado",
+                    "severidad": "critica",
+                    "restantes": 0,
+                    "dias_restantes": dias_restantes,
+                    "mensaje": f"El CAI de {punto_nombre} ({rango.cai}) se agotó.",
+                }
+            )
+        elif restantes < 50:
+            alertas.append(
+                {
+                    "rango_id": rango.id,
+                    "punto": punto_nombre,
+                    "cai": rango.cai,
+                    "tipo": "correlativos_bajos",
+                    "severidad": "advertencia",
+                    "restantes": restantes,
+                    "dias_restantes": dias_restantes,
+                    "mensaje": f"Quedan {restantes} correlativos disponibles en el CAI de {punto_nombre}.",
+                }
+            )
+        if dias_restantes < 0:
+            alertas.append(
+                {
+                    "rango_id": rango.id,
+                    "punto": punto_nombre,
+                    "cai": rango.cai,
+                    "tipo": "vencido",
+                    "severidad": "critica",
+                    "restantes": restantes,
+                    "dias_restantes": dias_restantes,
+                    "mensaje": f"El CAI de {punto_nombre} ({rango.cai}) venció el {rango.fecha_limite:%Y-%m-%d}.",
+                }
+            )
+        elif dias_restantes < 7:
+            alertas.append(
+                {
+                    "rango_id": rango.id,
+                    "punto": punto_nombre,
+                    "cai": rango.cai,
+                    "tipo": "proximo_a_vencer",
+                    "severidad": "advertencia",
+                    "restantes": restantes,
+                    "dias_restantes": dias_restantes,
+                    "mensaje": f"El CAI de {punto_nombre} vence en {dias_restantes} día(s) ({rango.fecha_limite:%Y-%m-%d}).",
+                }
+            )
+    return alertas
+
+
+def _construir_checklist_cierre(dia):
+    cajas_abiertas = [
+        {
+            "id": t.id,
+            "punto": t.punto.name,
+            "usuario": _user_label(t.usuario_apertura),
+            "fecha_apertura": t.fecha_apertura.isoformat(),
+        }
+        for t in TurnoCaja.objects.filter(estado=EstadoTurnoCaja.ABIERTA)
+        .select_related("punto", "usuario_apertura")
+        .order_by("fecha_apertura", "id")
+    ]
+    rutas_sin_liquidar = [
+        {
+            "id": c.id,
+            "vehiculo": c.vehiculo.nombre,
+            "fecha": c.fecha.isoformat(),
+            "estado": c.estado,
+            "estado_label": c.get_estado_display(),
+        }
+        for c in Carga.objects.exclude(estado__in=[EstadoCarga.CERRADA, EstadoCarga.CANCELADA])
+        .select_related("vehiculo")
+        .order_by("fecha", "id")
+    ]
+    recepciones_pendientes = [
+        {
+            "id": comp.id,
+            "codigo": comp.codigo,
+            "proveedor": comp.proveedor.nombre,
+            "numero_factura": comp.numero_factura,
+        }
+        for comp in Compra.objects.filter(estado=EstadoCompra.PENDIENTE_BODEGA)
+        .select_related("proveedor")
+        .order_by("fecha", "id")
+    ]
+    mermas_sin_aprobar = [
+        {
+            "id": sol.id,
+            "producto": sol.existencia.producto.nombre,
+            "diferencia": f"{sol.diferencia:.3f}",
+            "motivo": sol.motivo,
+        }
+        for sol in SolicitudAjusteInventario.objects.filter(estado="pendiente_aprobacion")
+        .select_related("existencia__producto")
+        .order_by("creado_en", "id")
+    ]
+    alertas = []
+    if cajas_abiertas:
+        alertas.append(f"Hay {len(cajas_abiertas)} caja(s) abierta(s) sin arquear.")
+    if rutas_sin_liquidar:
+        alertas.append(f"Hay {len(rutas_sin_liquidar)} ruta(s)/carga(s) sin liquidar.")
+    if recepciones_pendientes:
+        alertas.append(f"Hay {len(recepciones_pendientes)} recepción(es) física(s) pendiente(s) en bodega.")
+    if mermas_sin_aprobar:
+        alertas.append(f"Hay {len(mermas_sin_aprobar)} merma(s)/ajuste(s) sin aprobar.")
+
+    sar_alertas = alertas_sar_cai()
+    for a in sar_alertas:
+        alertas.append(a["mensaje"])
+
+    return {
+        "cajas_abiertas": cajas_abiertas,
+        "rutas_sin_liquidar": rutas_sin_liquidar,
+        "recepciones_pendientes": recepciones_pendientes,
+        "mermas_sin_aprobar": mermas_sin_aprobar,
+        "alertas": alertas,
+        "alertas_sar": sar_alertas,
+        "puede_cerrar": len(cajas_abiertas) == 0,
+    }
+
+
 class CierreResumenDiaView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -633,6 +769,7 @@ class CierreResumenDiaView(APIView):
         snapshot = InstantaneaAperturaDiaria.objects.filter(fecha=dia).first()
         if snapshot is None and dia == timezone.localdate():
             snapshot = asegurar_fotografia_apertura(dia, request.user)
+        checklist = _construir_checklist_cierre(dia)
 
         return Response(
             {
@@ -641,7 +778,82 @@ class CierreResumenDiaView(APIView):
                 "finanzas_cajas": _construir_bloque_finanzas(dia),
                 "flota_rutas": _construir_bloque_flota(dia),
                 "bitacora": _construir_bitacora_dia(dia),
+                "checklist": checklist,
+                "alertas_sar": checklist["alertas_sar"],
             }
+        )
+
+    def post(self, request):
+        if not _es_gerencia_o_contabilidad(request.user):
+            raise PermissionDenied("Solo Gerencia y Contabilidad tienen acceso al Panel de Cierre Diario.")
+        dia = _parse_fecha(request.data.get("fecha"))
+        checklist = _construir_checklist_cierre(dia)
+
+        if checklist["cajas_abiertas"]:
+            forzar = bool(request.data.get("forzar_cierre_gerencia"))
+            if not forzar:
+                return Response(
+                    {
+                        "detail": "No se puede cerrar el día mientras existan cajas abiertas.",
+                        "checklist": checklist,
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            role_code = getattr(getattr(request.user, "role", None), "code", "")
+            if not (request.user.is_superuser or role_code == "gerencia"):
+                raise PermissionDenied("Solo Gerencia puede forzar el cierre del día con cajas abiertas.")
+            motivo = str(request.data.get("motivo") or "").strip()
+            if not motivo:
+                raise ValidationError(
+                    {"motivo": "Debes indicar un motivo obligatorio para forzar el cierre de gerencia."}
+                )
+            registrar_auditoria(
+                usuario=request.user,
+                modulo="CONTABILIDAD",
+                accion="CIERRE_DIA_FORZADO",
+                detalle=(
+                    f"Cierre del día {dia:%Y-%m-%d} forzado por Gerencia con "
+                    f"{len(checklist['cajas_abiertas'])} caja(s) abierta(s). Motivo: {motivo}"
+                ),
+                referencia=f"CIERRE-{dia:%Y-%m-%d}",
+                origen="WEB",
+            )
+        else:
+            registrar_auditoria(
+                usuario=request.user,
+                modulo="CONTABILIDAD",
+                accion="CIERRE_DIA",
+                detalle=f"Cierre del día {dia:%Y-%m-%d} ejecutado.",
+                referencia=f"CIERRE-{dia:%Y-%m-%d}",
+                origen="WEB",
+            )
+
+        facturas_dia = Factura.objects.filter(fecha=dia, estado=EstadoFactura.VIGENTE)
+        tot = facturas_dia.aggregate(
+            total=Sum("total_documento"),
+            exenta=Sum("exenta"),
+            gravada=Sum("gravada_15"),
+            impuesto=Sum("isv_15"),
+        )
+        CierreDiario.objects.update_or_create(
+            fecha=dia,
+            defaults={
+                "concepto": f"Cierre Diario {dia:%Y-%m-%d}",
+                "venta_libre": tot["exenta"] or Decimal("0.00"),
+                "venta_gravada": tot["gravada"] or Decimal("0.00"),
+                "impuesto": tot["impuesto"] or Decimal("0.00"),
+                "total": tot["total"] or Decimal("0.00"),
+                "requiere_revision": bool(checklist["cajas_abiertas"] or checklist["rutas_sin_liquidar"]),
+                "motivo_revision": "; ".join(checklist["alertas"])[:240],
+            },
+        )
+        return Response(
+            {
+                "fecha": dia.isoformat(),
+                "detail": f"Cierre del día {dia:%Y-%m-%d} registrado correctamente.",
+                "checklist": checklist,
+            },
+            status=status.HTTP_200_OK,
         )
 
 

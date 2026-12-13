@@ -9,6 +9,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts.audit import registrar_auditoria, verificar_no_duplicado
 from accounts.permissions import require_access
 from clientes.models import Cliente, PuntoVenta
 from distribucion.models import Carga, DespachoLinea, Vehiculo
@@ -503,29 +504,62 @@ class FacturaAbonoView(APIView):
     def post(self, request, factura_id):
         factura = get_object_or_404(Factura.objects.select_related("punto", "cliente"), pk=factura_id)
         pagos_list = request.data.get("pagos")
+        idem = request.headers.get("Idempotency-Key") or request.data.get("idempotency_key") or ""
+        if isinstance(pagos_list, list) and len(pagos_list) > 0:
+            firma = "|".join(f"{p.get('forma')}:{p.get('monto')}" for p in pagos_list)
+        else:
+            firma = f"{factura_id}:{request.data.get('forma')}:{request.data.get('monto')}"
+        verificar_no_duplicado(
+            scope="cxc_abono",
+            usuario_id=request.user.id,
+            firma=firma,
+            idempotency_key=str(idem),
+        )
         try:
             if isinstance(pagos_list, list) and len(pagos_list) > 0:
+                total_abonado = Decimal("0.00")
                 for p in pagos_list:
+                    monto_p = _decimal(p.get("monto"), "monto", "Indica el abono.")
+                    total_abonado += monto_p
                     abonar(
                         factura,
                         p.get("forma"),
-                        _decimal(p.get("monto"), "monto", "Indica el abono."),
+                        monto_p,
                         request.user,
                         p.get("referencia") or "",
                         banco=p.get("banco") or "",
                         desglose_entrada=request.data.get("desglose_entrada") if p.get("forma") == "efectivo" else None,
                         desglose_salida=request.data.get("desglose_salida") if p.get("forma") == "efectivo" else None,
                     )
+                registrar_auditoria(
+                    usuario=request.user,
+                    modulo="CXC",
+                    accion="ABONO_CXC",
+                    detalle=f"Abono múltiple a factura {factura.codigo} ({factura.cliente.nombre}).",
+                    referencia=factura.codigo,
+                    monto=total_abonado,
+                    origen="WEB",
+                )
             else:
+                monto_u = _decimal(request.data.get("monto"), "monto", "Indica el abono.")
                 abonar(
                     factura,
                     request.data.get("forma"),
-                    _decimal(request.data.get("monto"), "monto", "Indica el abono."),
+                    monto_u,
                     request.user,
                     request.data.get("referencia") or "",
                     banco=request.data.get("banco") or "",
                     desglose_entrada=request.data.get("desglose_entrada"),
                     desglose_salida=request.data.get("desglose_salida"),
+                )
+                registrar_auditoria(
+                    usuario=request.user,
+                    modulo="CXC",
+                    accion="ABONO_CXC",
+                    detalle=f"Abono {request.data.get('forma')} a factura {factura.codigo} ({factura.cliente.nombre}).",
+                    referencia=factura.codigo,
+                    monto=monto_u,
+                    origen="WEB",
                 )
         except FacturaError as exc:
             raise ValidationError({"detail": exc.message}) from exc

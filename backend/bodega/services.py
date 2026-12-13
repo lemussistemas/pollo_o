@@ -2,6 +2,7 @@ from decimal import Decimal
 
 from django.db import transaction
 from django.db.models import Sum
+from django.utils import timezone
 
 from .kardex import (
     _d2,
@@ -172,6 +173,11 @@ def trasladar_ubicacion(*, existencia_id, cantidad, ubicacion_destino, usuario, 
     origen = Existencia.objects.select_for_update().select_related("producto", "ubicacion").filter(pk=existencia_id).first()
     if origen is None:
         raise StockError("Existencia de origen no encontrada.")
+    if origen.fecha_vencimiento and origen.fecha_vencimiento < timezone.localdate():
+        raise StockError(
+            f"El lote {origen.lote or 'seleccionado'} de {origen.producto.nombre} "
+            f"está vencido ({origen.fecha_vencimiento:%Y-%m-%d}) y no puede despacharse."
+        )
     ub_origen = origen.ubicacion or ubicacion_default()
     if ub_origen.id == ubicacion_destino.id:
         raise StockError("La ubicación destino debe ser distinta a la de origen.")

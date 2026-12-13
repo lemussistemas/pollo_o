@@ -12,6 +12,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from .audit import registrar_auditoria
 from .catalog import NOMBRE, POLITICA_DEVOLUCION, PUNTOS, VEHICULOS, flujo_for
 from .models import DEFAULT_APK_DOWNLOAD_URL, AppVersionConfig, Role, RoleCode, User
 from .permissions import require_access
@@ -38,6 +39,14 @@ class LoginView(APIView):
             )
         user = User.objects.with_access().get(pk=user.pk)
         refresh = RefreshToken.for_user(user)
+        registrar_auditoria(
+            usuario=user,
+            modulo="AUTH",
+            accion="LOGIN",
+            detalle=f"Inicio de sesión web ({user.username}).",
+            referencia=user.username,
+            origen="WEB",
+        )
         return Response(
             {
                 "access": str(refresh.access_token),

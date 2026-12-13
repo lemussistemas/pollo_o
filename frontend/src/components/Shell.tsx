@@ -332,10 +332,16 @@ export function Shell() {
                 </NavLink>
               ) : null}
               {isGerencia ? (
-                <NavLink to="/ajustes-rapidos" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
-                  <NavIcon>{ICONS.settings}</NavIcon>
-                  <span className="nav-text">Ajustes Rápidos</span>
-                </NavLink>
+                <>
+                  <NavLink to="/en-vivo" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
+                    <NavIcon>{ICONS.reports}</NavIcon>
+                    <span className="nav-text">En Vivo y Bitácora</span>
+                  </NavLink>
+                  <NavLink to="/ajustes-rapidos" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
+                    <NavIcon>{ICONS.settings}</NavIcon>
+                    <span className="nav-text">Ajustes Rápidos</span>
+                  </NavLink>
+                </>
               ) : null}
             </div>
           ) : null}

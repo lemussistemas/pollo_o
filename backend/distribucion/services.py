@@ -2,6 +2,7 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
 from django.db.models import Sum
+from django.utils import timezone
 
 from bodega.kardex import (
     costo_vigente_producto,
@@ -35,6 +36,11 @@ def agregar_linea(carga, existencia_id, cantidad, usuario):
     )
     if existencia is None or existencia.cantidad < cantidad:
         raise StockError("No hay suficiente existencia para esa carga.")
+    if existencia.fecha_vencimiento and existencia.fecha_vencimiento < timezone.localdate():
+        raise StockError(
+            f"El lote {existencia.lote or 'seleccionado'} de {existencia.producto.nombre} "
+            f"está vencido ({existencia.fecha_vencimiento:%Y-%m-%d}) y no puede cargarse."
+        )
     ub_origen = existencia.ubicacion or ubicacion_default()
     prev_global_qty = (
         Existencia.objects.filter(producto=existencia.producto).aggregate(t=Sum("cantidad"))["t"]
@@ -89,6 +95,11 @@ def despachar(carga, punto, linea_id, cantidad, usuario):
     linea = CargaLinea.objects.select_for_update().select_related("producto", "carga__vehiculo").filter(pk=linea_id, carga=carga).first()
     if linea is None:
         raise StockError("Esa línea no está en esta carga.")
+    if linea.fecha_vencimiento and linea.fecha_vencimiento < timezone.localdate():
+        raise StockError(
+            f"El lote {linea.lote or 'seleccionado'} de {linea.producto.nombre} "
+            f"está vencido ({linea.fecha_vencimiento:%Y-%m-%d}) y no puede despacharse."
+        )
     usado = linea.repartos.aggregate(total=Sum("cantidad"))["total"] or Decimal("0")
     if usado + cantidad > linea.cantidad:
         raise StockError("Esa cantidad ya no está en el vehículo.")

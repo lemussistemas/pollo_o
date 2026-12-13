@@ -12,6 +12,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts.audit import registrar_auditoria, verificar_no_duplicado
 from accounts.models import RoleCode
 from accounts.permissions import require_access
 from libros.accounting import PeriodoCerradoError, registrar_trazabilidad, verificar_periodo_abierto
@@ -487,6 +488,13 @@ class CompraListCreateView(APIView):
         numero_factura = (request.data.get("numero_factura") or "").strip()
         if not numero_factura:
             raise ValidationError({"numero_factura": "El número de factura del proveedor es obligatorio."})
+        idem = request.headers.get("Idempotency-Key") or request.data.get("idempotency_key") or ""
+        verificar_no_duplicado(
+            scope="compra_create",
+            usuario_id=request.user.id,
+            firma=f"{proveedor.id}:{numero_factura.lower()}",
+            idempotency_key=str(idem),
+        )
         if Compra.objects.filter(proveedor=proveedor, numero_factura__iexact=numero_factura).exists():
             raise ValidationError(
                 {
@@ -642,6 +650,15 @@ class CompraListCreateView(APIView):
                 "aprobada_con_anomalias": aprobada_con_anomalias,
             },
         )
+        registrar_auditoria(
+            usuario=request.user,
+            modulo="COMPRAS",
+            accion="COMPRA_REGISTRADA",
+            detalle=f"Compra {compra.codigo} ({proveedor.nombre}, Fact {numero_factura}) registrada.",
+            referencia=compra.codigo,
+            monto=total_acc,
+            origen="WEB",
+        )
         compra = (
             Compra.objects.select_related("proveedor", "ubicacion_destino", "creado_por", "recibido_por")
             .prefetch_related("lineas__producto", "pagos")
@@ -693,6 +710,13 @@ class CxPAbonoCreateView(APIView):
         if forma not in {"efectivo", "transferencia", "voucher", "deposito", "cheque"}:
             raise ValidationError({"forma_pago": "Forma de pago inválida."})
         banco = (request.data.get("banco") or "").strip()[:40]
+        idem = request.headers.get("Idempotency-Key") or request.data.get("idempotency_key") or ""
+        verificar_no_duplicado(
+            scope="cxp_abono",
+            usuario_id=request.user.id,
+            firma=f"{compra_id}:{forma}:{monto}",
+            idempotency_key=str(idem),
+        )
 
         fecha_abono = _fecha(request.data.get("fecha"))
         with transaction.atomic():
@@ -719,6 +743,15 @@ class CxPAbonoCreateView(APIView):
                 creado_por=request.user,
             )
             contabilizar_pago_cxp(pago_prov, usuario=request.user)
+            registrar_auditoria(
+                usuario=request.user,
+                modulo="CXP",
+                accion="ABONO_CXP",
+                detalle=f"Abono {forma} a compra {compra.codigo} ({compra.proveedor.nombre}).",
+                referencia=compra.codigo,
+                monto=monto,
+                origen="WEB",
+            )
 
         compra = (
             Compra.objects.select_related("proveedor", "ubicacion_destino", "creado_por")
@@ -1409,6 +1442,15 @@ class BodegaConfirmarRecepcionView(APIView):
                     "tiene_discrepancias": tiene_discrepancias,
                     "discrepancias": discrepancias_resumen,
                 },
+            )
+            registrar_auditoria(
+                usuario=request.user,
+                modulo="BODEGA",
+                accion="RECEPCION_CONFIRMADA",
+                detalle=f"Recepción física confirmada para compra {compra.codigo} ({compra.proveedor.nombre}).",
+                referencia=compra.codigo,
+                monto=compra.total,
+                origen="WEB",
             )
 
         compra = (
