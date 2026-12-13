@@ -2,7 +2,7 @@ from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db import IntegrityError, transaction
-from django.db.models import Sum
+from django.db.models import ProtectedError, Sum
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status
@@ -418,6 +418,22 @@ class ProveedorDetailView(APIView):
             p.activo = bool(request.data["activo"])
         p.save()
         return Response({"proveedor": _serializar_proveedor(p)})
+
+    def delete(self, request, pk):
+        if not (request.user.has_access("inventario.ingreso", "operate") or request.user.has_access("contabilidad.libros", "operate")):
+            raise PermissionDenied("No tienes permiso para eliminar proveedores.")
+        p = get_object_or_404(Proveedor, pk=pk)
+        msg_bloqueo = (
+            "No se puede eliminar este proveedor porque tiene compras o movimientos registrados. "
+            "Puedes desactivarlo en su lugar."
+        )
+        if Compra.objects.filter(proveedor=p).exists():
+            raise ValidationError({"detail": msg_bloqueo})
+        try:
+            p.delete()
+        except ProtectedError as exc:
+            raise ValidationError({"detail": msg_bloqueo}) from exc
+        return Response({"deleted": True, "id": pk}, status=status.HTTP_200_OK)
 
 
 class CompraListCreateView(APIView):

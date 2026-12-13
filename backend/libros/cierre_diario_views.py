@@ -454,12 +454,15 @@ def _construir_bloque_flota(dia):
             pass
 
         vendedor_nombre = _user_label(c.vehiculo.vendedor) if c.vehiculo.vendedor_id else "Sin asignar"
+        ruta_raw = c.ruta_autorizada or c.vehiculo.ruta_predeterminada or ""
+        ruta_labels = {"olanchito": "Olanchito", "valle_arriba": "Valle Arriba"}
+        ruta_display = ruta_labels.get(ruta_raw, ruta_raw)
         rutas_detalle.append(
             {
                 "carga_id": c.id,
                 "vehiculo": c.vehiculo.nombre,
                 "vendedor": vendedor_nombre,
-                "ruta": c.get_ruta_autorizada_display() if c.ruta_autorizada else c.vehiculo.get_ruta_predeterminada_display(),
+                "ruta": ruta_display,
                 "estado": c.get_estado_display(),
                 "cantidad_cargada": f"{cant_cargada:.3f}",
                 "tiene_retorno": tiene_retorno,

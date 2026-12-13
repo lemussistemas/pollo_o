@@ -645,6 +645,22 @@ export function PurchasesPage() {
     }
   }
 
+  async function onDeleteProveedor(p: Proveedor) {
+    if (!window.confirm(`¿Eliminar al proveedor "${p.nombre}"?`)) return
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      await api(`/api/proveedores/${p.id}/`, { method: "DELETE" })
+      setSuccess(`Proveedor "${p.nombre}" eliminado correctamente.`)
+      await loadAll()
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo eliminar el proveedor.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
   async function onSaveAbono(e: FormEvent) {
     e.preventDefault()
     if (!abonoTarget) return
@@ -992,13 +1008,23 @@ export function PurchasesPage() {
                       <td className="num"><strong>{money(p.saldo_cxp)}</strong></td>
                       {isGerencia ? (
                         <td>
-                          <button
-                            type="button"
-                            className="button button-quiet"
-                            onClick={() => openEditProveedor(p)}
-                          >
-                            Editar
-                          </button>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              className="button button-quiet"
+                              onClick={() => openEditProveedor(p)}
+                            >
+                              Editar
+                            </button>
+                            <button
+                              type="button"
+                              className="button button-quiet text-red-600 hover:text-red-700"
+                              disabled={saving}
+                              onClick={() => void onDeleteProveedor(p)}
+                            >
+                              Eliminar
+                            </button>
+                          </div>
                         </td>
                       ) : null}
                     </tr>

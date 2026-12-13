@@ -400,6 +400,22 @@ export function QuickSettingsPage() {
     }
   }
 
+  async function onDeleteProveedor(p: ProveedorAdmin) {
+    if (!window.confirm(`¿Eliminar al proveedor "${p.nombre}"?`)) return
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      await api(`/api/proveedores/${p.id}/`, { method: "DELETE" })
+      setSuccess(`Proveedor "${p.nombre}" eliminado correctamente.`)
+      await loadAll()
+    } catch (e: unknown) {
+      setError(e instanceof ApiError ? e.message : "No se pudo eliminar el proveedor.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
   // --- Flota ---
   async function onToggleMantenimiento(v: FlotaVehiculo) {
     setSaving(true)
@@ -910,6 +926,14 @@ export function QuickSettingsPage() {
                                 onClick={() => void onSaveProveedorDias(p)}
                               >
                                 Guardar
+                              </button>
+                              <button
+                                type="button"
+                                className="button button-quiet text-red-600 hover:text-red-700"
+                                disabled={saving}
+                                onClick={() => void onDeleteProveedor(p)}
+                              >
+                                Eliminar
                               </button>
                             </div>
                           )}

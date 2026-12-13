@@ -951,10 +951,10 @@ export function DispatchPage() {
         {origenSel.startsWith("ub-") ? (
           <div className="stack">
             {canDirectTransfer ? (
-              <form className="filter-grid" onSubmit={onDirectTransfer}>
-                <label>
+              <form className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-3 items-end" onSubmit={onDirectTransfer}>
+                <label className="min-w-0 lg:col-span-3">
                   Punto de venta destino *
-                  <select value={puntoId} onChange={(e) => setPuntoId(e.target.value)} required>
+                  <select className="w-full max-w-full min-w-0 truncate" value={puntoId} onChange={(e) => setPuntoId(e.target.value)} required>
                     <option value="">Elige un punto de venta…</option>
                     {(trasladoData?.puntos ?? []).map((p) => (
                       <option key={p.id} value={p.id}>
@@ -963,7 +963,7 @@ export function DispatchPage() {
                     ))}
                   </select>
                 </label>
-                <label>
+                <label className="min-w-0 lg:col-span-4">
                   Producto disponible en origen *
                   <SearchableSelect
                     value={existenciaId}
@@ -978,7 +978,7 @@ export function DispatchPage() {
                     }))}
                   />
                 </label>
-                <label>
+                <label className="min-w-0 lg:col-span-2">
                   Cantidad a trasladar *
                   <input
                     type="number"
