@@ -13,7 +13,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from bodega.models import Existencia
-from bodega.services import StockError
+from bodega.services import StockError, existencias_bodega_fefo
 from distribucion.models import (
     Carga,
     CargaLinea,
@@ -241,15 +241,11 @@ class MobileTransferListCreateView(APIView):
                     if producto is None:
                         raise StockError(f"El producto #{prod_id} no existe o está inactivo.")
 
-                    existencias = list(
-                        Existencia.objects.select_for_update()
-                        .filter(producto=producto, cantidad__gt=0)
-                        .order_by("fecha_vencimiento", "id")
-                    )
+                    existencias = existencias_bodega_fefo(producto)
                     total_disp = sum((e.cantidad for e in existencias), Decimal("0"))
                     if total_disp < qty_needed:
                         raise StockError(
-                            f"Existencia insuficiente en bodega para {producto.nombre}: "
+                            f"Existencia vigente insuficiente en bodega para {producto.nombre}: "
                             f"solicitado {qty_needed}, disponible {total_disp}."
                         )
 

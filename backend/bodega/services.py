@@ -1,7 +1,9 @@
+import random
+import time
 from decimal import Decimal
 
-from django.db import transaction
-from django.db.models import Sum
+from django.db import OperationalError, transaction
+from django.db.models import F, Q, Sum
 from django.utils import timezone
 
 from .kardex import (
@@ -26,6 +28,33 @@ def ubicacion_default():
         defaults={"nombre": "Bodega Principal", "tipo": TipoUbicacion.BODEGA_PRINCIPAL},
     )
     return ub
+
+
+def run_with_sqlite_retry(fn, *args, max_attempts=5, **kwargs):
+    """Reintenta transacciones críticas ante bloqueos transitorios de SQLite WAL."""
+    for attempt in range(max_attempts):
+        try:
+            return fn(*args, **kwargs)
+        except OperationalError as exc:
+            if "locked" not in str(exc).lower() or attempt >= max_attempts - 1:
+                raise
+            delay = min(0.25, 0.05 * (2 ** attempt)) + random.uniform(0.0, 0.025)
+            time.sleep(delay)
+
+
+def existencias_bodega_fefo(producto, hoy=None):
+    """Devuelve existencias vigentes en Bodega Principal / Cuarto Frío ordenadas por FEFO."""
+    fecha_ref = hoy or timezone.localdate()
+    return list(
+        Existencia.objects.select_for_update()
+        .filter(producto=producto, cantidad__gt=0)
+        .filter(
+            Q(ubicacion__isnull=True)
+            | Q(ubicacion__tipo__in=[TipoUbicacion.BODEGA_PRINCIPAL, TipoUbicacion.CUARTO_FRIO])
+        )
+        .filter(Q(fecha_vencimiento__isnull=True) | Q(fecha_vencimiento__gte=fecha_ref))
+        .order_by(F("fecha_vencimiento").asc(nulls_last=True), "id")
+    )
 
 
 @transaction.atomic
@@ -166,8 +195,20 @@ def aplicar_movimiento(
     return existencia
 
 
-@transaction.atomic
 def trasladar_ubicacion(*, existencia_id, cantidad, ubicacion_destino, usuario, nota="", documento=""):
+    return run_with_sqlite_retry(
+        _trasladar_ubicacion_atomic,
+        existencia_id=existencia_id,
+        cantidad=cantidad,
+        ubicacion_destino=ubicacion_destino,
+        usuario=usuario,
+        nota=nota,
+        documento=documento,
+    )
+
+
+@transaction.atomic
+def _trasladar_ubicacion_atomic(*, existencia_id, cantidad, ubicacion_destino, usuario, nota="", documento=""):
     if cantidad <= Decimal("0"):
         raise StockError("La cantidad a trasladar debe ser mayor que cero.")
     origen = Existencia.objects.select_for_update().select_related("producto", "ubicacion").filter(pk=existencia_id).first()

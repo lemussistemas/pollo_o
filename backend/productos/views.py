@@ -271,6 +271,15 @@ class ProductoDetailView(generics.RetrieveUpdateAPIView):
         return ProductoWriteSerializer
 
     def update(self, request, *args, **kwargs):
+        from rest_framework.exceptions import PermissionDenied
+
+        campos_financieros = {"precio_base", "costo_ultimo", "costo_promedio", "tipo_impuesto"}
+        if any(c in request.data for c in campos_financieros):
+            if not (
+                request.user.has_access("usuarios.gestionar", "full")
+                or request.user.has_access("contabilidad.libros", "full")
+            ):
+                raise PermissionDenied("Solo Gerencia o Contabilidad pueden modificar precios, costos o impuestos de productos.")
         product = self.get_object()
         precio_anterior = product.precio_base
         impuesto_anterior = product.tipo_impuesto
@@ -303,7 +312,7 @@ class ProductoDetailView(generics.RetrieveUpdateAPIView):
 
 
 class PrecioListCreateView(APIView):
-    permission_classes = [IsAuthenticated, require_access("productos.precios", "operate")]
+    permission_classes = [IsAuthenticated, require_access("productos.precios", "full")]
 
     def post(self, request, producto_id):
         product = get_object_or_404(Producto, pk=producto_id)
@@ -344,7 +353,7 @@ class PrecioListCreateView(APIView):
 
 
 class PrecioDetailView(APIView):
-    permission_classes = [IsAuthenticated, require_access("productos.precios", "operate")]
+    permission_classes = [IsAuthenticated, require_access("productos.precios", "full")]
 
     def delete(self, request, producto_id, pk):
         price = get_object_or_404(PrecioCliente.objects.select_related("producto", "cliente"), pk=pk, producto_id=producto_id)

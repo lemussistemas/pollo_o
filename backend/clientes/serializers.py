@@ -4,6 +4,7 @@ from decimal import Decimal
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
 
 from .models import (
     Cliente,
@@ -251,7 +252,7 @@ class ClienteWriteSerializer(serializers.ModelSerializer):
         next_limit = attrs.get("limite_credito", current_limit)
         credit_changed = next_enabled != current_enabled or next_limit != current_limit
         if credit_changed and not user.has_access("clientes.credito", "operate"):
-            raise serializers.ValidationError("Solo gerencia puede autorizar o quitar el crédito.")
+            raise PermissionDenied("Solo gerencia puede autorizar o quitar el crédito.")
         if next_enabled and punto is not None and punto.code == "ruta_foranea":
             raise serializers.ValidationError(
                 "Ruta foránea solo permite ventas de contado; no se puede habilitar crédito."

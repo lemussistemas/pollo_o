@@ -10,7 +10,7 @@ from bodega.kardex import (
     ubicacion_de_punto,
     ubicacion_de_vehiculo,
 )
-from bodega.models import Existencia, Movimiento, TipoKardex, TipoMovimiento
+from bodega.models import Existencia, Movimiento, TipoKardex, TipoMovimiento, TipoUbicacion
 from bodega.services import StockError, aplicar_movimiento, ubicacion_default
 
 from .models import Carga, CargaLinea, Despacho, DespachoLinea, Retorno, RetornoLinea
@@ -36,6 +36,13 @@ def agregar_linea(carga, existencia_id, cantidad, usuario):
     )
     if existencia is None or existencia.cantidad < cantidad:
         raise StockError("No hay suficiente existencia para esa carga.")
+    if existencia.ubicacion_id and existencia.ubicacion.tipo not in (
+        TipoUbicacion.BODEGA_PRINCIPAL,
+        TipoUbicacion.CUARTO_FRIO,
+    ):
+        raise StockError(
+            f"La existencia seleccionada pertenece a {existencia.ubicacion.nombre} y no puede cargarse desde Bodega."
+        )
     if existencia.fecha_vencimiento and existencia.fecha_vencimiento < timezone.localdate():
         raise StockError(
             f"El lote {existencia.lote or 'seleccionado'} de {existencia.producto.nombre} "

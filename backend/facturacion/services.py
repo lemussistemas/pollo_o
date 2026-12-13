@@ -14,7 +14,8 @@ from bodega.kardex import (
     ubicacion_de_punto,
     ubicacion_de_vehiculo,
 )
-from bodega.models import Existencia, TipoKardex
+from bodega.models import Existencia, TipoKardex, clave_de
+from bodega.services import run_with_sqlite_retry, ubicacion_default
 from distribucion.models import CargaLinea, DespachoLinea, Retorno
 from libros.accounting import PeriodoCerradoError, registrar_trazabilidad, verificar_periodo_abierto
 from libros.motor_contable import (
@@ -80,6 +81,31 @@ def _revertir_linea_kardex(factura, linea, cantidad, *, tipo_kardex, documento, 
         prev_loc_qty = Existencia.objects.filter(producto=producto, ubicacion=ub).aggregate(t=Sum("cantidad"))["t"] or Decimal("0.000")
         ex.cantidad += cantidad
         ex.save(update_fields=["cantidad"])
+    elif linea.carga_linea_id and Retorno.objects.filter(carga=linea.carga_linea.carga).exists():
+        # Si la carga de ruta/móvil ya cerró con Retorno, el reingreso físico vuelve a Bodega Principal
+        ub_bp = ubicacion_default()
+        cl = linea.carga_linea
+        prev_global_qty = Existencia.objects.filter(producto=producto).aggregate(t=Sum("cantidad"))["t"] or Decimal("0.000")
+        prev_loc_qty = Existencia.objects.filter(producto=producto, ubicacion=ub_bp).aggregate(t=Sum("cantidad"))["t"] or Decimal("0.000")
+        clave = clave_de(cl.lote, cl.fecha_vencimiento, ub_bp.id)
+        ex_bp = Existencia.objects.select_for_update().filter(
+            producto=producto,
+            ubicacion=ub_bp,
+            clave=clave,
+        ).first()
+        if ex_bp is None:
+            Existencia.objects.create(
+                producto=producto,
+                ubicacion=ub_bp,
+                lote=cl.lote,
+                fecha_vencimiento=cl.fecha_vencimiento,
+                cantidad=cantidad,
+                costo_unitario=linea.costo_unitario if linea.costo_unitario and linea.costo_unitario > 0 else costo_vigente_producto(producto),
+            )
+        else:
+            ex_bp.cantidad += cantidad
+            ex_bp.save(update_fields=["cantidad"])
+        ub = ub_bp
     cu = linea.costo_unitario if linea.costo_unitario and linea.costo_unitario > 0 else costo_vigente_producto(producto)
     ct = dinero(cantidad * cu)
     registrar_kardex_entrada(
@@ -408,7 +434,8 @@ def facturar(
         verificar_periodo_abierto(fecha, usuario, "facturacion", punto.name, "emitir_factura")
     except PeriodoCerradoError as exc:
         raise FacturaError(exc.message) from exc
-    return _facturar_atomic(
+    return run_with_sqlite_retry(
+        _facturar_atomic,
         punto,
         cliente,
         fecha,
@@ -632,7 +659,8 @@ def abonar(factura, forma, monto, usuario, referencia="", banco="", desglose_ent
         verificar_periodo_abierto(factura.fecha, usuario, "facturacion", factura.codigo, "registrar_abono")
     except PeriodoCerradoError as exc:
         raise FacturaError(exc.message) from exc
-    return _abonar_atomic(
+    return run_with_sqlite_retry(
+        _abonar_atomic,
         factura,
         forma,
         monto,
@@ -699,7 +727,7 @@ def anular(factura, usuario, motivo, modo="anular"):
         verificar_periodo_abierto(factura.fecha, usuario, "facturacion", factura.codigo, "anular_factura")
     except PeriodoCerradoError as exc:
         raise FacturaError(exc.message) from exc
-    return _anular_atomic(factura, usuario, motivo, modo=modo)
+    return run_with_sqlite_retry(_anular_atomic, factura, usuario, motivo, modo=modo)
 
 
 @transaction.atomic
@@ -800,8 +828,12 @@ def _anular_atomic(factura, usuario, motivo, modo="anular"):
     return factura
 
 
-@transaction.atomic
 def compensar_factura(factura, usuario, motivo, fecha_aplicacion="actual"):
+    return run_with_sqlite_retry(_compensar_factura_atomic, factura, usuario, motivo, fecha_aplicacion=fecha_aplicacion)
+
+
+@transaction.atomic
+def _compensar_factura_atomic(factura, usuario, motivo, fecha_aplicacion="actual"):
     factura = Factura.objects.select_for_update().get(pk=factura.pk)
     if factura.estado != EstadoFactura.VIGENTE:
         raise FacturaError("Esta factura está anulada.")
@@ -837,7 +869,7 @@ def compensar_factura(factura, usuario, motivo, fecha_aplicacion="actual"):
         )
         disponible = row.cantidad - usado
         if disponible > 0:
-            importe = dinero(disponible * row.precio)
+            importe = dinero(row.importe) if disponible == row.cantidad else dinero(row.importe * disponible / row.cantidad)
             total += importe
             preparadas.append((row, disponible, importe))
     if not preparadas:
@@ -901,8 +933,12 @@ def compensar_factura(factura, usuario, motivo, fecha_aplicacion="actual"):
     return nota
 
 
-@transaction.atomic
 def emitir_nota(factura, lineas, motivo, usuario, fecha):
+    return run_with_sqlite_retry(_emitir_nota_atomic, factura, lineas, motivo, usuario, fecha)
+
+
+@transaction.atomic
+def _emitir_nota_atomic(factura, lineas, motivo, usuario, fecha):
     factura = Factura.objects.select_for_update().get(pk=factura.pk)
     try:
         verificar_periodo_abierto(factura.fecha, usuario, "facturacion", factura.codigo, "emitir_nota_credito")
@@ -951,7 +987,7 @@ def emitir_nota(factura, lineas, motivo, usuario, fecha):
         )
         if cantidad > row.cantidad - usado:
             raise FacturaError("Esa cantidad ya no está en la factura.")
-        importe = dinero(cantidad * row.precio)
+        importe = dinero(row.importe) if cantidad == row.cantidad else dinero(row.importe * cantidad / row.cantidad)
         total += importe
         preparadas.append((row, cantidad, importe))
     if total > factura.saldo():
@@ -1013,8 +1049,12 @@ def emitir_nota(factura, lineas, motivo, usuario, fecha):
     return nota
 
 
-@transaction.atomic
 def facturar_ruta(cliente, fecha, lineas, pagos, usuario, lleva_cai=False):
+    return run_with_sqlite_retry(_facturar_ruta_atomic, cliente, fecha, lineas, pagos, usuario, lleva_cai=lleva_cai)
+
+
+@transaction.atomic
+def _facturar_ruta_atomic(cliente, fecha, lineas, pagos, usuario, lleva_cai=False):
     try:
         verificar_periodo_abierto(fecha, usuario, "facturacion", "Ruta", "emitir_factura_ruta")
     except PeriodoCerradoError as exc:

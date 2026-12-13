@@ -14,6 +14,7 @@ from rest_framework.views import APIView
 from accounts.audit import registrar_auditoria
 from bodega.kardex import registrar_kardex_salida, ubicacion_de_vehiculo
 from bodega.models import TipoKardex
+from bodega.services import run_with_sqlite_retry
 from clientes.models import Cliente, PuntoVenta
 from distribucion.models import (
     Carga,
@@ -36,7 +37,8 @@ from facturacion.models import (
     OrigenFactura,
     Pago,
 )
-from facturacion.services import FacturaError, asignar_rango, en_camion
+from facturacion.services import FacturaError, asignar_rango, cerrar_documento, en_camion
+from libros.motor_contable import contabilizar_factura
 
 from .views_auth import _assigned_vehicle, _require_mobile_access
 
@@ -305,8 +307,8 @@ def procesar_factura_movil(payload, user):
             estado_sync = EstadoSincronizacion.FUERA_DE_ORDEN
             sync_note = f"Secuencia recibida ({secuencia_local}) fuera de orden respecto a la última ({max_seq})."
 
-    # 9. Atomic transaction: validate vehicle inventory, create Factura, FacturaLinea, Pago, MovimientoVehiculo
-    try:
+    # 9. Atomic transaction: validate vehicle inventory, create Factura, FacturaLinea, Pago, MovimientoVehiculo, PartidaContable
+    def _ejecutar_tx():
         with transaction.atomic():
             carga_lineas = list(
                 CargaLinea.objects.select_for_update()
@@ -356,11 +358,6 @@ def procesar_factura_movil(payload, user):
                 if qty_deduct <= 0:
                     raise ValueError(f"Cantidad debe ser mayor que cero en línea {idx + 1}.")
 
-                importe_raw = item.get("importe")
-                importe = _d2(importe_raw) if importe_raw not in (None, "") else _d2(qty_deduct * precio - descuento)
-                if importe < 0:
-                    raise ValueError(f"Importe negativo en línea {idx + 1}.")
-
                 # Locate matching CargaLinea(s) in vehicle
                 candidates = []
                 if item.get("carga_linea_id") and int(item["carga_linea_id"]) in by_cl_id:
@@ -378,8 +375,29 @@ def procesar_factura_movil(payload, user):
                         f"vendido {qty_deduct}, disponible en vehículo {avail_total}."
                     )
 
+                producto = candidates[0].producto
+                tasa = Decimal(producto.tasa_impuesto or 0).quantize(Decimal("0.01"))
+                importe_raw = item.get("importe")
+                if importe_raw not in (None, ""):
+                    importe = _d2(importe_raw)
+                    if importe < 0:
+                        raise ValueError(f"Importe negativo en línea {idx + 1}.")
+                    if tasa > 0:
+                        base_linea = _d2(importe / (Decimal("1") + tasa / Decimal("100")))
+                        imp_linea = importe - base_linea
+                    else:
+                        base_linea = importe
+                        imp_linea = Decimal("0.00")
+                else:
+                    base_linea = max(Decimal("0.00"), _d2(qty_deduct * precio - descuento))
+                    imp_linea = _d2(base_linea * tasa / Decimal("100"))
+                    importe = base_linea + imp_linea
+
                 # Allocate across candidate CargaLineas (usually 1)
                 restante = qty_deduct
+                rem_importe = importe
+                rem_base = base_linea
+                rem_imp = imp_linea
                 first_chunk = True
                 for cl in candidates:
                     if restante <= 0:
@@ -388,8 +406,20 @@ def procesar_factura_movil(payload, user):
                     if take <= 0:
                         continue
                     remaining[cl.id] -= take
+                    is_last = (restante - take) <= 0
+                    if take == qty_deduct or is_last:
+                        chunk_importe = rem_importe
+                        chunk_base = rem_base
+                        chunk_imp = rem_imp
+                    else:
+                        ratio = take / qty_deduct
+                        chunk_base = _d2(base_linea * ratio)
+                        chunk_imp = _d2(imp_linea * ratio)
+                        chunk_importe = chunk_base + chunk_imp
+                        rem_base -= chunk_base
+                        rem_imp -= chunk_imp
+                        rem_importe -= chunk_importe
                     ratio = take / qty_deduct
-                    chunk_importe = importe if take == qty_deduct else _d2(importe * ratio)
                     chunk_desc = descuento if first_chunk else Decimal("0.00")
                     chunk_un = unidades if take == qty_deduct else _d3(unidades * ratio)
                     chunk_lb = libras if take == qty_deduct else _d3(libras * ratio)
@@ -415,6 +445,9 @@ def procesar_factura_movil(payload, user):
                             "libras": chunk_lb,
                             "precio": precio,
                             "descuento": chunk_desc,
+                            "tasa_impuesto": tasa,
+                            "base_imponible": chunk_base,
+                            "impuesto_monto": chunk_imp,
                             "importe": chunk_importe,
                         }
                     )
@@ -445,7 +478,7 @@ def procesar_factura_movil(payload, user):
                 condicion=CondicionDocumento.CONTADO,
                 forma_pago=FormaDocumento.EFECTIVO if forma_pago == FormaPago.EFECTIVO else FormaDocumento.TRANSFERENCIA,
                 rtn=cliente.rtn or "",
-                exenta=total_bruto,
+                exenta=Decimal("0.00"),
                 descuento=total_descuento,
                 total_documento=total_bruto,
                 nota=(payload.get("nota") or sync_note)[:200],
@@ -482,6 +515,9 @@ def procesar_factura_movil(payload, user):
                         libras=pl["libras"],
                         precio=pl["precio"],
                         descuento=pl["descuento"],
+                        tasa_impuesto=pl["tasa_impuesto"],
+                        base_imponible=pl["base_imponible"],
+                        impuesto_monto=pl["impuesto_monto"],
                         importe=pl["importe"],
                         costo_unitario=cu_out,
                         costo_total=ct_out,
@@ -496,6 +532,9 @@ def procesar_factura_movil(payload, user):
                 referencia=(payload.get("referencia_pago") or "")[:80],
                 creado_por=user,
             )
+
+            factura = cerrar_documento(factura)
+            contabilizar_factura(factura, usuario=user)
 
             MovimientoVehiculo.objects.bulk_create(
                 [
@@ -523,6 +562,10 @@ def procesar_factura_movil(payload, user):
                 monto=factura.total_documento,
                 origen="ANDROID",
             )
+            return factura
+
+    try:
+        factura = run_with_sqlite_retry(_ejecutar_tx)
 
     except IntegrityError:
         existing = Factura.objects.filter(mobile_uuid=uid).first()

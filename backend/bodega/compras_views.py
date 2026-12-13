@@ -421,8 +421,13 @@ class ProveedorDetailView(APIView):
         return Response({"proveedor": _serializar_proveedor(p)})
 
     def delete(self, request, pk):
-        if not (request.user.has_access("inventario.ingreso", "operate") or request.user.has_access("contabilidad.libros", "operate")):
-            raise PermissionDenied("No tienes permiso para eliminar proveedores.")
+        role_code = getattr(getattr(request.user, "role", None), "code", "")
+        if not (
+            request.user.is_superuser
+            or role_code in ("gerencia", "contador")
+            or request.user.has_access("usuarios.gestionar", "full")
+        ):
+            raise PermissionDenied("Solo Gerencia o Contabilidad pueden eliminar proveedores.")
         p = get_object_or_404(Proveedor, pk=pk)
         msg_bloqueo = (
             "No se puede eliminar este proveedor porque tiene compras o movimientos registrados. "

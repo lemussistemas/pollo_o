@@ -6,7 +6,7 @@ from django.db.models import Sum
 from django.utils import timezone
 
 from bodega.models import Existencia
-from bodega.services import StockError
+from bodega.services import StockError, existencias_bodega_fefo
 from productos.models import Producto
 
 from .models import (
@@ -377,6 +377,10 @@ def chequear_y_despachar_solicitud(
         raise WorkflowError(
             f"Ya existe una carga cerrada para {solicitud.vehiculo.nombre} el {solicitud.fecha_solicitada}."
         )
+    if not created and SolicitudCarga.objects.filter(carga=carga).exclude(pk=solicitud.pk).exists():
+        raise WorkflowError(
+            f"Ya existe una carga despachada para {solicitud.vehiculo.nombre} el {solicitud.fecha_solicitada}."
+        )
 
     estado_carga_anterior = carga.estado
     lineas_solicitud = list(solicitud.lineas.select_related("producto").all())
@@ -393,17 +397,13 @@ def chequear_y_despachar_solicitud(
         if cant_prep <= 0:
             continue
 
-        # Descontar de bodega en orden FEFO (lote que vence primero)
+        # Descontar estrictamente de Bodega Principal / Cuarto Frío en orden FEFO excluyendo vencidos
         restante = cant_prep
-        existencias = list(
-            Existencia.objects.select_for_update()
-            .filter(producto=linea.producto, cantidad__gt=0)
-            .order_by("fecha_vencimiento", "id")
-        )
+        existencias = existencias_bodega_fefo(linea.producto)
         disponible_total = sum((e.cantidad for e in existencias), Decimal("0"))
         if disponible_total < restante:
             raise WorkflowError(
-                f"Stock insuficiente en bodega para {linea.producto.nombre}: "
+                f"Stock vigente insuficiente en bodega para {linea.producto.nombre}: "
                 f"disponible {disponible_total}, solicitado para salida {restante}."
             )
         for ex in existencias:

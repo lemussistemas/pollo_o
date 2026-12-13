@@ -154,7 +154,7 @@ class IsGerenciaOrAdmin(BasePermission):
             return False
         if user.is_superuser:
             return True
-        return bool(user.role_id and user.role.code in (RoleCode.GERENCIA, RoleCode.ADMIN))
+        return bool(user.role_id and user.role.code == RoleCode.GERENCIA)
 
 
 class AppVersionView(APIView):
