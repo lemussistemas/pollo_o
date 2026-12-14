@@ -33,6 +33,7 @@ export function LoadsPage() {
   const [sellers, setSellers] = useState<{ id: number; full_name: string }[]>([])
   const [vehicleId, setVehicleId] = useState("")
   const [day, setDay] = useState(hoy)
+  const [loads, setLoads] = useState<Carga[]>([])
   const [load, setLoad] = useState<Carga | null>(null)
   const [stock, setStock] = useState<Existencia[]>([])
   const [existenciaId, setExistenciaId] = useState("")
@@ -67,7 +68,10 @@ export function LoadsPage() {
     const params = new URLSearchParams({ vehiculo: vehicleId, fecha: day })
     api<Carga[]>(`/api/distribucion/cargas/?${params.toString()}`)
       .then((rows) => {
-        if (!cancel) setLoad(rows[0] ?? null)
+        if (cancel) return
+        setLoads(rows)
+        const openOne = rows.find((r) => !r.tiene_retorno && r.estado !== "cerrada" && r.estado !== "cancelada")
+        setLoad(openOne ?? rows[0] ?? null)
       })
       .catch((cause: unknown) => {
         if (!cancel) setError(cause instanceof ApiError ? cause.message : "No se pudo leer la carga.")
@@ -94,16 +98,17 @@ export function LoadsPage() {
 
   if (!can("distribucion.carga")) return <Navigate to="/" replace />
 
-  async function openLoad() {
+  async function openLoad(forzarNueva = false) {
     setError("")
     setNotice("")
     try {
       const opened = await api<Carga>("/api/distribucion/cargas/", {
         method: "POST",
-        body: JSON.stringify({ vehiculo_id: Number(vehicleId), fecha: day }),
+        body: JSON.stringify({ vehiculo_id: Number(vehicleId), fecha: day, nueva: forzarNueva }),
       })
       setLoad(opened)
-      setNotice(`Carga de ${opened.vehiculo_nombre} lista.`)
+      setRevision((value) => value + 1)
+      setNotice(`Carga #${opened.id} de ${opened.vehiculo_nombre} lista.`)
     } catch (cause) {
       setError(cause instanceof ApiError ? cause.message : "No se pudo abrir la carga.")
     }
@@ -188,6 +193,24 @@ export function LoadsPage() {
             </select>
           </label>
         ) : null}
+        {loads.length > 1 ? (
+          <label>
+            Carga del día ({loads.length})
+            <select
+              value={load ? String(load.id) : ""}
+              onChange={(event) => {
+                const picked = loads.find((item) => String(item.id) === event.target.value)
+                if (picked) setLoad(picked)
+              }}
+            >
+              {loads.map((item, idx) => (
+                <option key={item.id} value={item.id}>
+                  Carga #{item.id} ({loads.length - idx}ª del día){item.tiene_retorno || item.estado === "cerrada" ? " · Cerrada" : " · Activa"}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
       </form>
       <div className={canLoad ? "users-layout" : "users-layout single"}>
         <section>
@@ -221,14 +244,21 @@ export function LoadsPage() {
           </div>
         </section>
         {canLoad ? (
-          <div>
-            {!load ? (
-              <button type="button" className="button" onClick={openLoad} disabled={!vehicleId}>
-                Abrir carga
-              </button>
+          <div className="stack">
+            {!load || load.tiene_retorno || load.estado === "cerrada" || load.estado === "cancelada" ? (
+              <div className="stack">
+                {load ? (
+                  <p className="perm-help">
+                    La carga #{load.id} ya fue cerrada/retornada. Puedes abrir una nueva carga para hoy.
+                  </p>
+                ) : null}
+                <button type="button" className="button" onClick={() => void openLoad(true)} disabled={!vehicleId}>
+                  {load ? "+ Abrir nueva carga" : "Abrir carga"}
+                </button>
+              </div>
             ) : (
               <form className="user-form" onSubmit={addLine}>
-                <h2>Agregar de bodega</h2>
+                <h2>Agregar de bodega (Carga #{load.id})</h2>
                 <label>
                   Existencia
                   <select required value={existenciaId} onChange={(event) => setExistenciaId(event.target.value)}>

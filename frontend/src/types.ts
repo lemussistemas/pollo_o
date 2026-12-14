@@ -349,6 +349,8 @@ export type Carga = {
   vehiculo: number
   vehiculo_nombre: string
   fecha: string
+  estado?: string
+  tiene_retorno?: boolean
   nota: string
   lineas: CargaLinea[]
   creado_en: string

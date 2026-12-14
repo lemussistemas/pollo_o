@@ -68,10 +68,14 @@ class CargaLineaSerializer(serializers.ModelSerializer):
 class CargaSerializer(serializers.ModelSerializer):
     vehiculo_nombre = serializers.CharField(source="vehiculo.nombre", read_only=True)
     lineas = CargaLineaSerializer(many=True, read_only=True)
+    tiene_retorno = serializers.SerializerMethodField()
 
     class Meta:
         model = Carga
-        fields = ["id", "vehiculo", "vehiculo_nombre", "fecha", "nota", "lineas", "creado_en"]
+        fields = ["id", "vehiculo", "vehiculo_nombre", "fecha", "estado", "tiene_retorno", "nota", "lineas", "creado_en"]
+
+    def get_tiene_retorno(self, obj):
+        return hasattr(obj, "retorno") and obj.retorno is not None
 
 
 class CargaWriteSerializer(serializers.Serializer):

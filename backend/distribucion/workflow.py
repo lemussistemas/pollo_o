@@ -344,7 +344,7 @@ def chequear_y_despachar_solicitud(
             f"(estado actual: {solicitud.get_estado_display()})."
         )
 
-    # Verificar que el vehículo no tenga otra carga abierta en otra fecha
+    # Verificar que el vehículo no tenga otra carga abierta sin cerrar (sin importar la fecha)
     otra_abierta = (
         Carga.objects.filter(vehiculo=solicitud.vehiculo, retorno__isnull=True)
         .exclude(
@@ -354,13 +354,13 @@ def chequear_y_despachar_solicitud(
                 EstadoCarga.PENDIENTE_CONFIRMACION_REGRESO,
             ]
         )
-        .exclude(fecha=solicitud.fecha_solicitada)
+        .order_by("-fecha", "-id")
         .first()
     )
     if otra_abierta is not None:
         raise WorkflowError(
             f"{solicitud.vehiculo.nombre} tiene una carga abierta del {otra_abierta.fecha.strftime('%d/%m/%Y')} "
-            f"({otra_abierta.get_estado_display()}). Cierra su regreso antes de despachar una nueva carga."
+            f"(#{otra_abierta.id} · {otra_abierta.get_estado_display()}). Cierra su regreso antes de despachar una nueva carga."
         )
 
     mapa_preparado = {}
@@ -373,26 +373,16 @@ def chequear_y_despachar_solicitud(
                     "cantidad_preparada",
                 )
 
-    carga, created = Carga.objects.get_or_create(
+    carga = Carga.objects.create(
         vehiculo=solicitud.vehiculo,
         fecha=solicitud.fecha_solicitada,
-        defaults={
-            "creado_por": usuario,
-            "nota": f"{solicitud.codigo} · {solicitud.observaciones[:150]}".strip(" ·"),
-            "estado": EstadoCarga.PENDIENTE_CHEQUEO_SALIDA,
-            "modalidad_jornada": solicitud.modalidad_jornada,
-            "ruta_autorizada": solicitud.ruta_aprobada or solicitud.ruta_solicitada,
-            "origen": origen,
-        },
+        creado_por=usuario,
+        nota=f"{solicitud.codigo} · {solicitud.observaciones[:150]}".strip(" ·"),
+        estado=EstadoCarga.PENDIENTE_CHEQUEO_SALIDA,
+        modalidad_jornada=solicitud.modalidad_jornada,
+        ruta_autorizada=solicitud.ruta_aprobada or solicitud.ruta_solicitada,
+        origen=origen,
     )
-    if not created and Retorno.objects.filter(carga=carga).exists():
-        raise WorkflowError(
-            f"Ya existe una carga cerrada para {solicitud.vehiculo.nombre} el {solicitud.fecha_solicitada}."
-        )
-    if not created and SolicitudCarga.objects.filter(carga=carga).exclude(pk=solicitud.pk).exists():
-        raise WorkflowError(
-            f"Ya existe una carga despachada para {solicitud.vehiculo.nombre} el {solicitud.fecha_solicitada}."
-        )
 
     estado_carga_anterior = carga.estado
     lineas_solicitud = list(solicitud.lineas.select_related("producto").all())

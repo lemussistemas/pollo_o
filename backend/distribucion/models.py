@@ -145,10 +145,7 @@ class Carga(models.Model):
     creado_en = models.DateTimeField("creado en", auto_now_add=True)
 
     class Meta:
-        constraints = [
-            models.UniqueConstraint(fields=["vehiculo", "fecha"], name="carga_vehiculo_fecha"),
-        ]
-        ordering = ["-fecha", "vehiculo__codigo"]
+        ordering = ["-fecha", "-id"]
         verbose_name = "carga"
         verbose_name_plural = "cargas"
 

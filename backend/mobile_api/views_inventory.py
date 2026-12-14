@@ -106,11 +106,17 @@ class MobileVehicleInventoryView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
         fecha = _parse_date(request.query_params.get("fecha"))
-        carga = (
+        carga_qs = (
             Carga.objects.select_related("vehiculo__vendedor")
             .prefetch_related("lineas__producto__categoria")
             .filter(vehiculo=vehicle, fecha=fecha)
+        )
+        carga = (
+            carga_qs.filter(retorno__isnull=True)
+            .exclude(estado__in=[EstadoCarga.CERRADA, EstadoCarga.CANCELADA])
+            .order_by("-id")
             .first()
+            or carga_qs.order_by("-id").first()
         )
         stock_rows = (
             Existencia.objects.filter(cantidad__gt=0, producto__activo=True)
@@ -226,23 +232,26 @@ class MobileTransferListCreateView(APIView):
 
         try:
             with transaction.atomic():
-                carga, created = Carga.objects.select_for_update().get_or_create(
-                    vehiculo=vehicle,
-                    fecha=fecha,
-                    defaults={
-                        "nota": nota,
-                        "estado": EstadoCarga.CONFIRMADA,
-                        "origen": "android",
-                        "mobile_uuid": parsed_uuid,
-                        "creado_por": request.user,
-                    },
+                carga = (
+                    Carga.objects.select_for_update()
+                    .filter(vehiculo=vehicle, fecha=fecha, retorno__isnull=True)
+                    .exclude(estado__in=[EstadoCarga.CERRADA, EstadoCarga.CANCELADA])
+                    .order_by("-id")
+                    .first()
                 )
-                if not created:
-                    if Retorno.objects.filter(carga=carga).exists():
-                        raise StockError("La carga de hoy ya regresó a bodega.")
-                    if parsed_uuid and carga.mobile_uuid is None:
-                        carga.mobile_uuid = parsed_uuid
-                        carga.save(update_fields=["mobile_uuid"])
+                if carga is None:
+                    carga = Carga.objects.create(
+                        vehiculo=vehicle,
+                        fecha=fecha,
+                        nota=nota,
+                        estado=EstadoCarga.CONFIRMADA,
+                        origen="android",
+                        mobile_uuid=parsed_uuid,
+                        creado_por=request.user,
+                    )
+                elif parsed_uuid and carga.mobile_uuid is None:
+                    carga.mobile_uuid = parsed_uuid
+                    carga.save(update_fields=["mobile_uuid"])
 
                 now = timezone.now()
                 for prod_id, qty_needed in parsed_items:

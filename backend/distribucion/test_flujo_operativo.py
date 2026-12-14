@@ -379,3 +379,70 @@ class FlujoOperativoYCAITests(TestCase):
         )
         self.assertEqual(res_exp.status_code, 400)
         self.assertIn("venció", str(res_exp.data))
+
+    def test_multiples_cargas_mismo_dia_tras_cerrar_anterior(self):
+        from django.utils import timezone
+        from bodega.models import EstadoJornadaBodega, JornadaBodega
+        from distribucion.services import regresar
+        from distribucion.workflow import (
+            chequear_y_despachar_solicitud,
+            crear_solicitud_carga,
+            estado_unico_vehiculo,
+            revisar_solicitud_gerencia,
+        )
+
+        JornadaBodega.objects.create(estado=EstadoJornadaBodega.ABIERTA)
+        hoy = timezone.localdate()
+
+        # 1. Primera solicitud y carga del día
+        sol1, _ = crear_solicitud_carga(
+            vendedor=self.vendedor,
+            vehiculo=self.vehiculo,
+            ruta_solicitada="olanchito",
+            fecha_solicitada=hoy,
+            items=[{"producto_id": self.producto.id, "cantidad": "10"}],
+        )
+        revisar_solicitud_gerencia(solicitud=sol1, decision="aprobar", usuario=self.gerencia)
+        sol1, carga1 = chequear_y_despachar_solicitud(solicitud=sol1, usuario=self.bodega)
+        self.assertEqual(carga1.estado, EstadoCarga.EN_RUTA)
+
+        # Mientras carga1 siga abierta, una 2da solicitud NO puede despacharse todavía
+        sol2, _ = crear_solicitud_carga(
+            vendedor=self.vendedor,
+            vehiculo=self.vehiculo,
+            ruta_solicitada="olanchito",
+            fecha_solicitada=hoy,
+            items=[{"producto_id": self.producto.id, "cantidad": "5"}],
+        )
+        revisar_solicitud_gerencia(solicitud=sol2, decision="aprobar", usuario=self.gerencia)
+        from distribucion.workflow import WorkflowError
+
+        with self.assertRaises(WorkflowError):
+            chequear_y_despachar_solicitud(solicitud=sol2, usuario=self.bodega)
+
+        # 2. Regresa carga1 y se cierra
+        cl1 = carga1.lineas.first()
+        regresar(carga1, {cl1.id: Decimal("10")}, self.bodega)
+        carga1.refresh_from_db()
+        self.assertEqual(carga1.estado, EstadoCarga.CERRADA)
+
+        # 3. Ahora SÍ se puede despachar la 2da carga el MISMO día!
+        sol2, carga2 = chequear_y_despachar_solicitud(solicitud=sol2, usuario=self.bodega)
+        self.assertNotEqual(carga2.id, carga1.id)
+        self.assertEqual(carga2.fecha, hoy)
+        self.assertEqual(carga2.estado, EstadoCarga.EN_RUTA)
+        self.assertEqual(Carga.objects.filter(vehiculo=self.vehiculo, fecha=hoy).count(), 2)
+        self.assertEqual(estado_unico_vehiculo(self.vehiculo)["carga_id"], carga2.id)
+
+        # 4. Cerrar carga2 y abrir una 3ra carga directa desde /api/distribucion/cargas/
+        cl2 = carga2.lineas.first()
+        regresar(carga2, {cl2.id: Decimal("5")}, self.bodega)
+        bod_api = self._client_for(self.bodega)
+        res3 = bod_api.post(
+            "/api/distribucion/cargas/",
+            {"vehiculo_id": self.vehiculo.id, "fecha": hoy.isoformat()},
+            format="json",
+        )
+        self.assertEqual(res3.status_code, 201, res3.content)
+        self.assertNotEqual(res3.data["id"], carga2.id)
+        self.assertEqual(Carga.objects.filter(vehiculo=self.vehiculo, fecha=hoy).count(), 3)

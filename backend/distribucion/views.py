@@ -14,7 +14,7 @@ from accounts.permissions import require_access
 from bodega.services import StockError, exigir_bodega_abierta
 from clientes.models import PuntoVenta
 
-from .models import Carga, Ruta, SolicitudCarga, Vehiculo
+from .models import Carga, EstadoCarga, Ruta, SolicitudCarga, Vehiculo
 from .serializers import CargaSerializer, CargaWriteSerializer, LineaWriteSerializer, VehiculoAssignSerializer, VehiculoSerializer
 from .services import agregar_linea, despachar, regresar
 
@@ -34,7 +34,12 @@ def vehiculos_para(user):
 
 
 def cargas_para(user):
-    return Carga.objects.filter(vehiculo__in=vehiculos_para(user)).select_related("vehiculo").prefetch_related("lineas__producto")
+    return (
+        Carga.objects.filter(vehiculo__in=vehiculos_para(user))
+        .select_related("vehiculo", "retorno")
+        .prefetch_related("lineas__producto")
+        .order_by("-fecha", "-id")
+    )
 
 
 class VehiculoListView(APIView):
@@ -85,11 +90,25 @@ class CargaListCreateView(APIView):
         vehicle = get_object_or_404(vehiculos_para(request.user), pk=write.validated_data["vehiculo"].pk)
         if vehicle.en_mantenimiento:
             raise ValidationError({"vehiculo": "Este vehículo está en mantenimiento y no puede recibir cargas ni rutas."})
-        carga, created = Carga.objects.get_or_create(
-            vehiculo=vehicle,
-            fecha=write.validated_data["fecha"],
-            defaults={"nota": write.validated_data.get("nota", ""), "creado_por": request.user},
+        fecha_carga = write.validated_data["fecha"]
+        forzar_nueva = bool(request.data.get("nueva", False))
+        carga_abierta = (
+            Carga.objects.filter(vehiculo=vehicle, fecha=fecha_carga, retorno__isnull=True)
+            .exclude(estado__in=[EstadoCarga.CERRADA, EstadoCarga.CANCELADA])
+            .order_by("-id")
+            .first()
         )
+        if carga_abierta is not None and not forzar_nueva:
+            carga = carga_abierta
+            created = False
+        else:
+            carga = Carga.objects.create(
+                vehiculo=vehicle,
+                fecha=fecha_carga,
+                nota=write.validated_data.get("nota", ""),
+                creado_por=request.user,
+            )
+            created = True
         carga = cargas_para(request.user).get(pk=carga.pk)
         return Response(CargaSerializer(carga).data, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
 
@@ -155,8 +174,14 @@ class DespachoListCreateView(APIView):
             return payload
         vehicle = get_object_or_404(vehicles, pk=vehiculo_id)
         carga = (
-            Carga.objects.filter(vehiculo=vehicle, fecha=fecha)
+            Carga.objects.filter(vehiculo=vehicle, fecha=fecha, retorno__isnull=True)
+            .exclude(estado__in=[EstadoCarga.CERRADA, EstadoCarga.CANCELADA])
             .prefetch_related("lineas__producto", "lineas__repartos", "despachos__punto", "despachos__lineas__linea__producto")
+            .order_by("-id")
+            .first()
+            or Carga.objects.filter(vehiculo=vehicle, fecha=fecha)
+            .prefetch_related("lineas__producto", "lineas__repartos", "despachos__punto", "despachos__lineas__linea__producto")
+            .order_by("-id")
             .first()
         )
         if carga is None:
@@ -318,9 +343,16 @@ class RetornoListCreateView(APIView):
             return payload
         vehicle = get_object_or_404(vehicles, pk=vehiculo_id)
         carga = (
-            Carga.objects.filter(vehiculo=vehicle, fecha=fecha)
+            Carga.objects.filter(vehiculo=vehicle, fecha=fecha, retorno__isnull=True)
+            .exclude(estado__in=[EstadoCarga.CERRADA, EstadoCarga.CANCELADA])
             .select_related("retorno")
             .prefetch_related("lineas__producto", "lineas__repartos", "lineas__retorno_linea")
+            .order_by("-id")
+            .first()
+            or Carga.objects.filter(vehiculo=vehicle, fecha=fecha)
+            .select_related("retorno")
+            .prefetch_related("lineas__producto", "lineas__repartos", "lineas__retorno_linea")
+            .order_by("-id")
             .first()
         )
         if carga is None:

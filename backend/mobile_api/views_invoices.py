@@ -252,7 +252,23 @@ def procesar_factura_movil(payload, user):
     if carga_id:
         carga = Carga.objects.filter(pk=carga_id, vehiculo=vehicle).first()
     else:
-        carga = Carga.objects.filter(vehiculo=vehicle, fecha=fecha_doc).first()
+        carga = (
+            Carga.objects.filter(
+                vehiculo=vehicle,
+                fecha=fecha_doc,
+                retorno__isnull=True,
+                estado__in=[EstadoCarga.CONFIRMADA, EstadoCarga.EN_RUTA],
+            )
+            .order_by("-id")
+            .first()
+        )
+        if carga is None:
+            carga = (
+                Carga.objects.filter(vehiculo=vehicle, retorno__isnull=True)
+                .exclude(estado__in=[EstadoCarga.CERRADA, EstadoCarga.CANCELADA])
+                .order_by("-fecha", "-id")
+                .first()
+            )
         if carga is None:
             carga = Carga.objects.filter(vehiculo=vehicle).order_by("-fecha", "-id").first()
 
@@ -731,7 +747,17 @@ class MobileSyncStatusView(APIView):
         _require_mobile_access(request.user)
         vehicle = _assigned_vehicle(request.user)
         today = timezone.localdate()
-        carga = Carga.objects.filter(vehiculo=vehicle, fecha=today).first() if vehicle else None
+        carga = (
+            (
+                Carga.objects.filter(vehiculo=vehicle, fecha=today, retorno__isnull=True)
+                .exclude(estado__in=[EstadoCarga.CERRADA, EstadoCarga.CANCELADA])
+                .order_by("-id")
+                .first()
+                or Carga.objects.filter(vehiculo=vehicle, fecha=today).order_by("-id").first()
+            )
+            if vehicle
+            else None
+        )
 
         facturas_qs = Factura.objects.filter(origen=OrigenFactura.ANDROID, creado_por=request.user)
         if vehicle:

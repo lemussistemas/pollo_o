@@ -692,9 +692,15 @@ def _ruta(user, vehiculo_id, fecha, cliente_id):
         .prefetch_related("lineas__producto", "lineas__repartos")
     )
     if fecha:
-        carga = carga_query.filter(fecha=fecha).first()
+        carga = (
+            carga_query.filter(fecha=fecha, retorno__isnull=True).order_by("-id").first()
+            or carga_query.filter(fecha=fecha).order_by("-id").first()
+        )
     else:
-        carga = carga_query.order_by("-fecha", "-id").first()
+        carga = (
+            carga_query.filter(retorno__isnull=True).order_by("-fecha", "-id").first()
+            or carga_query.order_by("-fecha", "-id").first()
+        )
     if carga is None:
         return payload
     cliente = Cliente.objects.filter(pk=cliente_id, activo=True).first() if cliente_id else None
