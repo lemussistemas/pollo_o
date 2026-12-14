@@ -13,11 +13,17 @@ class ExistenciaSerializer(serializers.ModelSerializer):
     producto_codigo = serializers.CharField(source="producto.codigo", read_only=True)
     unidad = serializers.CharField(source="producto.unidad", read_only=True)
     unidad_label = serializers.CharField(source="producto.get_unidad_display", read_only=True)
+    ubicacion_id = serializers.IntegerField(read_only=True)
+    ubicacion_nombre = serializers.CharField(source="ubicacion.nombre", read_only=True, default="Bodega Principal")
+    ubicacion_tipo = serializers.CharField(source="ubicacion.tipo", read_only=True, default="bodega_principal")
 
     class Meta:
         model = Existencia
         fields = [
             "id",
+            "ubicacion_id",
+            "ubicacion_nombre",
+            "ubicacion_tipo",
             "producto",
             "producto_nombre",
             "producto_codigo",

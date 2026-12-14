@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react"
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react"
 import type { FormEvent } from "react"
 import { Navigate } from "react-router-dom"
 
@@ -167,6 +167,7 @@ export function WarehousePage() {
   const [jornadaEstado, setJornadaEstado] = useState<"ABIERTA" | "CERRADA">("CERRADA")
   const [togglingJornada, setTogglingJornada] = useState(false)
   const [search, setSearch] = useState("")
+  const [expandedProducts, setExpandedProducts] = useState<Record<number, boolean>>({})
 
   // New movement form
   const [tipo, setTipo] = useState<"ingreso" | "salida_danado">("ingreso")
@@ -412,16 +413,71 @@ export function WarehousePage() {
     }
   }
 
-  const filteredStock = existencias.filter((ex) => {
-    const term = search.trim().toLowerCase()
-    if (!term) return true
-    return (
-      ex.producto_nombre.toLowerCase().includes(term) ||
-      (ex.producto_codigo || "").toLowerCase().includes(term) ||
-      (ex.codigo_barra || "").toLowerCase().includes(term) ||
-      (ex.lote || "").toLowerCase().includes(term)
-    )
-  })
+  const filteredStock = useMemo(
+    () =>
+      existencias.filter((ex) => {
+        const term = search.trim().toLowerCase()
+        if (!term) return true
+        return (
+          ex.producto_nombre.toLowerCase().includes(term) ||
+          (ex.producto_codigo || "").toLowerCase().includes(term) ||
+          (ex.codigo_barra || "").toLowerCase().includes(term) ||
+          (ex.lote || "").toLowerCase().includes(term)
+        )
+      }),
+    [existencias, search],
+  )
+
+  const groupedStock = useMemo(() => {
+    const map = new Map<
+      number,
+      {
+        producto: number
+        producto_codigo: string
+        producto_nombre: string
+        unidad: string
+        unidad_label: string
+        codigo_barra: string
+        cantidadTotal: number
+        items: Existencia[]
+      }
+    >()
+    for (const ex of filteredStock) {
+      const qtyNum = Number(ex.cantidad) || 0
+      const current = map.get(ex.producto)
+      if (!current) {
+        map.set(ex.producto, {
+          producto: ex.producto,
+          producto_codigo: ex.producto_codigo || "",
+          producto_nombre: ex.producto_nombre,
+          unidad: ex.unidad,
+          unidad_label: ex.unidad_label,
+          codigo_barra: ex.codigo_barra || "",
+          cantidadTotal: qtyNum,
+          items: [ex],
+        })
+      } else {
+        current.cantidadTotal = Math.round((current.cantidadTotal + qtyNum) * 1000) / 1000
+        if (!current.codigo_barra && ex.codigo_barra) {
+          current.codigo_barra = ex.codigo_barra
+        }
+        current.items.push(ex)
+      }
+    }
+    return Array.from(map.values()).map((group) => {
+      group.items.sort((a, b) => {
+        if (!a.fecha_vencimiento && !b.fecha_vencimiento) return a.id - b.id
+        if (!a.fecha_vencimiento) return 1
+        if (!b.fecha_vencimiento) return -1
+        return a.fecha_vencimiento.localeCompare(b.fecha_vencimiento)
+      })
+      return group
+    })
+  }, [filteredStock])
+
+  function toggleExpandProduct(productoIdNum: number) {
+    setExpandedProducts((prev) => ({ ...prev, [productoIdNum]: !prev[productoIdNum] }))
+  }
 
   return (
     <div className="page">
@@ -550,7 +606,7 @@ export function WarehousePage() {
           className={tab === "existencias" ? "tab-btn tab-active" : "tab-btn"}
           onClick={() => setTab("existencias")}
         >
-          Existencias en bodega ({filteredStock.length})
+          Existencias en bodega ({groupedStock.length})
         </button>
         <button
           type="button"
@@ -1079,8 +1135,13 @@ export function WarehousePage() {
       <section className="panel">
         <div className="page-head" style={{ marginBottom: "0.75rem" }}>
           <div>
-            <h2>Existencias actuales en bodega ({filteredStock.length})</h2>
-            <p className="perm-help">Si ingresaste un producto con error, haz clic en "Editar" para corregirlo.</p>
+            <h2>
+              Existencias actuales en bodega ({groupedStock.length}
+              {filteredStock.length > groupedStock.length ? ` · ${filteredStock.length} lotes` : ""})
+            </h2>
+            <p className="perm-help">
+              Las existencias del mismo producto en bodega se suman automáticamente. Si ingresaste un producto con error, haz clic en "Editar" para corregirlo.
+            </p>
           </div>
           <label style={{ minWidth: "240px" }}>
             Buscar en bodega
@@ -1106,42 +1167,121 @@ export function WarehousePage() {
               </tr>
             </thead>
             <tbody>
-              {filteredStock.length === 0 ? (
+              {groupedStock.length === 0 ? (
                 <tr>
                   <td colSpan={canOperate ? 8 : 7}>No hay existencias registradas en bodega.</td>
                 </tr>
               ) : (
-                filteredStock.map((ex, idx) => (
-                  <tr key={ex.id}>
-                    <td className="muted">{idx + 1}</td>
-                    <td className="code-mono">{ex.producto_codigo || "—"}</td>
-                    <td>
-                      <strong>{ex.producto_nombre}</strong>
-                    </td>
-                    <td className="code-mono">{ex.codigo_barra || "—"}</td>
-                    <td>{ex.lote || "—"}</td>
-                    <td>{fmtDate(ex.fecha_vencimiento)}</td>
-                    <td className="num">
-                      <strong>
-                        {Number(ex.cantidad).toLocaleString("es-HN", { maximumFractionDigits: 3 })}{" "}
-                        {ex.unidad === "libra" ? "LB" : "UN"}
-                      </strong>
-                    </td>
-                    {canOperate ? (
-                      <td>
-                        <button
-                          type="button"
-                          className="button button-quiet"
-                          disabled={jornadaEstado !== "ABIERTA"}
-                          title={jornadaEstado !== "ABIERTA" ? "Abre la jornada de Bodega para editar existencias" : undefined}
-                          onClick={() => openEdit(ex)}
-                        >
-                          Editar
-                        </button>
-                      </td>
-                    ) : null}
-                  </tr>
-                ))
+                groupedStock.map((group, idx) => {
+                  const single = group.items.length === 1 ? group.items[0] : null
+                  const isExpanded = Boolean(expandedProducts[group.producto])
+                  const nextExpiry = group.items.find((i) => i.fecha_vencimiento)?.fecha_vencimiento ?? null
+                  const unitLabel = group.unidad === "libra" ? "LB" : "UN"
+                  return (
+                    <Fragment key={group.producto}>
+                      <tr>
+                        <td className="muted">{idx + 1}</td>
+                        <td className="code-mono">{group.producto_codigo || "—"}</td>
+                        <td>
+                          <strong>{group.producto_nombre}</strong>
+                        </td>
+                        <td className="code-mono">{group.codigo_barra || "—"}</td>
+                        <td>
+                          {single ? (
+                            single.lote || "—"
+                          ) : (
+                            <button
+                              type="button"
+                              className="badge-pill badge-info"
+                              style={{ border: "none", cursor: "pointer" }}
+                              onClick={() => toggleExpandProduct(group.producto)}
+                              title="Ver detalle por lote/vencimiento"
+                            >
+                              {group.items.length} lotes {isExpanded ? "▾" : "▸"}
+                            </button>
+                          )}
+                        </td>
+                        <td>
+                          {single ? (
+                            fmtDate(single.fecha_vencimiento)
+                          ) : nextExpiry ? (
+                            <span title="Vencimiento más próximo">Próx: {fmtDate(nextExpiry)}</span>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                        <td className="num">
+                          <strong>
+                            {group.cantidadTotal.toLocaleString("es-HN", { maximumFractionDigits: 3 })} {unitLabel}
+                          </strong>
+                        </td>
+                        {canOperate ? (
+                          <td>
+                            {single ? (
+                              <button
+                                type="button"
+                                className="button button-quiet"
+                                disabled={jornadaEstado !== "ABIERTA"}
+                                title={
+                                  jornadaEstado !== "ABIERTA"
+                                    ? "Abre la jornada de Bodega para editar existencias"
+                                    : undefined
+                                }
+                                onClick={() => openEdit(single)}
+                              >
+                                Editar
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="button button-quiet"
+                                onClick={() => toggleExpandProduct(group.producto)}
+                              >
+                                {isExpanded ? "Ocultar lotes" : `Ver lotes (${group.items.length})`}
+                              </button>
+                            )}
+                          </td>
+                        ) : null}
+                      </tr>
+                      {!single && isExpanded
+                        ? group.items.map((ex, subIdx) => (
+                            <tr key={ex.id} style={{ background: "#f8fafc" }}>
+                              <td className="muted" style={{ paddingLeft: "1.5rem" }}>
+                                {idx + 1}.{subIdx + 1}
+                              </td>
+                              <td className="code-mono muted">{ex.producto_codigo || "—"}</td>
+                              <td className="muted">
+                                {ex.ubicacion_nombre || "Bodega Principal"}
+                              </td>
+                              <td className="code-mono">{ex.codigo_barra || "—"}</td>
+                              <td>{ex.lote || "—"}</td>
+                              <td>{fmtDate(ex.fecha_vencimiento)}</td>
+                              <td className="num">
+                                {Number(ex.cantidad).toLocaleString("es-HN", { maximumFractionDigits: 3 })} {unitLabel}
+                              </td>
+                              {canOperate ? (
+                                <td>
+                                  <button
+                                    type="button"
+                                    className="button button-quiet"
+                                    disabled={jornadaEstado !== "ABIERTA"}
+                                    title={
+                                      jornadaEstado !== "ABIERTA"
+                                        ? "Abre la jornada de Bodega para editar existencias"
+                                        : undefined
+                                    }
+                                    onClick={() => openEdit(ex)}
+                                  >
+                                    Editar
+                                  </button>
+                                </td>
+                              ) : null}
+                            </tr>
+                          ))
+                        : null}
+                    </Fragment>
+                  )
+                })
               )}
             </tbody>
           </table>

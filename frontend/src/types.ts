@@ -292,6 +292,9 @@ export type Producto = {
 
 export type Existencia = {
   id: number
+  ubicacion_id?: number | null
+  ubicacion_nombre?: string
+  ubicacion_tipo?: string
   producto: number
   producto_nombre: string
   producto_codigo: string

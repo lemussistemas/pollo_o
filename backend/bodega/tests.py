@@ -133,3 +133,57 @@ class BodegaTests(TestCase):
             format="json",
         )
         self.assertEqual(blocked.status_code, 403)
+
+    def test_existencias_bodega_excludes_pos_and_sums_repeated_ingresos(self):
+        from django.core.cache import cache
+        from bodega.models import EstadoJornadaBodega, Existencia, JornadaBodega, TipoUbicacion, Ubicacion
+        from bodega.services import trasladar_ubicacion
+
+        cache.clear()
+        self.addCleanup(cache.clear)
+        JornadaBodega.objects.create(estado=EstadoJornadaBodega.ABIERTA)
+        inventario = self.login("inventario")
+        vence = (timezone.localdate() + timedelta(days=10)).isoformat()
+
+        # Dos ingresos del mismo producto/lote/vencimiento deben sumarse en 1 sola existencia
+        r1 = inventario.post(
+            "/api/bodega/movimientos/",
+            {"tipo": "ingreso", "producto_id": self.huevo.id, "cantidad": "10", "fecha_vencimiento": vence},
+            format="json",
+        )
+        self.assertEqual(r1.status_code, 201, r1.content)
+        r2 = inventario.post(
+            "/api/bodega/movimientos/",
+            {"tipo": "ingreso", "producto_id": self.huevo.id, "cantidad": "5", "fecha_vencimiento": vence},
+            format="json",
+        )
+        self.assertEqual(r2.status_code, 201, r2.content)
+
+        stock = inventario.get("/api/bodega/existencias/").data
+        huevo_rows = [r for r in stock if r["producto"] == self.huevo.id]
+        self.assertEqual(len(huevo_rows), 1)
+        self.assertEqual(Decimal(huevo_rows[0]["cantidad"]), Decimal("15.000"))
+
+        # Trasladar 3 a POS · Sala de ventas NO debe duplicar la fila en /api/bodega/existencias/
+        pos_ub, _ = Ubicacion.objects.get_or_create(
+            codigo="pos-sala-ventas-test",
+            defaults={"nombre": "POS · Sala de ventas", "tipo": TipoUbicacion.PUNTO_VENTA},
+        )
+        ex_bodega = Existencia.objects.get(pk=huevo_rows[0]["id"])
+        trasladar_ubicacion(
+            existencia_id=ex_bodega.id,
+            cantidad=Decimal("3.000"),
+            ubicacion_destino=pos_ub,
+            usuario=None,
+            nota="Traslado a POS",
+        )
+
+        stock_after = inventario.get("/api/bodega/existencias/").data
+        huevo_after = [r for r in stock_after if r["producto"] == self.huevo.id]
+        self.assertEqual(len(huevo_after), 1)
+        self.assertEqual(Decimal(huevo_after[0]["cantidad"]), Decimal("12.000"))
+
+        # Con ?todas=1 sí se incluyen ambas ubicaciones (Bodega + POS)
+        stock_all = inventario.get("/api/bodega/existencias/?todas=1").data
+        huevo_all = [r for r in stock_all if r["producto"] == self.huevo.id]
+        self.assertEqual(len(huevo_all), 2)

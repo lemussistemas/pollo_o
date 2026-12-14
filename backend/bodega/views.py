@@ -1,4 +1,5 @@
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework import generics, status
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -12,7 +13,7 @@ from accounts.permissions import require_access
 from productos.models import Producto
 
 from .kardex import _d2 as _k_d2, costo_vigente_producto, registrar_kardex_entrada, registrar_kardex_salida
-from .models import EstadoJornadaBodega, Existencia, JornadaBodega, Movimiento, TipoKardex, TipoMovimiento
+from .models import EstadoJornadaBodega, Existencia, JornadaBodega, Movimiento, TipoKardex, TipoMovimiento, TipoUbicacion
 from .serializers import ExistenciaSerializer, MovimientoSerializer, MovimientoWriteSerializer
 from .services import StockError, aplicar_movimiento, exigir_bodega_abierta, ubicacion_default
 
@@ -50,7 +51,17 @@ class ExistenciaListView(generics.ListAPIView):
     pagination_class = None
 
     def get_queryset(self):
-        return Existencia.objects.select_related("producto").filter(cantidad__gt=0)
+        qs = Existencia.objects.select_related("producto", "ubicacion").filter(cantidad__gt=0)
+        params = self.request.query_params
+        ubicacion_id = (params.get("ubicacion") or params.get("ubicacion_id") or "").strip()
+        if ubicacion_id.isdigit():
+            return qs.filter(ubicacion_id=int(ubicacion_id))
+        if params.get("todas") == "1":
+            return qs
+        return qs.filter(
+            Q(ubicacion__isnull=True)
+            | Q(ubicacion__tipo__in=[TipoUbicacion.BODEGA_PRINCIPAL, TipoUbicacion.CUARTO_FRIO])
+        )
 
 
 class ExistenciaDetailView(APIView):
