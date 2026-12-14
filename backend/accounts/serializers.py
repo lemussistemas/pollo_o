@@ -5,7 +5,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
 from .catalog import MODULE_LABELS
-from .models import AppVersionConfig, Role, RoleCode, User
+from .models import AccessLevel, AppVersionConfig, Permission, Role, RoleCode, User
 
 USERNAME_PATTERN = re.compile(r"[a-z0-9._-]{3,150}")
 
@@ -56,6 +56,8 @@ class UserSerializer(serializers.ModelSerializer):
     role = RoleBriefSerializer(read_only=True)
     full_name = serializers.SerializerMethodField()
     permissions = serializers.SerializerMethodField()
+    custom_permissions = serializers.SerializerMethodField()
+    is_admin = serializers.SerializerMethodField()
 
     vehiculo_asignado_nombre = serializers.SerializerMethodField()
 
@@ -70,19 +72,30 @@ class UserSerializer(serializers.ModelSerializer):
             "email",
             "phone",
             "is_active",
+            "is_admin",
             "role",
             "vehiculo_asignado",
             "vehiculo_asignado_nombre",
             "permissions",
+            "custom_permissions",
             "last_login",
             "date_joined",
         )
+
+    def get_is_admin(self, user):
+        return user.is_admin_role()
+
+    def get_custom_permissions(self, user):
+        if not getattr(user, "pk", None):
+            return {}
+        return {cp.permission.code: cp.level for cp in user.user_permissions_custom.all()}
 
     def get_vehiculo_asignado_nombre(self, user):
         if not user.vehiculo_asignado_id:
             return ""
         v = user.vehiculo_asignado
-        return f"{v.nombre} ({v.placa})" if v.placa else v.nombre
+        placa = getattr(v, "placa", "") or getattr(v, "codigo", "")
+        return f"{v.nombre} ({placa})" if placa else v.nombre
 
     def get_full_name(self, user):
         full_name = user.get_full_name().strip()
@@ -91,8 +104,28 @@ class UserSerializer(serializers.ModelSerializer):
     def get_permissions(self, user):
         if not user.role_id:
             return []
+        custom_map = {cp.permission.code: cp.level for cp in user.user_permissions_custom.all()}
+        is_admin = user.is_admin_role()
         grants = sorted(user.role.grants.all(), key=lambda grant: grant.permission.sort_order)
-        return [grant_payload(grant) for grant in grants]
+        result = []
+        for grant in grants:
+            code = grant.permission.code
+            if is_admin:
+                effective_level = AccessLevel.FULL
+                overridden = False
+            elif code in custom_map:
+                effective_level = custom_map[code]
+                overridden = effective_level != grant.level
+            else:
+                effective_level = grant.level
+                overridden = False
+            payload = grant_payload(grant)
+            payload["level"] = effective_level
+            payload["level_label"] = AccessLevel(effective_level).label
+            payload["role_level"] = grant.level
+            payload["overridden"] = overridden
+            result.append(payload)
+        return result
 
 
 class UserWriteSerializer(serializers.ModelSerializer):
@@ -180,29 +213,42 @@ class UserWriteSerializer(serializers.ModelSerializer):
         if self.instance is not None:
             next_role = attrs.get("role", self.instance.role)
             next_active = attrs.get("is_active", self.instance.is_active)
-            was_active_gerencia = (
-                self.instance.is_active
-                and self.instance.role_id
-                and self.instance.role.code == RoleCode.GERENCIA
-            )
-            stays_gerencia = (
-                next_active and next_role is not None and next_role.code == RoleCode.GERENCIA
-            )
-            if was_active_gerencia and not stays_gerencia:
-                still_there = (
-                    User.objects.filter(is_active=True, role__code=RoleCode.GERENCIA)
-                    .exclude(pk=self.instance.pk)
-                    .exists()
+            for protected_code, label in (
+                (RoleCode.ADMIN, "Administrador"),
+                (RoleCode.GERENCIA, "Gerencia"),
+            ):
+                was_active_role = (
+                    self.instance.is_active
+                    and self.instance.role_id
+                    and self.instance.role.code == protected_code
                 )
-                if not still_there:
-                    raise serializers.ValidationError(
-                        "Debe quedar al menos un usuario activo con el rol de admin."
+                stays_role = (
+                    next_active
+                    and next_role is not None
+                    and next_role.code == protected_code
+                )
+                if was_active_role and not stays_role:
+                    still_there = (
+                        User.objects.filter(is_active=True, role__code=protected_code)
+                        .exclude(pk=self.instance.pk)
+                        .exists()
                     )
+                    if not still_there:
+                        raise serializers.ValidationError(
+                            f"Debe quedar al menos un usuario activo con el rol de {label} (administración)."
+                        )
         return attrs
 
     def create(self, validated_data):
         password = validated_data.pop("password")
         validated_data.setdefault("is_active", True)
+        role = validated_data.get("role")
+        if role and role.code == RoleCode.ADMIN:
+            validated_data["is_staff"] = True
+            validated_data["is_superuser"] = True
+        elif role and role.code == RoleCode.GERENCIA:
+            validated_data["is_staff"] = True
+            validated_data["is_superuser"] = False
         user = User(**validated_data)
         user.set_password(password)
         user.save()
@@ -212,6 +258,16 @@ class UserWriteSerializer(serializers.ModelSerializer):
         password = validated_data.pop("password", None)
         for field, value in validated_data.items():
             setattr(instance, field, value)
+        if instance.role_id:
+            if instance.role.code == RoleCode.ADMIN:
+                instance.is_staff = True
+                instance.is_superuser = True
+            elif instance.role.code == RoleCode.GERENCIA:
+                instance.is_staff = True
+                instance.is_superuser = False
+            else:
+                instance.is_staff = False
+                instance.is_superuser = False
         if password:
             instance.set_password(password)
         instance.save()

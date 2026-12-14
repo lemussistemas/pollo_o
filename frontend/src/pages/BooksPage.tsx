@@ -88,7 +88,7 @@ function MonthTable({
 export function BooksPage() {
   const { user, can } = useAuth()
   const roleCode = user?.role?.code || ""
-  const canSeeKardex = roleCode === "gerencia" || roleCode === "contador"
+  const canSeeKardex = roleCode === "admin" || roleCode === "gerencia" || roleCode === "contador" || roleCode === "chequeo"
   const [resumen, setResumen] = useState<LibroResumen | null>(null)
   const [page, setPage] = useState<Page<DocumentoVenta> | null>(null)
   const [pageNumber, setPageNumber] = useState(1)

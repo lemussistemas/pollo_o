@@ -147,7 +147,7 @@ export function InvoiceSheet({
 
   const abierta = canAct && factura.estado === "vigente"
   const roleCode = user?.role?.code || ""
-  const canAnular = factura.estado === "vigente" && (roleCode === "gerencia" || roleCode === "contador")
+  const canAnular = factura.estado === "vigente" && (roleCode === "admin" || roleCode === "gerencia" || roleCode === "contador")
   const saldo = Number(factura.saldo)
 
   // Separación estricta entre Factura Fiscal (con CAI) y Comprobante Interno (sin CAI)

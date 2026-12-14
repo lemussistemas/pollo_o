@@ -48,6 +48,8 @@ const FIELD_LABELS: Record<string, string> = {
   ubicacion: "Ubicación",
   precio: "Precio",
   precio_base: "Precio de lista",
+  precio_minimo: "Precio mínimo",
+  precio_especial: "Precio especial",
   unidad: "Unidad",
   cliente_id: "Cliente",
   producto_id: "Producto",

@@ -68,6 +68,9 @@ type CargaResumen = {
   regreso_declarado_en?: string | null
   regreso_declarado_por_nombre?: string
   declaracion_regreso?: { observaciones?: string } | null
+  mantener_abierto_siguiente_dia?: boolean
+  cierre_automatico?: boolean
+  cierre_automatico_en?: string | null
   lineas_count: number
   total_cargado?: string
   total_sobrante?: string
@@ -179,7 +182,7 @@ export function DispatchPage() {
   const canOperate = can("distribucion.despacho", "operate")
   const canDirectTransfer = canOperate || can("inventario.ingreso", "operate")
   const canApproveExit = can("distribucion.carga", "operate")
-  const isGerencia = user?.role?.code === "gerencia"
+  const isGerencia = user?.role?.code === "admin" || user?.role?.code === "gerencia"
 
   const initialTab = searchParams.get("tab") === "puntos" ? "puntos" : "flota"
   const [tab, setTab] = useState<"flota" | "solicitudes" | "productos_especiales" | "encargos" | "puntos" | "historial">(initialTab)
@@ -284,6 +287,29 @@ export function DispatchPage() {
       await Promise.all([loadChequeos(), loadDespacho()])
     } catch (cause: unknown) {
       setError(cause instanceof ApiError ? cause.message : "No se pudo declarar la finalización de ruta.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function onToggleMantenerAbierto(cargaItem: CargaResumen) {
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    const nuevoValor = !cargaItem.mantener_abierto_siguiente_dia
+    try {
+      await api(`/api/distribucion/cargas/${cargaItem.id}/mantener-abierto/`, {
+        method: "POST",
+        body: JSON.stringify({ mantener_abierto_siguiente_dia: nuevoValor }),
+      })
+      setSuccess(
+        nuevoValor
+          ? `${cargaItem.vehiculo_nombre} marcado para mantenerse abierto al siguiente día (omitirá cierre automático).`
+          : `${cargaItem.vehiculo_nombre} sujeto nuevamente a cierre automático de jornada.`,
+      )
+      await Promise.all([loadChequeos(), loadDespacho()])
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo actualizar la excepción de cierre automático.")
     } finally {
       setSaving(false)
     }
@@ -819,14 +845,25 @@ export function DispatchPage() {
                           ))}
                         </td>
                         <td>
-                          <button
-                            type="button"
-                            className="button button-quiet"
-                            disabled={saving}
-                            onClick={() => void onFinalizarRutaWeb(c)}
-                          >
-                            Declarar fin de ruta
-                          </button>
+                          <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+                            <button
+                              type="button"
+                              className="button button-quiet"
+                              disabled={saving}
+                              onClick={() => void onFinalizarRutaWeb(c)}
+                            >
+                              Declarar fin de ruta
+                            </button>
+                            <button
+                              type="button"
+                              className={c.mantener_abierto_siguiente_dia ? "button" : "button button-quiet"}
+                              disabled={saving}
+                              onClick={() => void onToggleMantenerAbierto(c)}
+                              title="Si está activo, el cierre automático de medianoche omitirá esta ruta."
+                            >
+                              {c.mantener_abierto_siguiente_dia ? "Excepción: Mantener abierto" : "Mantener abierto mañana"}
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))
@@ -870,6 +907,11 @@ export function DispatchPage() {
                         </td>
                         <td>
                           <div>{c.ruta_label}</div>
+                          {c.cierre_automatico ? (
+                            <span className="badge-pill badge-warn" style={{ marginTop: "0.2rem", display: "inline-block" }}>
+                              Cierre automático · Pendiente confirmación
+                            </span>
+                          ) : null}
                           {c.regreso_declarado_en ? (
                             <div className="perm-help">Declarado: {fmtDateTime(c.regreso_declarado_en)}</div>
                           ) : null}
@@ -893,7 +935,7 @@ export function DispatchPage() {
                             to={`/regreso?vehiculo=${c.vehiculo_id}&fecha=${c.fecha}`}
                             className="button"
                           >
-                            Chequear regreso
+                            {c.cierre_automatico ? "Confirmar regreso y revisar carga" : "Chequear regreso"}
                           </Link>
                         </td>
                       </tr>

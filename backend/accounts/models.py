@@ -20,16 +20,21 @@ LEVEL_RANK = {
 
 
 class RoleCode(models.TextChoices):
+    ADMIN = "admin", "Administrador"
     GERENCIA = "gerencia", "Gerencia"
     CONTADOR = "contador", "Contabilidad"
     FACTURACION = "facturacion", "Facturación"
     VENDEDOR = "vendedor", "Vendedor"
     INVENTARIO = "inventario", "Inventario"
+    CHEQUEO = "chequeo", "Chequeo y Control"
 
 
 class UserManager(DjangoUserManager):
     def with_access(self):
-        return self.select_related("role").prefetch_related("role__grants__permission")
+        return self.select_related("role", "vehiculo_asignado").prefetch_related(
+            "role__grants__permission",
+            "user_permissions_custom__permission",
+        )
 
 
 class Role(models.Model):
@@ -121,16 +126,58 @@ class User(AbstractUser):
         if self.role_id:
             for grant in self.role.grants.all():
                 mapping[grant.permission.code] = grant.level
+        if getattr(self, "pk", None):
+            for custom in self.user_permissions_custom.all():
+                mapping[custom.permission.code] = custom.level
         self._access_map = mapping
         return mapping
+
+    def is_admin_role(self):
+        return bool(
+            self.is_active
+            and (self.is_superuser or (self.role_id and self.role.code == RoleCode.ADMIN))
+        )
 
     def has_access(self, code, minimum=AccessLevel.VIEW):
         if minimum not in LEVEL_RANK:
             raise ValueError(f"Nivel desconocido: {minimum}")
         if not self.is_active:
             return False
+        if self.is_superuser or (self.role_id and self.role.code == RoleCode.ADMIN):
+            return True
         current = self.access_map().get(code, AccessLevel.NONE)
         return LEVEL_RANK[current] >= LEVEL_RANK[minimum]
+
+
+class UserPermission(models.Model):
+    """Permiso individual por usuario que sobrescribe el nivel heredado de su rol."""
+
+    user = models.ForeignKey(
+        User,
+        related_name="user_permissions_custom",
+        on_delete=models.CASCADE,
+    )
+    permission = models.ForeignKey(
+        Permission,
+        related_name="user_grants",
+        on_delete=models.CASCADE,
+    )
+    level = models.CharField(
+        "nivel",
+        max_length=16,
+        choices=AccessLevel.choices,
+        default=AccessLevel.NONE,
+    )
+
+    class Meta:
+        verbose_name = "permiso personalizado de usuario"
+        verbose_name_plural = "permisos personalizados de usuarios"
+        constraints = [
+            models.UniqueConstraint(fields=["user", "permission"], name="unique_user_permission")
+        ]
+
+    def __str__(self):
+        return f"{self.user.username}:{self.permission.code}:{self.level}"
 
 
 DEFAULT_APK_DOWNLOAD_URL = (

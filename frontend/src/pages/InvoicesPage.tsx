@@ -161,7 +161,7 @@ export function InvoicesPage() {
   const allowed = can("facturacion.pdv") || can("facturacion.ruta") || can("contabilidad.libros")
   const canOperate = can("facturacion.pdv", "operate")
   const roleCode = user?.role?.code || ""
-  const isGerenciaOrContabilidad = roleCode === "gerencia" || roleCode === "contador"
+  const isGerenciaOrContabilidad = roleCode === "admin" || roleCode === "gerencia" || roleCode === "contador"
 
   const [tab, setTab] = useState<"historico" | "nueva">("historico")
 

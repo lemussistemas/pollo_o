@@ -19,7 +19,7 @@ from accounts.views import ActiveUserTokenRefreshView
 from bodega.models import Existencia, TipoUbicacion
 from clientes.models import Cliente, PuntoVenta, RutaCliente, Zona, ZonaCliente
 from distribucion.models import Vehiculo
-from productos.models import Categoria, Producto
+from productos.models import Categoria, PrecioEspecialCliente, Producto
 from productos.views import ensure_niveles_precio
 
 
@@ -263,6 +263,9 @@ def _serialize_mobile_product(p, niveles, stock_map):
         "unidad_medida": p.unidad_codigo,
         "precio_vigente": f"{base:.2f}",
         "precio_base": f"{base:.2f}",
+        "precio_minimo": f"{p.precio_piso:.2f}",
+        "precio_minimo_configurado": f"{p.precio_minimo:.2f}" if p.precio_minimo is not None else None,
+        "descuento_maximo_porcentaje": f"{p.descuento_maximo_porcentaje:.2f}",
         "precios_categoria": precios_categoria,
         "precios_niveles": precios_niveles,
         "existencia_bodega": float(round(stock_dec, 3)),
@@ -300,12 +303,39 @@ def _mobile_products_response(request, only_in_stock: bool):
     niveles = ensure_niveles_precio()
     stock_map = _bodega_stock_map([p.id for p in productos])
     items = [_serialize_mobile_product(p, niveles, stock_map) for p in productos]
+
+    especiales_qs = (
+        PrecioEspecialCliente.objects.filter(activo=True)
+        .select_related("cliente", "producto")
+        .order_by("cliente_id", "producto_id")
+    )
+    precios_especiales = []
+    precios_especiales_por_cliente = {}
+    for esp in especiales_qs:
+        price_str = f"{esp.precio_especial:.2f}"
+        precios_especiales.append(
+            {
+                "id": esp.id,
+                "cliente_id": esp.cliente_id,
+                "producto_id": esp.producto_id,
+                "precio_especial": price_str,
+                "autorizado_bajo_minimo": esp.autorizado_bajo_minimo,
+                "actualizado_en": esp.actualizado_en.isoformat(),
+            }
+        )
+        c_key = str(esp.cliente_id)
+        if c_key not in precios_especiales_por_cliente:
+            precios_especiales_por_cliente[c_key] = {}
+        precios_especiales_por_cliente[c_key][str(esp.producto_id)] = price_str
+
     return Response(
         {
             "count": len(items),
             "incremental": updated_after is not None,
             "server_time": timezone.now().isoformat(),
             "results": items,
+            "precios_especiales": precios_especiales,
+            "precios_especiales_por_cliente": precios_especiales_por_cliente,
         }
     )
 

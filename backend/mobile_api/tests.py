@@ -39,6 +39,7 @@ class MobileApiIntegrationTests(TestCase):
             categoria_confirmada=True,
             unidad="libra",
             precio_base=Decimal("68.00"),
+            precio_minimo=Decimal("60.00"),
             activo=True,
         )
         cls.prod_un = Producto.objects.create(

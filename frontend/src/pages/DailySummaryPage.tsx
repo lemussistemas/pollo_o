@@ -108,7 +108,41 @@ type CierreDiaPayload = {
     diferencias_aprobadas: number
     rutas: RutaActividad[]
   }
+  auditoria_descuentos?: {
+    totales: {
+      facturas_count: number
+      venta_precio_lista: string
+      venta_real: string
+      descuento_especial: string
+      descuento_manual: string
+      descuento_total: string
+      margen_descuento_pct: string
+      lineas_especial: number
+      lineas_manual: number
+    }
+    por_vendedor: {
+      vendedor_id: number
+      vendedor: string
+      facturas_count: number
+      venta_precio_lista: string
+      venta_real: string
+      descuento_especial: string
+      descuento_manual: string
+      descuento_total: string
+      margen_descuento_pct: string
+      lineas_especial: number
+      lineas_manual: number
+    }[]
+  }
   bitacora: BitacoraItem[]
+  cierre_diario?: {
+    id: number
+    estado: string
+    estado_label: string
+    cierre_automatico: boolean
+    requiere_revision: boolean
+    motivo_revision: string
+  } | null
   checklist?: {
     cajas_abiertas: { id: number; punto: string; usuario: string; fecha_apertura: string }[]
     rutas_sin_liquidar: { id: number; vehiculo: string; fecha: string; estado_label: string }[]
@@ -149,7 +183,8 @@ function resumenBilletesTexto(desglose: Partial<DesgloseBilletes> | null | undef
 export function DailySummaryPage() {
   const { user } = useAuth()
   const roleCode = user?.role?.code || ""
-  const allowed = roleCode === "gerencia" || roleCode === "contador"
+  const allowed = roleCode === "admin" || roleCode === "gerencia" || roleCode === "contador" || roleCode === "chequeo"
+  const canExecuteClose = roleCode === "admin" || roleCode === "gerencia" || roleCode === "contador"
 
   const [fecha, setFecha] = useState(() => new Date().toISOString().slice(0, 10))
   const [data, setData] = useState<CierreDiaPayload | null>(null)
@@ -361,17 +396,21 @@ export function DailySummaryPage() {
             Fecha de jornada
             <input type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} />
           </label>
-          <button type="button" className="button button-quiet" disabled={capturing} onClick={() => void onCaptureSnapshot()}>
-            {capturing ? "Capturando…" : "Capturar foto de apertura"}
-          </button>
-          <button
-            type="button"
-            className="button"
-            disabled={closingDay || !data || (checklist ? !checklist.puede_cerrar : false)}
-            onClick={() => void onCloseDay()}
-          >
-            {closingDay ? "Cerrando…" : "Cerrar el día"}
-          </button>
+          {canExecuteClose ? (
+            <>
+              <button type="button" className="button button-quiet" disabled={capturing} onClick={() => void onCaptureSnapshot()}>
+                {capturing ? "Capturando…" : "Capturar foto de apertura"}
+              </button>
+              <button
+                type="button"
+                className="button"
+                disabled={closingDay || !data || (checklist ? !checklist.puede_cerrar : false)}
+                onClick={() => void onCloseDay()}
+              >
+                {closingDay ? "Cerrando…" : "Cerrar el día"}
+              </button>
+            </>
+          ) : null}
           <ExportBar excel={() => void onExportExcel()} pdf={onExportPdf} busy={exporting || !data} />
         </div>
       </header>
@@ -387,6 +426,22 @@ export function DailySummaryPage() {
 
       {data && inv && fin && flo ? (
         <div className="stack">
+          {data.cierre_diario?.cierre_automatico ? (
+            <section
+              className="panel"
+              style={{
+                borderLeft: "4px solid #d97706",
+                background: "rgba(217, 119, 6, 0.08)",
+              }}
+            >
+              <strong>{data.cierre_diario.estado_label}</strong>
+              {data.cierre_diario.motivo_revision ? (
+                <p className="perm-help" style={{ margin: "0.25rem 0 0" }}>
+                  {data.cierre_diario.motivo_revision}
+                </p>
+              ) : null}
+            </section>
+          ) : null}
           {checklist ? (
             <section className="panel stack" style={{ gap: "0.75rem" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem" }}>
@@ -752,6 +807,89 @@ export function DailySummaryPage() {
               </table>
             </div>
           </section>
+
+          {/* BLOQUE 3B: AUDITORÍA DE PRECIOS Y DESCUENTOS POR VENDEDOR */}
+          {data.auditoria_descuentos ? (
+            <section className="panel">
+              <div className="page-head" style={{ marginBottom: "0.75rem" }}>
+                <div>
+                  <p className="eyebrow">Auditoría de Gerencia · Precios y Descuentos</p>
+                  <h2>Resumen de Margen y Descuentos por Vendedor</h2>
+                  <p className="perm-help">
+                    Comparativo entre precio de lista y precio aplicado en ventas vigentes del {data.fecha} (precios especiales de cliente y descuentos manuales).
+                  </p>
+                </div>
+                <div className="pill">
+                  Descuento total del día: <strong>{money(data.auditoria_descuentos.totales.descuento_total)}</strong> (
+                  {data.auditoria_descuentos.totales.margen_descuento_pct}%)
+                </div>
+              </div>
+
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Vendedor</th>
+                      <th className="num">Facturas</th>
+                      <th className="num">Venta Lista</th>
+                      <th className="num">Venta Real</th>
+                      <th className="num">Desc. Especial</th>
+                      <th className="num">Desc. Manual</th>
+                      <th className="num">Descuento Total</th>
+                      <th className="num">% Desc.</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.auditoria_descuentos.por_vendedor.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="muted">
+                          No hay ventas registradas para auditar en esta fecha.
+                        </td>
+                      </tr>
+                    ) : (
+                      <>
+                        {data.auditoria_descuentos.por_vendedor.map((v) => (
+                          <tr key={v.vendedor_id}>
+                            <td>
+                              <strong>{v.vendedor}</strong>
+                              {(v.lineas_especial > 0 || v.lineas_manual > 0) ? (
+                                <div className="perm-help">
+                                  {v.lineas_especial > 0 ? `${v.lineas_especial} esp.` : ""}
+                                  {v.lineas_especial > 0 && v.lineas_manual > 0 ? " · " : ""}
+                                  {v.lineas_manual > 0 ? `${v.lineas_manual} man.` : ""}
+                                </div>
+                              ) : null}
+                            </td>
+                            <td className="num">{v.facturas_count}</td>
+                            <td className="num muted">{money(v.venta_precio_lista)}</td>
+                            <td className="num"><strong>{money(v.venta_real)}</strong></td>
+                            <td className="num">{money(v.descuento_especial)}</td>
+                            <td className="num">{money(v.descuento_manual)}</td>
+                            <td className="num">
+                              <strong style={{ color: Number(v.descuento_total) > 0 ? "#b45309" : undefined }}>
+                                {money(v.descuento_total)}
+                              </strong>
+                            </td>
+                            <td className="num">{v.margen_descuento_pct}%</td>
+                          </tr>
+                        ))}
+                        <tr className="row-total">
+                          <td>TOTAL DÍA</td>
+                          <td className="num">{data.auditoria_descuentos.totales.facturas_count}</td>
+                          <td className="num">{money(data.auditoria_descuentos.totales.venta_precio_lista)}</td>
+                          <td className="num">{money(data.auditoria_descuentos.totales.venta_real)}</td>
+                          <td className="num">{money(data.auditoria_descuentos.totales.descuento_especial)}</td>
+                          <td className="num">{money(data.auditoria_descuentos.totales.descuento_manual)}</td>
+                          <td className="num">{money(data.auditoria_descuentos.totales.descuento_total)}</td>
+                          <td className="num">{data.auditoria_descuentos.totales.margen_descuento_pct}%</td>
+                        </tr>
+                      </>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ) : null}
 
           {/* BLOQUE 4: BITÁCORA DE MOVIMIENTOS DEL DÍA */}
           <section className="panel">

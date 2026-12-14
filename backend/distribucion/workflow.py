@@ -327,6 +327,12 @@ def chequear_y_despachar_solicitud(
     origen="web",
 ):
     solicitud = SolicitudCarga.objects.select_for_update().select_related("vehiculo", "vendedor").get(pk=solicitud.pk)
+    from bodega.services import exigir_bodega_abierta
+
+    try:
+        exigir_bodega_abierta("despachar una carga desde bodega")
+    except StockError as exc:
+        raise WorkflowError(exc.message) from exc
     if solicitud.estado not in {
         EstadoSolicitudCarga.APROBADA,
         EstadoSolicitudCarga.EN_PREPARACION,
@@ -341,7 +347,13 @@ def chequear_y_despachar_solicitud(
     # Verificar que el vehículo no tenga otra carga abierta en otra fecha
     otra_abierta = (
         Carga.objects.filter(vehiculo=solicitud.vehiculo, retorno__isnull=True)
-        .exclude(estado__in=[EstadoCarga.CERRADA, EstadoCarga.CANCELADA])
+        .exclude(
+            estado__in=[
+                EstadoCarga.CERRADA,
+                EstadoCarga.CANCELADA,
+                EstadoCarga.PENDIENTE_CONFIRMACION_REGRESO,
+            ]
+        )
         .exclude(fecha=solicitud.fecha_solicitada)
         .first()
     )
@@ -688,7 +700,13 @@ def estado_unico_vehiculo(vehiculo):
 
     carga_abierta = (
         Carga.objects.filter(vehiculo=vehiculo)
-        .exclude(estado__in=[EstadoCarga.CERRADA, EstadoCarga.CANCELADA])
+        .exclude(
+            estado__in=[
+                EstadoCarga.CERRADA,
+                EstadoCarga.CANCELADA,
+                EstadoCarga.PENDIENTE_CONFIRMACION_REGRESO,
+            ]
+        )
         .order_by("-fecha", "-id")
         .first()
     )
@@ -939,7 +957,13 @@ def restablecer_vehiculo_disponible(*, vehiculo, usuario, motivo="Cancelación o
     cargas_abiertas = list(
         Carga.objects.select_for_update()
         .filter(vehiculo=vehiculo)
-        .exclude(estado__in=[EstadoCarga.CERRADA, EstadoCarga.CANCELADA])
+        .exclude(
+            estado__in=[
+                EstadoCarga.CERRADA,
+                EstadoCarga.CANCELADA,
+                EstadoCarga.PENDIENTE_CONFIRMACION_REGRESO,
+            ]
+        )
     )
     for carga in cargas_abiertas:
         estado_ant = carga.estado

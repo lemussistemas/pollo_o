@@ -6,6 +6,8 @@ from .views import (
     NivelPrecioDetailView,
     NivelPrecioListView,
     PrecioDetailView,
+    PrecioEspecialClienteDetailView,
+    PrecioEspecialClienteListCreateView,
     PrecioListCreateView,
     ProductoConfirmarCategoriaView,
     ProductoDetailView,
@@ -17,6 +19,8 @@ from .views import (
 
 urlpatterns = [
     path("productos/opciones/", ProductoOpcionesView.as_view(), name="productos-opciones"),
+    path("productos/precios-especiales/", PrecioEspecialClienteListCreateView.as_view(), name="productos-precios-especiales"),
+    path("productos/precios-especiales/<int:pk>/", PrecioEspecialClienteDetailView.as_view(), name="productos-precio-especial-detail"),
     path("productos/niveles-precio/", NivelPrecioListView.as_view(), name="productos-niveles-precio"),
     path("productos/niveles-precio/<int:pk>/", NivelPrecioDetailView.as_view(), name="productos-nivel-precio-detail"),
     path("productos/categorias/", CategoriaListCreateView.as_view(), name="productos-categorias"),

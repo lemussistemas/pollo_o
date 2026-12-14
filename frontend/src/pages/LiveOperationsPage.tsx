@@ -179,7 +179,7 @@ function routeTone(estado: string): "green" | "amber" | "blue" | "gray" {
 
 export function LiveOperationsPage() {
   const { user } = useAuth()
-  const isGerencia = user?.role?.code === "gerencia"
+  const isGerencia = user?.role?.code === "admin" || user?.role?.code === "gerencia" || user?.role?.code === "chequeo"
 
   const [operacion, setOperacion] = useState<OperacionVivoPayload | null>(null)
   const [eventos, setEventos] = useState<AuditEvent[]>([])

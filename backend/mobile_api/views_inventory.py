@@ -49,6 +49,7 @@ def _serialize_transfer(carga):
                 "vendido": f"{vendido:.3f}",
                 "disponible": f"{disponible:.3f}",
                 "precio_vigente": f"{line.producto.precio_base:.2f}",
+                "precio_minimo": f"{line.producto.precio_piso:.2f}",
             }
         )
     return {
@@ -113,7 +114,14 @@ class MobileVehicleInventoryView(APIView):
         )
         stock_rows = (
             Existencia.objects.filter(cantidad__gt=0, producto__activo=True)
-            .values("producto_id", "producto__codigo", "producto__nombre", "producto__unidad", "producto__precio_base")
+            .values(
+                "producto_id",
+                "producto__codigo",
+                "producto__nombre",
+                "producto__unidad",
+                "producto__precio_base",
+                "producto__precio_minimo",
+            )
             .annotate(disponible=Sum("cantidad"))
             .order_by("producto__nombre")
         )
@@ -125,6 +133,7 @@ class MobileVehicleInventoryView(APIView):
                 "unidad": row["producto__unidad"],
                 "unidad_medida": "LB" if row["producto__unidad"] == "libra" else "UN",
                 "precio_vigente": f"{row['producto__precio_base']:.2f}",
+                "precio_minimo": f"{(row['producto__precio_minimo'] if row['producto__precio_minimo'] and row['producto__precio_minimo'] > 0 else row['producto__precio_base']):.2f}",
                 "disponible_bodega": f"{row['disponible']:.3f}",
             }
             for row in stock_rows

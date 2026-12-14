@@ -122,6 +122,11 @@ class VentaMensual(models.Model):
         ordering = ["vendedor__nombre", "anio", "mes"]
 
 
+class EstadoCierreDiario(models.TextChoices):
+    MANUAL = "manual", "Manual / Completado"
+    AUTOMATICO_PENDIENTE = "automatico_pendiente", "Automático / Pendiente de revisión"
+
+
 class CierreDiario(models.Model):
     fecha = models.DateField(unique=True)
     numero = models.PositiveIntegerField(null=True, blank=True)
@@ -132,6 +137,13 @@ class CierreDiario(models.Model):
     venta_gravada = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     impuesto = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     total = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    estado = models.CharField(
+        "estado",
+        max_length=32,
+        choices=EstadoCierreDiario.choices,
+        default=EstadoCierreDiario.MANUAL,
+    )
+    cierre_automatico = models.BooleanField("cierre automático", default=False)
     requiere_revision = models.BooleanField(default=False)
     motivo_revision = models.CharField(max_length=240, blank=True, default="")
 

@@ -31,7 +31,7 @@ from .motor_contable import ZERO, _d2, crear_partida_contable, seed_catalogo_y_r
 
 def _es_gerencia_o_contabilidad(user) -> bool:
     role_code = getattr(getattr(user, "role", None), "code", "")
-    return bool(user.is_superuser or role_code in ("gerencia", "contador"))
+    return bool(user.is_superuser or role_code in ("admin", "gerencia", "contador"))
 
 
 def _require_finanzas(user):

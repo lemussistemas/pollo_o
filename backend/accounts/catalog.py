@@ -27,6 +27,8 @@ MODULE_LABELS = {
     "inventario": "Inventario",
     "distribucion": "Distribución",
     "facturacion": "Facturación",
+    "caja": "Caja y CxC",
+    "compras": "Compras y CxP",
     "cierre": "Cierres",
     "reportes": "Reportes",
     "usuarios": "Usuarios",
@@ -92,6 +94,34 @@ PERMISSIONS = [
         "Facturación en ruta",
         "Facturar desde la tablet del vendedor, con la impresora integrada.",
         80,
+    ),
+    (
+        "caja.ver",
+        "caja",
+        "Ver caja y cuentas por cobrar",
+        "Consultar turnos de caja, arqueos, cuentas por cobrar y vouchers de clientes.",
+        82,
+    ),
+    (
+        "caja.operar",
+        "caja",
+        "Operar turnos de caja",
+        "Abrir turnos de caja, registrar egresos, cambio de sencillo y cerrar/arquear caja.",
+        84,
+    ),
+    (
+        "compras.ver",
+        "compras",
+        "Ver compras y proveedores",
+        "Consultar historial de compras, cuentas por pagar y catálogo de proveedores.",
+        86,
+    ),
+    (
+        "compras.gestionar",
+        "compras",
+        "Gestionar compras y proveedores",
+        "Registrar compras a proveedores, crear o editar proveedores y registrar pagos de CxP.",
+        88,
     ),
     (
         "cierre.pdv",
@@ -202,6 +232,17 @@ PERMISSIONS = [
 
 ROLES = [
     {
+        "code": RoleCode.ADMIN,
+        "name": "Administrador",
+        "summary": "Control total del sistema, usuarios y permisos individuales.",
+        "description": (
+            "Tiene acceso total a todos los módulos operativos, administrativos y contables. "
+            "Puede crear, editar y eliminar usuarios, cambiar permisos por usuario o por rol "
+            "y realizar cualquier gestión dentro del sistema."
+        ),
+        "sort_order": 0,
+    },
+    {
         "code": RoleCode.GERENCIA,
         "name": "Gerencia",
         "summary": "Dirige usuarios, clientes y toda la operación.",
@@ -250,17 +291,27 @@ ROLES = [
     {
         "code": RoleCode.INVENTARIO,
         "name": "Inventario",
-        "summary": "Cuenta la bodega seca por unidad y por libra.",
+        "summary": "Opera la bodega principal, cargas y regresos de camiones.",
         "description": (
-            "Recibe el producto, lo carga al sistema y arma los tres camiones y la motocarga. "
-            "Lleva lotes, vencimiento, mermas y pérdidas. Al producto dañado le da salida, "
-            "sin abrir otro registro. Al regreso vuelve a inventariar la bodega seca."
+            "Recibe el producto cuando la bodega está abierta, arma los camiones y la motocarga, "
+            "lleva lotes, vencimientos y mermas, y confirma la recepción física de compras. "
+            "No abre cajas, no factura y no registra compras a proveedores."
         ),
         "sort_order": 5,
     },
+    {
+        "code": RoleCode.CHEQUEO,
+        "name": "Chequeo y Control",
+        "summary": "Supervisión y chequeo en modo solo lectura sin ejecutar operaciones.",
+        "description": (
+            "Verifica que bodega, rutas, facturación, cajas, compras y cierres estén funcionando "
+            "correctamente. Tiene acceso de solo consulta y no puede crear, modificar ni operar registros."
+        ),
+        "sort_order": 6,
+    },
 ]
 
-# Lo que no aparece queda en "sin acceso". Gerencia se resuelve aparte: nivel completo.
+# Lo que no aparece queda en "sin acceso". Admin y Gerencia se resuelven aparte: nivel completo.
 GRANTS = {
     RoleCode.CONTADOR: {
         "inventario.ingreso": AccessLevel.VIEW,
@@ -271,6 +322,9 @@ GRANTS = {
         "distribucion.retorno": AccessLevel.VIEW,
         "facturacion.pdv": AccessLevel.VIEW,
         "facturacion.ruta": AccessLevel.VIEW,
+        "caja.ver": AccessLevel.FULL,
+        "compras.ver": AccessLevel.FULL,
+        "compras.gestionar": AccessLevel.FULL,
         "cierre.pdv": AccessLevel.VIEW,
         "cierre.vendedor": AccessLevel.VIEW,
         "cierre.bodega": AccessLevel.VIEW,
@@ -288,12 +342,13 @@ GRANTS = {
         "distribucion.retorno": AccessLevel.VIEW,
         "facturacion.pdv": AccessLevel.OPERATE,
         "facturacion.ruta": AccessLevel.VIEW,
+        "caja.ver": AccessLevel.OPERATE,
+        "caja.operar": AccessLevel.OPERATE,
         "cierre.pdv": AccessLevel.OPERATE,
         "cierre.vendedor": AccessLevel.VIEW,
         "reportes.operacion": AccessLevel.VIEW,
         "clientes.ver": AccessLevel.VIEW,
         "clientes.gestionar": AccessLevel.OPERATE,
-        "contabilidad.libros": AccessLevel.VIEW,
         "productos.ver": AccessLevel.VIEW,
         "productos.precios": AccessLevel.OPERATE,
     },
@@ -315,14 +370,32 @@ GRANTS = {
         "distribucion.carga": AccessLevel.OPERATE,
         "distribucion.despacho": AccessLevel.OPERATE,
         "distribucion.retorno": AccessLevel.OPERATE,
-        "facturacion.pdv": AccessLevel.VIEW,
-        "facturacion.ruta": AccessLevel.VIEW,
-        "cierre.pdv": AccessLevel.VIEW,
-        "cierre.vendedor": AccessLevel.VIEW,
         "cierre.bodega": AccessLevel.OPERATE,
         "reportes.operacion": AccessLevel.VIEW,
         "productos.ver": AccessLevel.VIEW,
         "productos.gestionar": AccessLevel.OPERATE,
+    },
+    RoleCode.CHEQUEO: {
+        "inventario.ingreso": AccessLevel.VIEW,
+        "inventario.cuadre": AccessLevel.VIEW,
+        "inventario.mal_estado": AccessLevel.VIEW,
+        "distribucion.carga": AccessLevel.VIEW,
+        "distribucion.despacho": AccessLevel.VIEW,
+        "distribucion.retorno": AccessLevel.VIEW,
+        "facturacion.pdv": AccessLevel.VIEW,
+        "facturacion.ruta": AccessLevel.VIEW,
+        "caja.ver": AccessLevel.VIEW,
+        "compras.ver": AccessLevel.VIEW,
+        "cierre.pdv": AccessLevel.VIEW,
+        "cierre.vendedor": AccessLevel.VIEW,
+        "cierre.bodega": AccessLevel.VIEW,
+        "cierre.contable": AccessLevel.VIEW,
+        "reportes.operacion": AccessLevel.VIEW,
+        "reportes.finanzas": AccessLevel.VIEW,
+        "usuarios.ver": AccessLevel.VIEW,
+        "clientes.ver": AccessLevel.VIEW,
+        "contabilidad.libros": AccessLevel.VIEW,
+        "productos.ver": AccessLevel.VIEW,
     },
 }
 
@@ -408,7 +481,7 @@ FLOW = [
 
 
 def level_for(role_code, permission_code):
-    if role_code == RoleCode.GERENCIA:
+    if role_code in (RoleCode.ADMIN, RoleCode.GERENCIA):
         return AccessLevel.FULL
     return GRANTS.get(role_code, {}).get(permission_code, AccessLevel.NONE)
 

@@ -28,7 +28,7 @@ export function HomePage() {
   const { user, can } = useAuth()
   const seesCompany = can("reportes.finanzas") || can("reportes.operacion") || can("contabilidad.libros")
   const roleCode = user?.role?.code || ""
-  const isGerenciaOrContabilidad = roleCode === "gerencia" || roleCode === "contador"
+  const isGerenciaOrContabilidad = roleCode === "admin" || roleCode === "gerencia" || roleCode === "contador"
   const [reporte, setReporte] = useState<Reporte | null>(null)
   const [nuevos, setNuevos] = useState(0)
   const [alertasCaja, setAlertasCaja] = useState<AlertaSencilloGlobal[]>([])

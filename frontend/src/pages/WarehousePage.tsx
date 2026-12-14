@@ -155,7 +155,7 @@ export function WarehousePage() {
   const canOperate = can("inventario.ingreso", "operate")
   const canDamage = can("inventario.mal_estado", "operate")
   const roleCode = user?.role?.code || ""
-  const canVerifyReception = roleCode === "inventario" || roleCode === "gerencia" || canOperate
+  const canVerifyReception = roleCode === "admin" || roleCode === "inventario" || roleCode === "gerencia" || canOperate
 
   const [productos, setProductos] = useState<OpcionProducto[]>([])
   const [existencias, setExistencias] = useState<Existencia[]>([])
@@ -452,6 +452,8 @@ export function WarehousePage() {
               <button
                 type="button"
                 className="button"
+                disabled={jornadaEstado !== "ABIERTA"}
+                title={jornadaEstado !== "ABIERTA" ? "Abre la jornada de Bodega para introducir productos" : undefined}
                 onClick={() => {
                   setError("")
                   setSuccess("")
@@ -464,6 +466,23 @@ export function WarehousePage() {
           ) : null}
         </div>
       </header>
+
+      {jornadaEstado !== "ABIERTA" ? (
+        <div
+          role="alert"
+          style={{
+            padding: "0.75rem 1rem",
+            marginBottom: "1rem",
+            borderRadius: 10,
+            background: "#fffbeb",
+            border: "1px solid #f59e0b",
+            color: "#92400e",
+          }}
+        >
+          <strong>Jornada de Bodega cerrada:</strong> No se pueden introducir, editar ni sacar productos mientras la bodega no esté abierta.
+          {canOperate ? " Pulsa «Abrir jornada de Bodega» para iniciar operaciones." : ""}
+        </div>
+      ) : null}
 
       {error ? (
         <p className="notice" role="alert">
@@ -987,7 +1006,13 @@ export function WarehousePage() {
                         <td className="num"><strong>{money(c.total)}</strong></td>
                         <td>
                           {canVerifyReception ? (
-                            <button type="button" className="button" onClick={() => openVerification(c)}>
+                            <button
+                              type="button"
+                              className="button"
+                              disabled={jornadaEstado !== "ABIERTA"}
+                              title={jornadaEstado !== "ABIERTA" ? "Abre la jornada de Bodega primero" : undefined}
+                              onClick={() => openVerification(c)}
+                            >
                               Verificar recepción física
                             </button>
                           ) : (
@@ -1104,7 +1129,13 @@ export function WarehousePage() {
                     </td>
                     {canOperate ? (
                       <td>
-                        <button type="button" className="button button-quiet" onClick={() => openEdit(ex)}>
+                        <button
+                          type="button"
+                          className="button button-quiet"
+                          disabled={jornadaEstado !== "ABIERTA"}
+                          title={jornadaEstado !== "ABIERTA" ? "Abre la jornada de Bodega para editar existencias" : undefined}
+                          onClick={() => openEdit(ex)}
+                        >
                           Editar
                         </button>
                       </td>

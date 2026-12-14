@@ -37,7 +37,13 @@ from facturacion.models import (
     OrigenFactura,
     Pago,
 )
-from facturacion.services import FacturaError, asignar_rango, cerrar_documento, en_camion
+from facturacion.services import (
+    FacturaError,
+    asignar_rango,
+    cerrar_documento,
+    en_camion,
+    validar_y_auditar_precio_linea,
+)
 from libros.motor_contable import contabilizar_factura
 
 from .views_auth import _assigned_vehicle, _require_mobile_access
@@ -376,6 +382,14 @@ def procesar_factura_movil(payload, user):
                     )
 
                 producto = candidates[0].producto
+                auditoria_precio = validar_y_auditar_precio_linea(
+                    producto=producto,
+                    cliente=cliente,
+                    precio_unitario=precio,
+                    cantidad=qty_deduct,
+                    descuento_linea=descuento,
+                    es_venta_vendedor=True,
+                )
                 tasa = Decimal(producto.tasa_impuesto or 0).quantize(Decimal("0.01"))
                 importe_raw = item.get("importe")
                 if importe_raw not in (None, ""):
@@ -430,6 +444,11 @@ def procesar_factura_movil(payload, user):
                             f"está vencido ({cl.fecha_vencimiento:%Y-%m-%d}) y no puede facturarse."
                         )
 
+                    chunk_desc_total = (
+                        auditoria_precio["descuento_total"]
+                        if take == qty_deduct
+                        else _d2(auditoria_precio["descuento_total"] * ratio)
+                    )
                     prepared_lines.append(
                         {
                             "carga_linea": cl,
@@ -444,6 +463,13 @@ def procesar_factura_movil(payload, user):
                             "unidades": chunk_un,
                             "libras": chunk_lb,
                             "precio": precio,
+                            "precio_lista": auditoria_precio["precio_lista"],
+                            "precio_aplicado": auditoria_precio["precio_aplicado"],
+                            "descuento_unitario": auditoria_precio["descuento_unitario"],
+                            "descuento_total": chunk_desc_total,
+                            "tipo_precio": auditoria_precio["tipo_precio"],
+                            "uso_precio_especial": auditoria_precio["uso_precio_especial"],
+                            "uso_descuento_manual": auditoria_precio["uso_descuento_manual"],
                             "descuento": chunk_desc,
                             "tasa_impuesto": tasa,
                             "base_imponible": chunk_base,
@@ -514,6 +540,13 @@ def procesar_factura_movil(payload, user):
                         unidades=pl["unidades"],
                         libras=pl["libras"],
                         precio=pl["precio"],
+                        precio_lista=pl["precio_lista"],
+                        precio_aplicado=pl["precio_aplicado"],
+                        descuento_unitario=pl["descuento_unitario"],
+                        descuento_total=pl["descuento_total"],
+                        tipo_precio=pl["tipo_precio"],
+                        uso_precio_especial=pl["uso_precio_especial"],
+                        uso_descuento_manual=pl["uso_descuento_manual"],
                         descuento=pl["descuento"],
                         tasa_impuesto=pl["tasa_impuesto"],
                         base_imponible=pl["base_imponible"],
@@ -603,6 +636,7 @@ def procesar_factura_movil(payload, user):
             "reason": "conflicto_inventario",
         }
     except FacturaError as exc:
+        reason = "precio_bajo_minimo" if "precio mínimo" in exc.message.lower() else "cai_no_disponible"
         return {
             "uuid": str(uid),
             "status": "rejected",
@@ -610,7 +644,7 @@ def procesar_factura_movil(payload, user):
             "codigo": None,
             "recibido_en": timezone.now().isoformat(),
             "message": exc.message,
-            "reason": "cai_no_disponible",
+            "reason": reason,
         }
     except ValueError as exc:
         return {

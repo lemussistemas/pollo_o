@@ -44,7 +44,7 @@ from .models import (
     Ubicacion,
 )
 from .kardex import _d2 as _k_d2, costo_vigente_producto, registrar_kardex_entrada, registrar_kardex_salida
-from .services import StockError, aplicar_movimiento, trasladar_ubicacion, ubicacion_default
+from .services import StockError, aplicar_movimiento, exigir_bodega_abierta, trasladar_ubicacion, ubicacion_default
 
 
 def _d2(val):
@@ -184,6 +184,8 @@ class UbicacionListView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        if not request.user.has_access("compras.ver"):
+            raise PermissionDenied("No tienes permiso para consultar compras a proveedores.")
         ubicacion_default()
         Ubicacion.objects.get_or_create(
             codigo="cuarto-frio",
@@ -217,6 +219,10 @@ class TrasladoUbicacionView(APIView):
     permission_classes = [IsAuthenticated, require_access("inventario.ingreso", "operate")]
 
     def post(self, request):
+        try:
+            exigir_bodega_abierta("trasladar mercadería desde bodega")
+        except StockError as exc:
+            raise ValidationError({"detail": exc.message}) from exc
         existencia_id = request.data.get("existencia_id")
         destino_id = request.data.get("ubicacion_destino_id")
         cantidad = _d3(request.data.get("cantidad"))
@@ -319,6 +325,11 @@ class TrasladoAPuntoView(APIView):
         if not (request.user.has_access("inventario.ingreso", "operate") or request.user.has_access("distribucion.despacho", "operate")):
             raise PermissionDenied("No tienes permiso para trasladar mercadería a puntos de venta.")
 
+        try:
+            exigir_bodega_abierta("despachar mercadería desde bodega hacia puntos de venta")
+        except StockError as exc:
+            raise ValidationError({"detail": exc.message}) from exc
+
         punto = get_object_or_404(PuntoVenta, pk=request.data.get("punto_id"))
         existencia_id = request.data.get("existencia_id")
         cantidad = _d3(request.data.get("cantidad"))
@@ -365,6 +376,8 @@ class ProveedorListCreateView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        if not request.user.has_access("compras.ver"):
+            raise PermissionDenied("No tienes permiso para consultar proveedores.")
         qs = Proveedor.objects.all().order_by("nombre")
         solo_activos = request.query_params.get("activos")
         if solo_activos == "1":
@@ -372,7 +385,7 @@ class ProveedorListCreateView(APIView):
         return Response({"proveedores": [_serializar_proveedor(p) for p in qs]})
 
     def post(self, request):
-        if not (request.user.has_access("inventario.ingreso", "operate") or request.user.has_access("contabilidad.libros", "operate")):
+        if not request.user.has_access("compras.gestionar", "operate"):
             raise PermissionDenied("No tienes permiso para registrar proveedores.")
         nombre = (request.data.get("nombre") or "").strip()
         if not nombre:
@@ -405,7 +418,7 @@ class ProveedorDetailView(APIView):
     permission_classes = [IsAuthenticated]
 
     def patch(self, request, pk):
-        if not (request.user.has_access("inventario.ingreso", "operate") or request.user.has_access("contabilidad.libros", "operate")):
+        if not request.user.has_access("compras.gestionar", "operate"):
             raise PermissionDenied("No tienes permiso para editar proveedores.")
         p = get_object_or_404(Proveedor, pk=pk)
         for field in ("nombre", "rtn", "contacto", "telefono", "email", "direccion", "notas"):
@@ -421,13 +434,8 @@ class ProveedorDetailView(APIView):
         return Response({"proveedor": _serializar_proveedor(p)})
 
     def delete(self, request, pk):
-        role_code = getattr(getattr(request.user, "role", None), "code", "")
-        if not (
-            request.user.is_superuser
-            or role_code in ("gerencia", "contador")
-            or request.user.has_access("usuarios.gestionar", "full")
-        ):
-            raise PermissionDenied("Solo Gerencia o Contabilidad pueden eliminar proveedores.")
+        if not request.user.has_access("compras.gestionar", "full"):
+            raise PermissionDenied("Solo Administración, Gerencia o Contabilidad pueden eliminar proveedores.")
         p = get_object_or_404(Proveedor, pk=pk)
         msg_bloqueo = (
             "No se puede eliminar este proveedor porque tiene compras o movimientos registrados. "
@@ -446,6 +454,8 @@ class CompraListCreateView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        if not request.user.has_access("compras.ver"):
+            raise PermissionDenied("No tienes permiso para consultar compras a proveedores.")
         ubicacion_default()
         Ubicacion.objects.get_or_create(
             codigo="cuarto-frio",
@@ -486,8 +496,8 @@ class CompraListCreateView(APIView):
         )
 
     def post(self, request):
-        if not (request.user.has_access("inventario.ingreso", "operate") or request.user.has_access("contabilidad.libros", "operate")):
-            raise PermissionDenied("No tienes permiso para registrar compras.")
+        if not request.user.has_access("compras.gestionar", "operate"):
+            raise PermissionDenied("No tienes permiso para registrar compras a proveedores.")
 
         proveedor = get_object_or_404(Proveedor, pk=request.data.get("proveedor_id"), activo=True)
         numero_factura = (request.data.get("numero_factura") or "").strip()
@@ -676,6 +686,8 @@ class CxPListView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        if not request.user.has_access("compras.ver"):
+            raise PermissionDenied("No tienes permiso para consultar cuentas por pagar.")
         qs = (
             Compra.objects.exclude(estado=EstadoCompra.ANULADA)
             .select_related("proveedor", "ubicacion_destino", "creado_por")
@@ -706,7 +718,7 @@ class CxPAbonoCreateView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, compra_id):
-        if not (request.user.has_access("inventario.ingreso", "operate") or request.user.has_access("contabilidad.libros", "operate")):
+        if not request.user.has_access("compras.gestionar", "operate"):
             raise PermissionDenied("No tienes permiso para registrar pagos a proveedores.")
         monto = _d2(request.data.get("monto"))
         if monto <= 0:
@@ -1213,7 +1225,7 @@ class CompraAnalizarFacturaView(APIView):
     parser_classes = [MultiPartParser, FormParser]
 
     def post(self, request):
-        if not (request.user.has_access("inventario.ingreso", "operate") or request.user.has_access("contabilidad.libros", "operate")):
+        if not request.user.has_access("compras.gestionar", "operate"):
             raise PermissionDenied("No tienes permiso para analizar facturas de compra.")
         archivo = request.FILES.get("archivo") or request.FILES.get("file")
         if not archivo:
@@ -1224,7 +1236,7 @@ class CompraAnalizarFacturaView(APIView):
 
 def _puede_verificar_bodega(user) -> bool:
     role_code = user.role.code if user.role_id else ""
-    if role_code in (RoleCode.INVENTARIO, RoleCode.GERENCIA):
+    if user.is_superuser or role_code in (RoleCode.ADMIN, RoleCode.INVENTARIO, RoleCode.GERENCIA):
         return True
     return user.has_access("inventario.ingreso", "operate")
 
@@ -1278,6 +1290,10 @@ class BodegaConfirmarRecepcionView(APIView):
     def post(self, request, compra_id):
         if not _puede_verificar_bodega(request.user):
             raise PermissionDenied("Solo Bodega o Gerencia pueden confirmar la recepción física.")
+        try:
+            exigir_bodega_abierta("recibir físicamente mercadería en bodega")
+        except StockError as exc:
+            raise ValidationError({"detail": exc.message}) from exc
 
         raw_lineas = request.data.get("lineas") or []
         if not isinstance(raw_lineas, list):

@@ -182,11 +182,15 @@ export function Shell() {
   const seesReturn = can("distribucion.retorno")
   const seesInvoices = can("facturacion.pdv")
   const seesRoute = can("facturacion.ruta")
+  const seesCompras = can("compras.ver")
+  const seesCaja = can("caja.ver")
   const roleCode = user?.role?.code || ""
-  const isGerencia = roleCode === "gerencia"
-  const seesDailySummary = roleCode === "gerencia" || roleCode === "contador"
+  const isAdmin = Boolean(user?.is_admin || roleCode === "admin")
+  const isGerencia = roleCode === "gerencia" || isAdmin
+  const seesLiveOps = isGerencia || roleCode === "chequeo"
+  const seesDailySummary = isGerencia || roleCode === "contador" || roleCode === "chequeo"
 
-  const seesAdmin = seesWarehouse || seesInvoices || seesBooks || seesReports || seesDailySummary
+  const seesAdmin = seesCompras || seesCaja || seesBooks || seesReports || seesDailySummary || seesLiveOps
   const seesCatalogs = seesProducts || seesClients || seesEquipment
 
   const fetchPendientesBodega = useCallback(async () => {
@@ -301,13 +305,13 @@ export function Shell() {
           {seesAdmin ? (
             <div className="nav-group">
               <p className="nav-label">Administración</p>
-              {seesWarehouse ? (
+              {seesCompras ? (
                 <NavLink to="/compras" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
                   <NavIcon>{ICONS.purchases}</NavIcon>
                   <span className="nav-text">Compras y CxP</span>
                 </NavLink>
               ) : null}
-              {seesInvoices || seesBooks ? (
+              {seesCaja ? (
                 <NavLink to="/caja" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
                   <NavIcon>{ICONS.cash}</NavIcon>
                   <span className="nav-text">Caja y CxC</span>
@@ -331,17 +335,17 @@ export function Shell() {
                   <span className="nav-text">Reportes</span>
                 </NavLink>
               ) : null}
+              {seesLiveOps ? (
+                <NavLink to="/en-vivo" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
+                  <NavIcon>{ICONS.reports}</NavIcon>
+                  <span className="nav-text">En Vivo y Bitácora</span>
+                </NavLink>
+              ) : null}
               {isGerencia ? (
-                <>
-                  <NavLink to="/en-vivo" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
-                    <NavIcon>{ICONS.reports}</NavIcon>
-                    <span className="nav-text">En Vivo y Bitácora</span>
-                  </NavLink>
-                  <NavLink to="/ajustes-rapidos" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
-                    <NavIcon>{ICONS.settings}</NavIcon>
-                    <span className="nav-text">Ajustes Rápidos</span>
-                  </NavLink>
-                </>
+                <NavLink to="/ajustes-rapidos" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
+                  <NavIcon>{ICONS.settings}</NavIcon>
+                  <span className="nav-text">Ajustes Rápidos</span>
+                </NavLink>
               ) : null}
             </div>
           ) : null}

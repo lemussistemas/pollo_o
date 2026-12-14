@@ -8,15 +8,16 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.audit import registrar_auditoria
-from accounts.permissions import require_access
+from accounts.permissions import IsGerenciaOnly, require_access
 from clientes.models import Cliente
 from libros.accounting import registrar_trazabilidad
 
 from .catalog_import import analizar_catalogo, importar_catalogo
-from .models import Categoria, NivelPrecio, PrecioCliente, Producto, UnidadMedida
+from .models import Categoria, NivelPrecio, PrecioCliente, PrecioEspecialCliente, Producto, UnidadMedida
 from .serializers import (
     CategoriaSerializer,
     CategoriaWriteSerializer,
+    PrecioEspecialClienteSerializer,
     PrecioWriteSerializer,
     ProductoSerializer,
     ProductoWriteSerializer,
@@ -273,7 +274,7 @@ class ProductoDetailView(generics.RetrieveUpdateAPIView):
     def update(self, request, *args, **kwargs):
         from rest_framework.exceptions import PermissionDenied
 
-        campos_financieros = {"precio_base", "costo_ultimo", "costo_promedio", "tipo_impuesto"}
+        campos_financieros = {"precio_base", "precio_minimo", "costo_ultimo", "costo_promedio", "tipo_impuesto"}
         if any(c in request.data for c in campos_financieros):
             if not (
                 request.user.has_access("usuarios.gestionar", "full")
@@ -282,6 +283,7 @@ class ProductoDetailView(generics.RetrieveUpdateAPIView):
                 raise PermissionDenied("Solo Gerencia o Contabilidad pueden modificar precios, costos o impuestos de productos.")
         product = self.get_object()
         precio_anterior = product.precio_base
+        precio_min_anterior = product.precio_minimo
         impuesto_anterior = product.tipo_impuesto
         write = ProductoWriteSerializer(product, data=request.data, partial=True)
         write.is_valid(raise_exception=True)
@@ -297,6 +299,18 @@ class ProductoDetailView(generics.RetrieveUpdateAPIView):
                 detalle=f"Precio base de {product.nombre} modificado de L {precio_anterior:.2f} a L {product.precio_base:.2f}.",
                 datos_anteriores={"precio_base": f"{precio_anterior:.2f}"},
                 datos_nuevos={"precio_base": f"{product.precio_base:.2f}"},
+            )
+        if product.precio_minimo != precio_min_anterior:
+            ant_str = f"L {precio_min_anterior:.2f}" if precio_min_anterior is not None else "Sin configurar"
+            new_str = f"L {product.precio_minimo:.2f}" if product.precio_minimo is not None else "Sin configurar"
+            registrar_trazabilidad(
+                usuario=request.user,
+                modulo="productos",
+                accion="edicion_precio_minimo",
+                referencia=ref,
+                detalle=f"Precio mínimo de {product.nombre} modificado de {ant_str} a {new_str}.",
+                datos_anteriores={"precio_minimo": f"{precio_min_anterior:.2f}" if precio_min_anterior is not None else None},
+                datos_nuevos={"precio_minimo": f"{product.precio_minimo:.2f}" if product.precio_minimo is not None else None},
             )
         if product.tipo_impuesto != impuesto_anterior:
             registrar_trazabilidad(
@@ -447,3 +461,238 @@ class NivelPrecioDetailView(APIView):
                 datos_nuevos=despues,
             )
         return Response(_serialize_nivel(nivel))
+
+
+def _validar_precio_especial(producto, raw_precio, autorizar_bajo_minimo=False, motivo=""):
+    from decimal import Decimal, InvalidOperation
+    from rest_framework.exceptions import ValidationError
+
+    try:
+        precio = Decimal(str(raw_precio)).quantize(Decimal("0.01"))
+    except (InvalidOperation, TypeError) as exc:
+        raise ValidationError({"precio_especial": "Indica un precio especial válido."}) from exc
+    if precio <= Decimal("0.00"):
+        raise ValidationError({"precio_especial": "El precio especial debe ser mayor que cero."})
+
+    piso = producto.precio_piso
+    bajo_minimo = piso > 0 and precio < piso
+    if bajo_minimo and not autorizar_bajo_minimo:
+        raise ValidationError(
+            {
+                "precio_especial": (
+                    f"El precio especial (L {precio:.2f}) es menor al precio mínimo del producto "
+                    f"(L {piso:.2f}). Gerencia debe autorizar explícitamente este precio bajo mínimo."
+                ),
+                "requiere_autorizacion_bajo_minimo": True,
+                "precio_minimo": f"{piso:.2f}",
+            }
+        )
+    motivo_limpio = (motivo or "").strip()[:255]
+    return precio, bool(bajo_minimo and autorizar_bajo_minimo), motivo_limpio
+
+
+class PrecioEspecialClienteListCreateView(APIView):
+    def get_permissions(self):
+        if self.request.method == "POST":
+            return [IsAuthenticated(), IsGerenciaOnly()]
+        return [IsAuthenticated()]
+
+    def get(self, request):
+        if not (
+            request.user.has_access("productos.ver")
+            or request.user.has_access("clientes.ver")
+            or IsGerenciaOnly().has_permission(request, self)
+        ):
+            from rest_framework.exceptions import PermissionDenied
+
+            raise PermissionDenied("No tienes permiso para consultar precios especiales.")
+
+        qs = PrecioEspecialCliente.objects.select_related("cliente", "producto", "actualizado_por").order_by(
+            "cliente__nombre", "producto__nombre"
+        )
+        params = request.query_params
+        cliente_id = (params.get("cliente") or params.get("cliente_id") or "").strip()
+        if cliente_id.isdigit():
+            qs = qs.filter(cliente_id=int(cliente_id))
+        producto_id = (params.get("producto") or params.get("producto_id") or "").strip()
+        if producto_id.isdigit():
+            qs = qs.filter(producto_id=int(producto_id))
+        activos = (params.get("activos") or "").strip()
+        if activos == "1":
+            qs = qs.filter(activo=True)
+        elif activos == "0":
+            qs = qs.filter(activo=False)
+        q = (params.get("q") or "").strip()
+        if q:
+            qs = qs.filter(
+                Q(cliente__nombre__icontains=q)
+                | Q(cliente__codigo__icontains=q)
+                | Q(producto__nombre__icontains=q)
+                | Q(producto__codigo__icontains=q)
+            )
+        return Response(
+            {
+                "count": qs.count(),
+                "results": PrecioEspecialClienteSerializer(qs, many=True).data,
+            }
+        )
+
+    def post(self, request):
+        from rest_framework.exceptions import ValidationError
+
+        cliente_id = request.data.get("cliente_id") or request.data.get("cliente")
+        producto_id = request.data.get("producto_id") or request.data.get("producto")
+        if not cliente_id or not producto_id:
+            raise ValidationError({"detail": "Debes indicar cliente_id y producto_id."})
+        cliente = get_object_or_404(Cliente, pk=cliente_id)
+        producto = get_object_or_404(Producto, pk=producto_id)
+        autorizar = bool(request.data.get("autorizar_bajo_minimo", False))
+        motivo = request.data.get("motivo_autorizacion") or ""
+        activo = bool(request.data.get("activo", True))
+
+        precio, bajo_min_autorizado, motivo_limpio = _validar_precio_especial(
+            producto,
+            request.data.get("precio_especial"),
+            autorizar_bajo_minimo=autorizar,
+            motivo=motivo,
+        )
+
+        previo = PrecioEspecialCliente.objects.filter(cliente=cliente, producto=producto).first()
+        precio_anterior = f"{previo.precio_especial:.2f}" if previo else None
+
+        obj, created = PrecioEspecialCliente.objects.update_or_create(
+            cliente=cliente,
+            producto=producto,
+            defaults={
+                "precio_especial": precio,
+                "activo": activo,
+                "autorizado_bajo_minimo": bajo_min_autorizado,
+                "motivo_autorizacion": motivo_limpio if bajo_min_autorizado else "",
+                "actualizado_por": request.user,
+            },
+        )
+        ref = f"{cliente.codigo or cliente.id}-{producto.codigo or producto.id}"
+        extra_auth = (
+            f" [AUTORIZADO BAJO MÍNIMO L {producto.precio_piso:.2f}: {motivo_limpio or 'Sin motivo'}]"
+            if bajo_min_autorizado
+            else ""
+        )
+        detalle = (
+            f"Precio especial de {producto.nombre} para {cliente.nombre}: "
+            f"{('L ' + precio_anterior) if precio_anterior is not None else 'Nuevo'} → L {precio:.2f} "
+            f"({'Activo' if activo else 'Inactivo'}).{extra_auth}"
+        )
+        registrar_trazabilidad(
+            usuario=request.user,
+            modulo="productos",
+            accion="precio_especial_cliente_creado" if created else "precio_especial_cliente_editado",
+            referencia=ref,
+            detalle=detalle,
+            datos_anteriores={"precio_especial": precio_anterior, "activo": previo.activo if previo else None},
+            datos_nuevos={
+                "precio_especial": f"{precio:.2f}",
+                "activo": activo,
+                "autorizado_bajo_minimo": bajo_min_autorizado,
+                "motivo_autorizacion": motivo_limpio,
+            },
+        )
+        registrar_auditoria(
+            usuario=request.user,
+            modulo="PRODUCTOS",
+            accion="PRECIO_ESPECIAL_BAJO_MINIMO" if bajo_min_autorizado else "PRECIO_ESPECIAL_EDITADO",
+            detalle=detalle,
+            referencia=ref,
+            monto=precio,
+            origen="WEB",
+        )
+        obj = PrecioEspecialCliente.objects.select_related("cliente", "producto", "actualizado_por").get(pk=obj.pk)
+        return Response(
+            PrecioEspecialClienteSerializer(obj).data,
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+        )
+
+
+class PrecioEspecialClienteDetailView(APIView):
+    permission_classes = [IsAuthenticated, IsGerenciaOnly]
+
+    def patch(self, request, pk):
+        obj = get_object_or_404(
+            PrecioEspecialCliente.objects.select_related("cliente", "producto", "actualizado_por"),
+            pk=pk,
+        )
+        antes = {
+            "precio_especial": f"{obj.precio_especial:.2f}",
+            "activo": obj.activo,
+            "autorizado_bajo_minimo": obj.autorizado_bajo_minimo,
+        }
+        if "precio_especial" in request.data:
+            autorizar = bool(request.data.get("autorizar_bajo_minimo", obj.autorizado_bajo_minimo))
+            motivo = request.data.get("motivo_autorizacion", obj.motivo_autorizacion)
+            precio, bajo_min_auth, motivo_limpio = _validar_precio_especial(
+                obj.producto,
+                request.data.get("precio_especial"),
+                autorizar_bajo_minimo=autorizar,
+                motivo=motivo,
+            )
+            obj.precio_especial = precio
+            obj.autorizado_bajo_minimo = bajo_min_auth
+            obj.motivo_autorizacion = motivo_limpio if bajo_min_auth else ""
+        if "activo" in request.data:
+            obj.activo = bool(request.data.get("activo"))
+        obj.actualizado_por = request.user
+        obj.save()
+
+        ref = f"{obj.cliente.codigo or obj.cliente_id}-{obj.producto.codigo or obj.producto_id}"
+        registrar_trazabilidad(
+            usuario=request.user,
+            modulo="productos",
+            accion="precio_especial_cliente_editado",
+            referencia=ref,
+            detalle=(
+                f"Precio especial de {obj.producto.nombre} para {obj.cliente.nombre} actualizado a "
+                f"L {obj.precio_especial:.2f} ({'Activo' if obj.activo else 'Inactivo'})."
+            ),
+            datos_anteriores=antes,
+            datos_nuevos={
+                "precio_especial": f"{obj.precio_especial:.2f}",
+                "activo": obj.activo,
+                "autorizado_bajo_minimo": obj.autorizado_bajo_minimo,
+                "motivo_autorizacion": obj.motivo_autorizacion,
+            },
+        )
+        registrar_auditoria(
+            usuario=request.user,
+            modulo="PRODUCTOS",
+            accion="PRECIO_ESPECIAL_EDITADO",
+            detalle=f"Precio especial de {obj.producto.nombre} para {obj.cliente.nombre}: L {obj.precio_especial:.2f} ({'Activo' if obj.activo else 'Inactivo'}).",
+            referencia=ref,
+            monto=obj.precio_especial,
+            origen="WEB",
+        )
+        return Response(PrecioEspecialClienteSerializer(obj).data)
+
+    def delete(self, request, pk):
+        obj = get_object_or_404(PrecioEspecialCliente.objects.select_related("cliente", "producto"), pk=pk)
+        ref = f"{obj.cliente.codigo or obj.cliente_id}-{obj.producto.codigo or obj.producto_id}"
+        detalle = f"Precio especial de {obj.producto.nombre} para {obj.cliente.nombre} (L {obj.precio_especial:.2f}) eliminado."
+        monto = obj.precio_especial
+        obj.delete()
+        registrar_trazabilidad(
+            usuario=request.user,
+            modulo="productos",
+            accion="precio_especial_cliente_eliminado",
+            referencia=ref,
+            detalle=detalle,
+            datos_anteriores={"precio_especial": f"{monto:.2f}"},
+            datos_nuevos={"eliminado": True},
+        )
+        registrar_auditoria(
+            usuario=request.user,
+            modulo="PRODUCTOS",
+            accion="PRECIO_ESPECIAL_ELIMINADO",
+            detalle=detalle,
+            referencia=ref,
+            monto=monto,
+            origen="WEB",
+        )
+        return Response(status=status.HTTP_204_NO_CONTENT)

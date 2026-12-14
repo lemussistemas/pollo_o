@@ -22,8 +22,8 @@ class RoleSetupTests(TestCase):
         return client, response.data["user"]
 
     def test_catalog_has_five_roles_and_full_matrix(self):
-        self.assertEqual(Role.objects.count(), 5)
-        self.assertEqual(RolePermission.objects.count(), 5 * 23)
+        self.assertEqual(Role.objects.count(), 7)
+        self.assertEqual(RolePermission.objects.count(), 7 * 27)
         gerencia = RolePermission.objects.get(
             role__code="gerencia", permission__code="usuarios.gestionar"
         )

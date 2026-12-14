@@ -1,3 +1,6 @@
+from decimal import Decimal, ROUND_HALF_UP
+
+from django.conf import settings
 from django.db import models
 from django.db.models import Q
 
@@ -61,6 +64,14 @@ class Producto(models.Model):
     costo_ultimo = models.DecimalField("último costo de compra", max_digits=12, decimal_places=4, default=0)
     costo_promedio = models.DecimalField("costo promedio ponderado", max_digits=12, decimal_places=4, default=0)
     precio_base = models.DecimalField("precio de venta", max_digits=12, decimal_places=2, default=0)
+    precio_minimo = models.DecimalField(
+        "precio mínimo de venta",
+        max_digits=12,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Precio piso para vendedores. Si es nulo o 0, el piso es el precio base.",
+    )
     minima = models.DecimalField("cantidad mínima", max_digits=12, decimal_places=2, default=0)
     controla_lote = models.BooleanField("lleva lote y vencimiento", default=False)
     usa_decimales = models.BooleanField("usa decimales", default=True)
@@ -104,6 +115,21 @@ class Producto(models.Model):
             return Decimal("18.00")
         return Decimal("0.00")
 
+    @property
+    def precio_piso(self):
+        if self.precio_minimo is not None and self.precio_minimo > 0:
+            return self.precio_minimo
+        return self.precio_base
+
+    @property
+    def descuento_maximo_porcentaje(self):
+        base = self.precio_base or Decimal("0.00")
+        piso = self.precio_piso or Decimal("0.00")
+        if base <= 0 or piso >= base:
+            return Decimal("0.00")
+        pct = ((base - piso) / base) * Decimal("100")
+        return pct.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
     def save(self, *args, **kwargs):
         if self.codigo is None:
             self.codigo = ""
@@ -112,10 +138,56 @@ class Producto(models.Model):
         super().save(*args, **kwargs)
 
     def precio_para(self, cliente):
+        especial = self.precios_especiales.filter(cliente=cliente, activo=True).first()
+        if especial is not None:
+            return especial.precio_especial
         acuerdo = self.precios.filter(cliente=cliente).first()
         if acuerdo is not None:
             return acuerdo.precio
         return self.precio_base
+
+
+class PrecioEspecialCliente(models.Model):
+    cliente = models.ForeignKey(
+        "clientes.Cliente",
+        verbose_name="cliente",
+        related_name="precios_especiales",
+        on_delete=models.CASCADE,
+    )
+    producto = models.ForeignKey(
+        Producto,
+        verbose_name="producto",
+        related_name="precios_especiales",
+        on_delete=models.CASCADE,
+    )
+    precio_especial = models.DecimalField("precio especial", max_digits=12, decimal_places=2)
+    activo = models.BooleanField("activo", default=True)
+    autorizado_bajo_minimo = models.BooleanField("autorizado bajo mínimo", default=False)
+    motivo_autorizacion = models.CharField("motivo de autorización", max_length=255, blank=True, default="")
+    actualizado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        verbose_name="actualizado por",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="precios_especiales_actualizados",
+    )
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+    actualizado_en = models.DateTimeField("actualizado en", auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["cliente", "producto"],
+                name="unique_precio_especial_cliente_producto",
+            ),
+        ]
+        ordering = ["cliente__nombre", "producto__nombre"]
+        verbose_name = "precio especial por cliente"
+        verbose_name_plural = "precios especiales por cliente"
+
+    def __str__(self):
+        return f"{self.cliente} · {self.producto} (L {self.precio_especial})"
 
 
 class PrecioCliente(models.Model):

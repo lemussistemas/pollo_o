@@ -38,6 +38,31 @@ def is_token_blacklisted(jti: str | None) -> bool:
 
 def invalidate_user_tokens(user_id: int) -> None:
     cache.set(f"jwt_user_revoked_after:{user_id}", time.time(), timeout=_revocation_ttl_default())
+    clear_active_session(user_id)
+
+
+def register_active_session(user_id: int, jti: str, exp_ts: int | float | None = None) -> None:
+    ttl = _revocation_ttl_default()
+    if exp_ts is not None:
+        remaining = int(float(exp_ts) - time.time())
+        if remaining > 0:
+            ttl = remaining
+    cache.set(f"active_session:{user_id}", {"jti": jti, "exp": exp_ts}, timeout=ttl)
+
+
+def has_active_session(user_id: int) -> bool:
+    data = cache.get(f"active_session:{user_id}")
+    if not data:
+        return False
+    jti = data.get("jti") if isinstance(data, dict) else None
+    if jti and is_token_blacklisted(jti):
+        clear_active_session(user_id)
+        return False
+    return True
+
+
+def clear_active_session(user_id: int) -> None:
+    cache.delete(f"active_session:{user_id}")
 
 
 def _is_user_token_revoked(user_id: int, iat: int | float | None) -> bool:

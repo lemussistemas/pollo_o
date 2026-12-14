@@ -14,7 +14,7 @@ from productos.models import Producto
 from .kardex import _d2 as _k_d2, costo_vigente_producto, registrar_kardex_entrada, registrar_kardex_salida
 from .models import EstadoJornadaBodega, Existencia, JornadaBodega, Movimiento, TipoKardex, TipoMovimiento
 from .serializers import ExistenciaSerializer, MovimientoSerializer, MovimientoWriteSerializer
-from .services import StockError, aplicar_movimiento, ubicacion_default
+from .services import StockError, aplicar_movimiento, exigir_bodega_abierta, ubicacion_default
 
 
 class MovimientoPagination(PageNumberPagination):
@@ -61,6 +61,11 @@ class ExistenciaDetailView(APIView):
         from decimal import Decimal, InvalidOperation
         from django.shortcuts import get_object_or_404
         from .models import clave_de
+
+        try:
+            exigir_bodega_abierta("editar existencias en bodega")
+        except StockError as exc:
+            raise ValidationError({"detail": exc.message}) from exc
 
         with transaction.atomic():
             from django.db.models import Sum
@@ -234,6 +239,10 @@ class MovimientoListCreateView(generics.ListCreateAPIView):
             raise PermissionDenied("No tienes permiso para esta acción.")
         if tipo == TipoMovimiento.SALIDA_DANADO and not request.user.has_access("inventario.mal_estado", "operate"):
             raise PermissionDenied("No tienes permiso para esta acción.")
+        try:
+            exigir_bodega_abierta("registrar ingresos o salidas en bodega")
+        except StockError as exc:
+            raise ValidationError({"detail": exc.message}) from exc
         with transaction.atomic():
             from django.utils import timezone
             from libros.accounting import PeriodoCerradoError, registrar_trazabilidad, verificar_periodo_abierto

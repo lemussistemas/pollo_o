@@ -69,6 +69,12 @@ class EstadoSincronizacion(models.TextChoices):
     CONFLICTO_INVENTARIO = "conflicto_inventario", "Conflicto de inventario"
 
 
+class TipoPrecioLinea(models.TextChoices):
+    LISTA = "lista", "Precio de lista"
+    ESPECIAL_CLIENTE = "especial_cliente", "Precio especial de cliente"
+    DESCUENTO_MANUAL = "descuento_manual", "Descuento manual"
+
+
 class Factura(models.Model):
     codigo = models.CharField("código", max_length=20, unique=True, blank=True)
     mobile_uuid = models.UUIDField("UUID móvil", null=True, blank=True, unique=True)
@@ -214,6 +220,18 @@ class FacturaLinea(models.Model):
     unidades = models.DecimalField("unidades", max_digits=14, decimal_places=3, default=0)
     libras = models.DecimalField("libras", max_digits=14, decimal_places=3, default=0)
     precio = models.DecimalField("precio", max_digits=12, decimal_places=2)
+    precio_lista = models.DecimalField("precio de lista", max_digits=12, decimal_places=2, default=0)
+    precio_aplicado = models.DecimalField("precio aplicado", max_digits=12, decimal_places=2, default=0)
+    descuento_unitario = models.DecimalField("descuento unitario", max_digits=12, decimal_places=2, default=0)
+    descuento_total = models.DecimalField("descuento total", max_digits=14, decimal_places=2, default=0)
+    tipo_precio = models.CharField(
+        "tipo de precio",
+        max_length=24,
+        choices=TipoPrecioLinea.choices,
+        default=TipoPrecioLinea.LISTA,
+    )
+    uso_precio_especial = models.BooleanField("usó precio especial de cliente", default=False)
+    uso_descuento_manual = models.BooleanField("usó descuento manual", default=False)
     descuento = models.DecimalField("descuento", max_digits=14, decimal_places=2, default=0)
     tasa_impuesto = models.DecimalField("tasa ISV (%)", max_digits=5, decimal_places=2, default=0)
     base_imponible = models.DecimalField("base imponible", max_digits=14, decimal_places=2, default=0)
@@ -367,6 +385,10 @@ class IncidenteSincronizacion(models.Model):
 class EstadoTurnoCaja(models.TextChoices):
     ABIERTA = "abierta", "Abierta"
     CERRADA = "cerrada", "Cerrada"
+    CIERRE_AUTOMATICO_PENDIENTE = (
+        "cierre_auto_pendiente",
+        "Cierre automático - Pendiente de arqueo/revisión",
+    )
 
 
 DENOMINACIONES_BILLETES = ("500", "200", "100", "50", "20", "10", "5", "2", "1")
@@ -401,7 +423,12 @@ class TurnoCaja(models.Model):
     desglose_inicial = models.JSONField("desglose inicial de billetes y monedas", default=desglose_vacio, blank=True)
     desglose_actual = models.JSONField("inventario actual de billetes y monedas", default=desglose_vacio, blank=True)
     desglose_cierre = models.JSONField("desglose de cierre (arqueo)", null=True, blank=True)
-    estado = models.CharField("estado", max_length=16, choices=EstadoTurnoCaja.choices, default=EstadoTurnoCaja.ABIERTA)
+    estado = models.CharField("estado", max_length=24, choices=EstadoTurnoCaja.choices, default=EstadoTurnoCaja.ABIERTA)
+    mantener_abierto_siguiente_dia = models.BooleanField(
+        "mantener abierto al siguiente día",
+        default=False,
+    )
+    cierre_automatico = models.BooleanField("cierre automático de jornada", default=False)
     usuario_cierre = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         null=True,

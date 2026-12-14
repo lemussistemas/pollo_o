@@ -136,8 +136,10 @@ function fmtDate(val: string | null | undefined) {
 }
 
 export function PurchasesPage() {
-  const { user } = useAuth()
-  const isGerencia = user?.role?.code === "gerencia"
+  const { user, can } = useAuth()
+  const canViewCompras = can("compras.ver")
+  const canManageCompras = can("compras.gestionar", "operate")
+  const isGerencia = user?.role?.code === "admin" || user?.role?.code === "gerencia"
   const [tab, setTab] = useState<"compras" | "cxp" | "proveedores">("compras")
   const [data, setData] = useState<ComprasPayload | null>(null)
   const [cxp, setCxp] = useState<CxPPayload | null>(null)
@@ -689,6 +691,16 @@ export function PurchasesPage() {
     }
   }
 
+  if (!canViewCompras) {
+    return (
+      <div className="page">
+        <p className="notice" role="alert">
+          No tienes permiso para acceder al módulo de Compras y Proveedores.
+        </p>
+      </div>
+    )
+  }
+
   return (
     <div className="page">
       <header className="page-head">
@@ -701,12 +713,16 @@ export function PurchasesPage() {
         </div>
         <div className="actions">
           <QuickGuideButton screen="compras" />
-          <button type="button" className="button button-quiet" onClick={() => setShowProvModal(true)}>
-            + Nuevo proveedor
-          </button>
-          <button type="button" className="button" onClick={() => setShowCompraModal(true)}>
-            + Registrar compra
-          </button>
+          {canManageCompras ? (
+            <>
+              <button type="button" className="button button-quiet" onClick={() => setShowProvModal(true)}>
+                + Nuevo proveedor
+              </button>
+              <button type="button" className="button" onClick={() => setShowCompraModal(true)}>
+                + Registrar compra
+              </button>
+            </>
+          ) : null}
         </div>
       </header>
 

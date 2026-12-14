@@ -81,10 +81,12 @@ def _serializar_turno(turno):
         "tiene_alerta_sencillo": len(alertas) > 0,
         "ingresos_efectivo": f"{ing_ef:.2f}",
         "egresos_efectivo": f"{egr_ef:.2f}",
-        "efectivo_esperado": f"{(turno.efectivo_esperado if turno.estado == EstadoTurnoCaja.CERRADA else esp_ef):.2f}",
+        "efectivo_esperado": f"{(turno.efectivo_esperado if turno.estado in (EstadoTurnoCaja.CERRADA, EstadoTurnoCaja.CIERRE_AUTOMATICO_PENDIENTE) else esp_ef):.2f}",
         "efectivo_contado": f"{turno.efectivo_contado:.2f}" if turno.efectivo_contado is not None else None,
-        "transferencias_verificadas": f"{(turno.transferencias_verificadas if turno.estado == EstadoTurnoCaja.CERRADA else ing_tr):.2f}",
+        "transferencias_verificadas": f"{(turno.transferencias_verificadas if turno.estado in (EstadoTurnoCaja.CERRADA, EstadoTurnoCaja.CIERRE_AUTOMATICO_PENDIENTE) else ing_tr):.2f}",
         "diferencia_efectivo": f"{turno.diferencia_efectivo:.2f}",
+        "mantener_abierto_siguiente_dia": turno.mantener_abierto_siguiente_dia,
+        "cierre_automatico": turno.cierre_automatico,
         "usuario_cierre": (
             (turno.usuario_cierre.get_full_name().strip() or turno.usuario_cierre.username)
             if turno.usuario_cierre_id
@@ -112,13 +114,18 @@ def _serializar_turno(turno):
 
 def _es_gerencia_o_contabilidad(user):
     role_code = getattr(getattr(user, "role", None), "code", "")
-    return bool(user.is_superuser or role_code in ("gerencia", "contador"))
+    return bool(user.is_superuser or role_code in ("admin", "gerencia", "contador"))
 
 
 class TurnoCajaListCreateView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        if not request.user.has_access("caja.ver"):
+            raise PermissionDenied("No tienes permiso para acceder a Caja y Cuentas por Cobrar.")
+        from libros.cierre_automatico import asegurar_cierre_automatico_al_dia
+
+        asegurar_cierre_automatico_al_dia(request.user)
         turnos = (
             TurnoCaja.objects.select_related("punto", "usuario_apertura", "usuario_cierre")
             .prefetch_related("movimientos")
@@ -136,7 +143,7 @@ class TurnoCajaListCreateView(APIView):
         )
 
     def post(self, request):
-        if not (request.user.has_access("facturacion.pdv", "operate") or request.user.has_access("contabilidad.libros", "operate")):
+        if not request.user.has_access("caja.operar", "operate"):
             raise PermissionDenied("No tienes permiso para abrir caja.")
         punto = get_object_or_404(PuntoVenta, pk=request.data.get("punto_id"))
 
@@ -150,6 +157,10 @@ class TurnoCajaListCreateView(APIView):
         if monto_inicial < 0:
             raise ValidationError({"monto_inicial": "El fondo inicial no puede ser negativo."})
 
+        from libros.cierre_automatico import asegurar_cierre_automatico_al_dia
+
+        asegurar_cierre_automatico_al_dia(request.user)
+
         with transaction.atomic():
             if TurnoCaja.objects.select_for_update().filter(punto=punto, estado=EstadoTurnoCaja.ABIERTA).exists():
                 raise ValidationError({"detail": f"Ya existe una caja abierta en {punto.name}. Ciérrala antes de abrir un nuevo turno."})
@@ -160,6 +171,7 @@ class TurnoCajaListCreateView(APIView):
                 desglose_inicial=desglose,
                 desglose_actual=dict(desglose),
                 estado=EstadoTurnoCaja.ABIERTA,
+                mantener_abierto_siguiente_dia=bool(request.data.get("mantener_abierto_siguiente_dia", False)),
             )
             registrar_trazabilidad(
                 usuario=request.user,
@@ -194,7 +206,7 @@ class TurnoCajaEgresoView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, pk):
-        if not (request.user.has_access("facturacion.pdv", "operate") or request.user.has_access("contabilidad.libros", "operate")):
+        if not request.user.has_access("caja.operar", "operate"):
             raise PermissionDenied("No tienes permiso para registrar egresos de caja.")
         raw_salida = request.data.get("desglose_salida")
         desglose_salida = normalizar_desglose(raw_salida) if tiene_desglose(raw_salida) else {}
@@ -258,7 +270,7 @@ class TurnoCajaCambioView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, pk):
-        if not (request.user.has_access("facturacion.pdv", "operate") or request.user.has_access("contabilidad.libros", "operate")):
+        if not request.user.has_access("caja.operar", "operate"):
             raise PermissionDenied("No tienes permiso para ajustar billetes en caja.")
         raw_ent = request.data.get("desglose_entrada")
         raw_sal = request.data.get("desglose_salida")
@@ -302,7 +314,7 @@ class TurnoCajaCerrarView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, pk):
-        if not (request.user.has_access("facturacion.pdv", "operate") or request.user.has_access("contabilidad.libros", "operate")):
+        if not request.user.has_access("caja.operar", "operate"):
             raise PermissionDenied("No tienes permiso para cerrar caja.")
         raw_cierre = request.data.get("desglose_cierre")
         desglose_cierre = normalizar_desglose(raw_cierre) if tiene_desglose(raw_cierre) else None
@@ -376,6 +388,119 @@ class TurnoCajaCerrarView(APIView):
         return Response({"turno": _serializar_turno(turno)})
 
 
+class TurnoCajaMantenerAbiertoView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        if not (
+            _es_gerencia_o_contabilidad(request.user)
+            or request.user.has_access("caja.operar", "operate")
+        ):
+            raise PermissionDenied("No tienes permiso para configurar esta excepción en caja.")
+        turno = get_object_or_404(TurnoCaja, pk=pk)
+        if turno.estado != EstadoTurnoCaja.ABIERTA:
+            raise ValidationError({"detail": "Solo se puede configurar en cajas abiertas."})
+        mantener = bool(request.data.get("mantener_abierto_siguiente_dia", True))
+        turno.mantener_abierto_siguiente_dia = mantener
+        turno.save(update_fields=["mantener_abierto_siguiente_dia"])
+        obs = (
+            f"Excepción activada en {turno.punto.name}: mantener caja abierta al siguiente día."
+            if mantener
+            else f"Excepción desactivada en {turno.punto.name}: sujeta a cierre automático."
+        )
+        registrar_auditoria(
+            usuario=request.user,
+            modulo="CAJA",
+            accion="CAJA_EXCEPCION_CIERRE_AUTO",
+            detalle=obs,
+            referencia=f"CAJA-{turno.id}",
+            origen="WEB",
+        )
+        turno = TurnoCaja.objects.select_related("punto", "usuario_apertura", "usuario_cierre").prefetch_related("movimientos").get(pk=pk)
+        return Response({"turno": _serializar_turno(turno)})
+
+
+class TurnoCajaConciliarView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        if not (
+            _es_gerencia_o_contabilidad(request.user)
+            or request.user.has_access("caja.operar", "operate")
+        ):
+            raise PermissionDenied("No tienes permiso para conciliar cajas.")
+        raw_cierre = request.data.get("desglose_cierre")
+        desglose_cierre = normalizar_desglose(raw_cierre) if tiene_desglose(raw_cierre) else None
+        if desglose_cierre is not None:
+            efectivo_contado = total_desglose(desglose_cierre)
+        else:
+            efectivo_contado = _d2(request.data.get("efectivo_contado"))
+        if efectivo_contado < 0:
+            raise ValidationError({"efectivo_contado": "El efectivo contado no puede ser negativo."})
+
+        with transaction.atomic():
+            turno = get_object_or_404(TurnoCaja.objects.select_for_update().prefetch_related("movimientos"), pk=pk)
+            if turno.estado != EstadoTurnoCaja.CIERRE_AUTOMATICO_PENDIENTE:
+                raise ValidationError({"detail": "Esta caja no está pendiente de arqueo por cierre automático."})
+            _ing_ef, ing_tr, _egr_ef, esp_ef = _totales_turno(turno)
+            turno.efectivo_esperado = esp_ef
+            turno.efectivo_contado = efectivo_contado
+            turno.desglose_cierre = desglose_cierre
+            if desglose_cierre is not None:
+                turno.desglose_actual = desglose_cierre
+            turno.transferencias_verificadas = ing_tr
+            turno.diferencia_efectivo = efectivo_contado - esp_ef
+            turno.estado = EstadoTurnoCaja.CERRADA
+            turno.usuario_cierre = request.user
+            turno.fecha_cierre = turno.fecha_cierre or timezone.now()
+            nota_conc = (request.data.get("notas_cierre") or "Arqueo físico conciliado.").strip()
+            turno.notas_cierre = f"{turno.notas_cierre}\nConciliación: {nota_conc}".strip() if turno.notas_cierre else nota_conc
+            turno.save(
+                update_fields=[
+                    "efectivo_esperado",
+                    "efectivo_contado",
+                    "desglose_cierre",
+                    "desglose_actual",
+                    "transferencias_verificadas",
+                    "diferencia_efectivo",
+                    "estado",
+                    "usuario_cierre",
+                    "fecha_cierre",
+                    "notas_cierre",
+                ]
+            )
+            registrar_trazabilidad(
+                usuario=request.user,
+                modulo="caja",
+                accion="conciliacion_cierre_automatico",
+                referencia=f"CAJA-{turno.id}",
+                detalle=(
+                    f"Conciliación de caja auto-cerrada en {turno.punto.name}. "
+                    f"Esperado: L {esp_ef:.2f}, Contado: L {efectivo_contado:.2f}, Diferencia: L {turno.diferencia_efectivo:.2f}."
+                ),
+                datos_nuevos={
+                    "turno_id": turno.id,
+                    "esperado": f"{esp_ef:.2f}",
+                    "contado": f"{efectivo_contado:.2f}",
+                    "diferencia": f"{turno.diferencia_efectivo:.2f}",
+                },
+            )
+            registrar_auditoria(
+                usuario=request.user,
+                modulo="CAJA",
+                accion="CAJA_CONCILIADA",
+                detalle=(
+                    f"Conciliación de cierre automático en {turno.punto.name}. "
+                    f"Contado L {efectivo_contado:.2f}, Dif L {turno.diferencia_efectivo:.2f}."
+                ),
+                referencia=f"CAJA-{turno.id}",
+                monto=efectivo_contado,
+                origen="WEB",
+            )
+        turno = TurnoCaja.objects.select_related("punto", "usuario_apertura", "usuario_cierre").prefetch_related("movimientos").get(pk=pk)
+        return Response({"turno": _serializar_turno(turno)})
+
+
 class UmbralDenominacionView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -439,6 +564,8 @@ class CajaAlertasView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        if not request.user.has_access("caja.ver"):
+            return Response({"alertas": []})
         return Response({"alertas": alertas_sencillo_globales()})
 
 
@@ -446,6 +573,8 @@ class CxCListView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        if not request.user.has_access("caja.ver"):
+            raise PermissionDenied("No tienes permiso para consultar cuentas por cobrar.")
         facturas = (
             Factura.objects.filter(estado=EstadoFactura.VIGENTE)
             .select_related("cliente", "punto")
@@ -498,7 +627,7 @@ class VouchersClientesView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        if not (request.user.has_access("facturacion.pdv") or request.user.has_access("contabilidad.libros")):
+        if not request.user.has_access("caja.ver"):
             raise PermissionDenied("No tienes permiso para ver vouchers y transferencias de clientes.")
         qs = Pago.objects.select_related("factura", "factura__cliente", "creado_por").filter(
             forma__in=["transferencia", "voucher", "deposito"]
@@ -534,7 +663,7 @@ class VouchersClientesView(APIView):
         return Response({"items": items})
 
     def patch(self, request, pago_id):
-        if not (request.user.has_access("facturacion.pdv", "operate") or request.user.has_access("contabilidad.libros", "operate")):
+        if not (request.user.has_access("caja.operar", "operate") or request.user.has_access("contabilidad.libros", "operate")):
             raise PermissionDenied("No tienes permiso para conciliar o adjuntar comprobantes.")
         pago = get_object_or_404(Pago, pk=pago_id)
         estado = request.data.get("estado_conciliacion")
@@ -556,7 +685,7 @@ class VouchersProveedoresView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        if not (request.user.has_access("inventario.ingreso") or request.user.has_access("contabilidad.libros")):
+        if not request.user.has_access("compras.ver"):
             raise PermissionDenied("No tienes permiso para ver pagos a proveedores.")
         from bodega.models import PagoProveedor
 
@@ -594,8 +723,8 @@ class VouchersProveedoresView(APIView):
         return Response({"items": items})
 
     def patch(self, request, pago_id):
-        if not (request.user.has_access("inventario.ingreso", "operate") or request.user.has_access("contabilidad.libros", "operate")):
-            raise PermissionDenied("No tienes permiso para conciliar o adjuntar comprobantes.")
+        if not request.user.has_access("compras.gestionar", "operate"):
+            raise PermissionDenied("No tienes permiso para conciliar o adjuntar comprobantes de proveedores.")
         from bodega.models import PagoProveedor
 
         pago = get_object_or_404(PagoProveedor, pk=pago_id)

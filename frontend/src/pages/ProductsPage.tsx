@@ -75,6 +75,7 @@ const EMPTY_FORM = {
   unidad: "unidad",
   tipo_impuesto: "isv_15",
   precio_base: "0.00",
+  precio_minimo: "",
   minima: "0.00",
   departamento: "",
   marca: "",
@@ -99,7 +100,7 @@ export function ProductsPage() {
   const allowed = can("productos.ver")
   const canManage = can("productos.gestionar", "operate")
   const canPrice = can("productos.precios", "operate")
-  const isGerencia = user?.role?.code === "gerencia"
+  const isGerencia = user?.role?.code === "admin" || user?.role?.code === "gerencia"
 
   const [tab, setTab] = useState<"catalogo" | "categorias" | "escala" | "importar">("catalogo")
   const [tierDrafts, setTierDrafts] = useState<Record<number, { nombre: string; descuento_porcentaje: string; notas: string }>>({})
@@ -217,6 +218,7 @@ export function ProductsPage() {
       unidad: prod.unidad,
       tipo_impuesto: prod.tipo_impuesto || "isv_15",
       precio_base: prod.precio_base,
+      precio_minimo: prod.precio_minimo ?? "",
       minima: prod.minima || "0.00",
       departamento: prod.departamento || "",
       marca: prod.marca || "",
@@ -243,6 +245,7 @@ export function ProductsPage() {
       const payload = {
         ...form,
         categoria_id: form.categoria_id ? Number(form.categoria_id) : null,
+        precio_minimo: form.precio_minimo.trim() === "" ? null : form.precio_minimo.trim(),
       }
       if (editing) {
         await api<Producto>(`/api/productos/${editing.id}/`, {
@@ -563,6 +566,29 @@ export function ProductsPage() {
                     />
                   </label>
                   <label>
+                    Precio mínimo vendedores (L)
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={form.precio_minimo}
+                      onChange={(e) => setForm({ ...form, precio_minimo: e.target.value })}
+                      placeholder="Vacío = precio de venta"
+                    />
+                    {(() => {
+                      const base = Number(form.precio_base) || 0
+                      const min = Number(form.precio_minimo) || 0
+                      if (base > 0 && min > 0 && min < base) {
+                        const pct = (((base - min) / base) * 100).toFixed(2)
+                        return <span className="perm-help">Descuento máx. permitido: {pct}%</span>
+                      }
+                      if (base > 0 && min > base) {
+                        return <span className="perm-help" style={{ color: "#b91c1c" }}>No puede ser mayor al precio de venta.</span>
+                      }
+                      return <span className="perm-help">Si se deja vacío o en 0, el piso es el precio de venta.</span>
+                    })()}
+                  </label>
+                  <label>
                     Cantidad mínima
                     <input
                       type="number"
@@ -870,6 +896,7 @@ export function ProductsPage() {
                     <th>Categoría</th>
                     <th>UM</th>
                     <th className="num">Precio venta</th>
+                    <th className="num">Precio mínimo</th>
                     <th className="num">Mínima</th>
                     <th>Estado</th>
                     <th>Acciones</th>
@@ -917,6 +944,20 @@ export function ProductsPage() {
                         <span className="badge-pill badge-info">{prod.unidad_codigo}</span>
                       </td>
                       <td className="num">{money(prod.precio_base)}</td>
+                      <td className="num">
+                        {prod.precio_minimo && Number(prod.precio_minimo) > 0 ? (
+                          <div>
+                            <strong>{money(prod.precio_minimo)}</strong>
+                            {Number(prod.descuento_maximo_porcentaje || 0) > 0 ? (
+                              <div className="perm-help">-{prod.descuento_maximo_porcentaje}% máx.</div>
+                            ) : null}
+                          </div>
+                        ) : (
+                          <span className="muted" title="Usa precio de venta como piso">
+                            {money(prod.precio_base)}
+                          </span>
+                        )}
+                      </td>
                       <td className="num">{Number(prod.minima || 0).toLocaleString("es-HN")}</td>
                       <td>
                         <span className={prod.activo ? "badge-pill badge-ok" : "badge-pill badge-muted"}>

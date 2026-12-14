@@ -36,8 +36,10 @@ type TurnoCaja = {
   id: number
   punto_id: number
   punto_nombre: string
-  estado: "abierta" | "cerrada"
+  estado: "abierta" | "cerrada" | "cierre_auto_pendiente"
   estado_label: string
+  mantener_abierto_siguiente_dia?: boolean
+  cierre_automatico?: boolean
   usuario_apertura: string
   fecha_apertura: string
   monto_inicial: string
@@ -105,9 +107,11 @@ function fmtDateTime(val: string | null | undefined) {
 }
 
 export function CashPage() {
-  const { user } = useAuth()
+  const { user, can } = useAuth()
   const roleCode = user?.role?.code || ""
-  const isGerenciaOrContabilidad = roleCode === "gerencia" || roleCode === "contador"
+  const canViewCaja = can("caja.ver")
+  const canOperateCaja = can("caja.operar", "operate")
+  const isGerenciaOrContabilidad = roleCode === "admin" || roleCode === "gerencia" || roleCode === "contador"
 
   const [tab, setTab] = useState<"caja" | "cxc">("caja")
   const [caja, setCaja] = useState<CajaPayload | null>(null)
@@ -209,7 +213,11 @@ export function CashPage() {
     try {
       const usaDesglose = hasAnyDesglose(desgloseCierre)
       const contadoFinal = usaDesglose ? sumDesglose(desgloseCierre).toFixed(2) : efectivoContado
-      await api(`/api/caja/turnos/${closeTarget.id}/cerrar/`, {
+      const endpoint =
+        closeTarget.estado === "cierre_auto_pendiente"
+          ? `/api/caja/turnos/${closeTarget.id}/conciliar/`
+          : `/api/caja/turnos/${closeTarget.id}/cerrar/`
+      await api(endpoint, {
         method: "POST",
         body: JSON.stringify({
           efectivo_contado: contadoFinal,
@@ -217,7 +225,11 @@ export function CashPage() {
           notas_cierre: notasCierre,
         }),
       })
-      setSuccess(`Arqueo y cierre de caja completado para ${closeTarget.punto_nombre}.`)
+      setSuccess(
+        closeTarget.estado === "cierre_auto_pendiente"
+          ? `Arqueo conciliado para ${closeTarget.punto_nombre}.`
+          : `Arqueo y cierre de caja completado para ${closeTarget.punto_nombre}.`
+      )
       setCloseTarget(null)
       setEfectivoContado("")
       setDesgloseCierre(emptyDesglose())
@@ -225,6 +237,29 @@ export function CashPage() {
       await loadAll()
     } catch (cause: unknown) {
       setError(cause instanceof ApiError ? cause.message : "No se pudo cerrar la caja.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function onToggleMantenerCajaAbierta(turno: TurnoCaja) {
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    const nuevoValor = !turno.mantener_abierto_siguiente_dia
+    try {
+      await api(`/api/caja/turnos/${turno.id}/mantener-abierto/`, {
+        method: "POST",
+        body: JSON.stringify({ mantener_abierto_siguiente_dia: nuevoValor }),
+      })
+      setSuccess(
+        nuevoValor
+          ? `Caja ${turno.punto_nombre} marcada para mantenerse abierta al siguiente día.`
+          : `Caja ${turno.punto_nombre} sujeta nuevamente a cierre automático.`
+      )
+      await loadAll()
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo actualizar la excepción de caja.")
     } finally {
       setSaving(false)
     }
@@ -376,6 +411,16 @@ export function CashPage() {
   const cajasAbiertas = (caja?.turnos ?? []).filter((t) => t.estado === "abierta")
   const alertasGlobales = caja?.alertas_globales ?? []
 
+  if (!canViewCaja) {
+    return (
+      <div className="page">
+        <p className="notice" role="alert">
+          No tienes permiso para acceder al módulo de Caja y Cuentas por Cobrar.
+        </p>
+      </div>
+    )
+  }
+
   return (
     <div className="page">
       <header className="page-head">
@@ -393,9 +438,11 @@ export function CashPage() {
               Umbrales de sencillo bajo
             </button>
           ) : null}
-          <button type="button" className="button" onClick={() => setShowOpenModal(true)}>
-            + Abrir turno de caja
-          </button>
+          {canOperateCaja ? (
+            <button type="button" className="button" onClick={() => setShowOpenModal(true)}>
+              + Abrir turno de caja
+            </button>
+          ) : null}
         </div>
       </header>
 
@@ -617,7 +664,7 @@ export function CashPage() {
                           <span className="badge-pill badge-info">{money(t.transferencias_verificadas)}</span>
                         </td>
                         <td className="num">
-                          {t.estado === "cerrada" ? (
+                          {t.estado === "cerrada" || t.estado === "cierre_auto_pendiente" ? (
                             <strong style={{ color: Number(t.diferencia_efectivo) < 0 ? "#b91c1c" : "#15803d" }}>
                               {money(t.diferencia_efectivo)}
                             </strong>
@@ -626,23 +673,66 @@ export function CashPage() {
                           )}
                         </td>
                         <td>
-                          <span className={t.estado === "abierta" ? "badge-pill badge-ok" : "badge-pill badge-muted"}>
+                          <span
+                            className={
+                              t.estado === "abierta"
+                                ? "badge-pill badge-ok"
+                                : t.estado === "cierre_auto_pendiente"
+                                  ? "badge-pill badge-warn"
+                                  : "badge-pill badge-muted"
+                            }
+                          >
                             {t.estado_label}
                           </span>
                         </td>
                         <td>
                           {t.estado === "abierta" ? (
-                            <button
-                              type="button"
-                              className="button"
-                              onClick={() => {
-                                setCloseTarget(t)
-                                setEfectivoContado(t.efectivo_esperado)
-                                setDesgloseCierre({ ...t.desglose_actual })
-                              }}
-                            >
-                              Cerrar y arquear
-                            </button>
+                            canOperateCaja || isGerenciaOrContabilidad ? (
+                              <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+                                {canOperateCaja ? (
+                                  <button
+                                    type="button"
+                                    className="button"
+                                    onClick={() => {
+                                      setCloseTarget(t)
+                                      setEfectivoContado(t.efectivo_esperado)
+                                      setDesgloseCierre({ ...t.desglose_actual })
+                                    }}
+                                  >
+                                    Cerrar y arquear
+                                  </button>
+                                ) : null}
+                                <button
+                                  type="button"
+                                  className={t.mantener_abierto_siguiente_dia ? "button" : "button button-quiet"}
+                                  disabled={saving}
+                                  onClick={() => void onToggleMantenerCajaAbierta(t)}
+                                >
+                                  {t.mantener_abierto_siguiente_dia ? "Excepción: Mantener abierto" : "Mantener abierto mañana"}
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="perm-help">Solo lectura</span>
+                            )
+                          ) : t.estado === "cierre_auto_pendiente" ? (
+                            canOperateCaja || isGerenciaOrContabilidad ? (
+                              <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", alignItems: "center" }}>
+                                <button
+                                  type="button"
+                                  className="button"
+                                  onClick={() => {
+                                    setCloseTarget(t)
+                                    setEfectivoContado(t.efectivo_esperado)
+                                    setDesgloseCierre({ ...t.desglose_actual })
+                                  }}
+                                >
+                                  Conciliar / Arquear
+                                </button>
+                                <span className="perm-help">{fmtDateTime(t.fecha_cierre)}</span>
+                              </div>
+                            ) : (
+                              <span className="perm-help">{fmtDateTime(t.fecha_cierre)}</span>
+                            )
                           ) : (
                             <span className="perm-help">{fmtDateTime(t.fecha_cierre)}</span>
                           )}

@@ -472,6 +472,7 @@ export function ReturnPage() {
               <option value="">Todos los estados</option>
               <option value="pendiente_salida">Pendiente chequeo salida</option>
               <option value="pendiente_regreso">Pendiente chequeo regreso</option>
+              <option value="pendiente_confirmacion_regreso">Cierre automático · Pendiente confirmación</option>
               <option value="completado">Descargado y cerrado</option>
             </select>
           </label>
@@ -542,7 +543,7 @@ export function ReturnPage() {
                         className={
                           m.tiene_retorno
                             ? "badge-pill badge-ok"
-                            : m.estado_operativo === "pendiente_regreso"
+                            : m.estado_operativo === "pendiente_regreso" || m.estado_operativo === "pendiente_confirmacion_regreso"
                               ? "badge-pill badge-info"
                               : "badge-pill badge-warn"
                         }
@@ -559,7 +560,11 @@ export function ReturnPage() {
                           setSelectedFecha(m.fecha)
                         }}
                       >
-                        {m.tiene_retorno ? "Ver detalle" : "Chequear regreso"}
+                        {m.tiene_retorno
+                          ? "Ver detalle"
+                          : m.estado_operativo === "pendiente_confirmacion_regreso"
+                            ? "Confirmar regreso y revisar"
+                            : "Chequear regreso"}
                       </button>
                     </td>
                   </tr>

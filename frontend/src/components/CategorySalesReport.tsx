@@ -9,6 +9,7 @@ type BucketRow = {
   efectivo: string
   transferencia: string
   credito: string
+  descuento?: string
   total: string
   lineas: number
 }
@@ -48,6 +49,10 @@ type DetailRow = {
   unidades: string
   libras: string
   precio_historico: string
+  precio_lista?: string
+  precio_aplicado?: string
+  descuento_total?: string
+  tipo_precio?: string
   importe: string
 }
 
@@ -91,13 +96,14 @@ function CategoryTable({ rows, total }: { rows: BucketRow[]; total: BucketRow })
             <th className="num">Efectivo</th>
             <th className="num">Transferencia</th>
             <th className="num">Crédito</th>
+            <th className="num">Descuento</th>
             <th className="num">Total</th>
           </tr>
         </thead>
         <tbody>
           {rows.length === 0 ? (
             <tr>
-              <td colSpan={7}>No hay ventas registradas para los filtros seleccionados.</td>
+              <td colSpan={8}>No hay ventas registradas para los filtros seleccionados.</td>
             </tr>
           ) : (
             <>
@@ -111,6 +117,9 @@ function CategoryTable({ rows, total }: { rows: BucketRow[]; total: BucketRow })
                   <td className="num">{money(row.efectivo)}</td>
                   <td className="num">{money(row.transferencia)}</td>
                   <td className="num">{money(row.credito)}</td>
+                  <td className="num" style={{ color: Number(row.descuento || 0) > 0 ? "#b45309" : undefined }}>
+                    {money(row.descuento || "0.00")}
+                  </td>
                   <td className="num">
                     <strong>{money(row.total)}</strong>
                   </td>
@@ -123,6 +132,7 @@ function CategoryTable({ rows, total }: { rows: BucketRow[]; total: BucketRow })
                 <td className="num">{money(total.efectivo)}</td>
                 <td className="num">{money(total.transferencia)}</td>
                 <td className="num">{money(total.credito)}</td>
+                <td className="num">{money(total.descuento || "0.00")}</td>
                 <td className="num">{money(total.total)}</td>
               </tr>
             </>
@@ -403,14 +413,17 @@ export function CategorySalesReport() {
                       <th>UM</th>
                       <th className="num">Unidades</th>
                       <th className="num">Libras</th>
-                      <th className="num">Precio hist.</th>
+                      <th className="num">Precio lista</th>
+                      <th className="num">Precio aplicado</th>
+                      <th className="num">Descuento</th>
+                      <th>Tipo</th>
                       <th className="num">Importe</th>
                     </tr>
                   </thead>
                   <tbody>
                     {data.detalle_historico.length === 0 ? (
                       <tr>
-                        <td colSpan={10}>No hay líneas de factura registradas en este período.</td>
+                        <td colSpan={13}>No hay líneas de factura registradas en este período.</td>
                       </tr>
                     ) : (
                       data.detalle_historico.map((d, idx) => (
@@ -423,7 +436,20 @@ export function CategorySalesReport() {
                           <td>{d.unidad_medida}</td>
                           <td className="num">{qty(d.unidades)}</td>
                           <td className="num">{qty(d.libras)}</td>
-                          <td className="num">{money(d.precio_historico)}</td>
+                          <td className="num muted">{money(d.precio_lista || d.precio_historico)}</td>
+                          <td className="num">{money(d.precio_aplicado || d.precio_historico)}</td>
+                          <td className="num" style={{ color: Number(d.descuento_total || 0) > 0 ? "#b45309" : undefined }}>
+                            {money(d.descuento_total || "0.00")}
+                          </td>
+                          <td>
+                            <span className="pill">
+                              {d.tipo_precio === "especial_cliente"
+                                ? "Especial"
+                                : d.tipo_precio === "descuento_manual"
+                                  ? "Manual"
+                                  : "Lista"}
+                            </span>
+                          </td>
                           <td className="num">
                             <strong>{money(d.importe)}</strong>
                           </td>

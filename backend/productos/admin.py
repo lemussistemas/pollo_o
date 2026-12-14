@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Categoria, PrecioCliente, Producto
+from .models import Categoria, PrecioCliente, PrecioEspecialCliente, Producto
 
 
 @admin.register(Categoria)
@@ -26,6 +26,7 @@ class ProductoAdmin(admin.ModelAdmin):
         "categoria_confirmada",
         "unidad",
         "precio_base",
+        "precio_minimo",
         "minima",
         "requiere_revision",
         "activo",
@@ -33,3 +34,10 @@ class ProductoAdmin(admin.ModelAdmin):
     list_filter = ("unidad", "categoria", "categoria_confirmada", "requiere_revision", "activo", "controla_lote")
     search_fields = ("codigo", "nombre", "marca", "departamento")
     inlines = [PrecioClienteInline]
+
+
+@admin.register(PrecioEspecialCliente)
+class PrecioEspecialClienteAdmin(admin.ModelAdmin):
+    list_display = ("cliente", "producto", "precio_especial", "activo", "autorizado_bajo_minimo", "actualizado_por", "actualizado_en")
+    list_filter = ("activo", "autorizado_bajo_minimo")
+    search_fields = ("cliente__nombre", "cliente__codigo", "producto__nombre", "producto__codigo")

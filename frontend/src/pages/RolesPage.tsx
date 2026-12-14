@@ -62,10 +62,9 @@ export function RolesPage() {
       <header className="page-head">
         <div>
           <p className="eyebrow">Quién hace qué</p>
-          <h1>Cinco roles para un solo recorrido.</h1>
+          <h1>Roles y permisos del recorrido operativo.</h1>
           <p className="lede">
-            Gerencia asigna uno de estos roles. No se crean roles nuevos: cada persona entra a la parte
-            del día que le toca.
+            Administración y Gerencia asignan el rol de cada persona. Además, el Administrador puede ajustar permisos individuales por usuario.
           </p>
         </div>
       </header>

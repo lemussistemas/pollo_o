@@ -109,7 +109,7 @@ function isGithubReleaseNewer(
 
 export function QuickSettingsPage() {
   const { user } = useAuth()
-  const isGerencia = user?.role?.code === "gerencia"
+  const isGerencia = user?.role?.code === "admin" || user?.role?.code === "gerencia"
 
   const [tab, setTab] = useState<SettingsTab>("puntos")
   const [error, setError] = useState("")

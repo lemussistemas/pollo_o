@@ -34,17 +34,19 @@ def _empty_bucket():
         "efectivo": ZERO,
         "transferencia": ZERO,
         "credito": ZERO,
+        "descuento": ZERO,
         "total": ZERO,
         "lineas": 0,
     }
 
 
-def _add_bucket(bucket, unidades, libras, efectivo, transferencia, credito, total):
+def _add_bucket(bucket, unidades, libras, efectivo, transferencia, credito, total, descuento=ZERO):
     bucket["unidades"] += unidades
     bucket["libras"] += libras
     bucket["efectivo"] += efectivo
     bucket["transferencia"] += transferencia
     bucket["credito"] += credito
+    bucket["descuento"] += descuento
     bucket["total"] += total
     bucket["lineas"] += 1
 
@@ -57,6 +59,7 @@ def _serialize_bucket(categoria, bucket):
         "efectivo": f"{_q2(bucket['efectivo']):.2f}",
         "transferencia": f"{_q2(bucket['transferencia']):.2f}",
         "credito": f"{_q2(bucket['credito']):.2f}",
+        "descuento": f"{_q2(bucket['descuento']):.2f}",
         "total": f"{_q2(bucket['total']):.2f}",
         "lineas": bucket["lineas"],
     }
@@ -157,23 +160,26 @@ def construir_informe_categorias(user, params):
             total_l = _q2(line.importe)
             unidades_l = _q3(line.unidades or ZERO_QTY)
             libras_l = _q3(line.libras or ZERO_QTY)
+            desc_l = _q2(line.descuento_total or line.descuento or ZERO)
 
-            _add_bucket(general[cat_name], unidades_l, libras_l, efec_l, transf_l, cred_l, total_l)
-            _add_bucket(totales_general, unidades_l, libras_l, efec_l, transf_l, cred_l, total_l)
+            _add_bucket(general[cat_name], unidades_l, libras_l, efec_l, transf_l, cred_l, total_l, desc_l)
+            _add_bucket(totales_general, unidades_l, libras_l, efec_l, transf_l, cred_l, total_l, desc_l)
 
             by_seller[seller_key]["nombre"] = seller_name
-            _add_bucket(by_seller[seller_key]["cats"][cat_name], unidades_l, libras_l, efec_l, transf_l, cred_l, total_l)
-            _add_bucket(by_seller[seller_key]["totales"], unidades_l, libras_l, efec_l, transf_l, cred_l, total_l)
+            _add_bucket(by_seller[seller_key]["cats"][cat_name], unidades_l, libras_l, efec_l, transf_l, cred_l, total_l, desc_l)
+            _add_bucket(by_seller[seller_key]["totales"], unidades_l, libras_l, efec_l, transf_l, cred_l, total_l, desc_l)
 
             by_route[route_key]["label"] = route_label
-            _add_bucket(by_route[route_key]["cats"][cat_name], unidades_l, libras_l, efec_l, transf_l, cred_l, total_l)
-            _add_bucket(by_route[route_key]["totales"], unidades_l, libras_l, efec_l, transf_l, cred_l, total_l)
+            _add_bucket(by_route[route_key]["cats"][cat_name], unidades_l, libras_l, efec_l, transf_l, cred_l, total_l, desc_l)
+            _add_bucket(by_route[route_key]["totales"], unidades_l, libras_l, efec_l, transf_l, cred_l, total_l, desc_l)
 
             by_point[point_key]["nombre"] = point_name
-            _add_bucket(by_point[point_key]["cats"][cat_name], unidades_l, libras_l, efec_l, transf_l, cred_l, total_l)
-            _add_bucket(by_point[point_key]["totales"], unidades_l, libras_l, efec_l, transf_l, cred_l, total_l)
+            _add_bucket(by_point[point_key]["cats"][cat_name], unidades_l, libras_l, efec_l, transf_l, cred_l, total_l, desc_l)
+            _add_bucket(by_point[point_key]["totales"], unidades_l, libras_l, efec_l, transf_l, cred_l, total_l, desc_l)
 
             if len(detalle_precios) < 200:
+                p_lista = line.precio_lista if (line.precio_lista and line.precio_lista > 0) else line.precio
+                p_aplicado = line.precio_aplicado if (line.precio_aplicado and line.precio_aplicado > 0) else line.precio
                 detalle_precios.append(
                     {
                         "fecha": factura.fecha.isoformat(),
@@ -189,6 +195,10 @@ def construir_informe_categorias(user, params):
                         "unidades": f"{unidades_l:.3f}",
                         "libras": f"{libras_l:.3f}",
                         "precio_historico": f"{_q2(line.precio):.2f}",
+                        "precio_lista": f"{_q2(p_lista):.2f}",
+                        "precio_aplicado": f"{_q2(p_aplicado):.2f}",
+                        "descuento_total": f"{desc_l:.2f}",
+                        "tipo_precio": line.tipo_precio,
                         "importe": f"{total_l:.2f}",
                     }
                 )

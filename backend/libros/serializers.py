@@ -34,6 +34,8 @@ class DocumentoVentaSerializer(serializers.ModelSerializer):
 
 
 class CierreDiarioSerializer(serializers.ModelSerializer):
+    estado_label = serializers.CharField(source="get_estado_display", read_only=True)
+
     class Meta:
         model = CierreDiario
         fields = [
@@ -47,4 +49,9 @@ class CierreDiarioSerializer(serializers.ModelSerializer):
             "venta_gravada",
             "impuesto",
             "total",
+            "estado",
+            "estado_label",
+            "cierre_automatico",
+            "requiere_revision",
+            "motivo_revision",
         ]

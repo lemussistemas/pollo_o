@@ -5,6 +5,7 @@ import { Navigate } from "react-router-dom"
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { Modal } from "../components/Modal.tsx"
+import { PreciosEspecialesPanel } from "../components/PreciosEspecialesPanel.tsx"
 import { SearchableSelect } from "../components/SearchableSelect.tsx"
 import type { Cliente, ClienteOpciones, Paginated, SolicitudCredito } from "../types.ts"
 
@@ -74,7 +75,7 @@ export function ClientsPage() {
   const canPrice = can("productos.precios", "operate")
   const isSellerOnly = user?.role?.code === "vendedor"
 
-  const [tab, setTab] = useState<"clientes" | "creditos">("clientes")
+  const [tab, setTab] = useState<"clientes" | "creditos" | "precios_especiales">("clientes")
   const [opciones, setOpciones] = useState<ClienteOpciones | null>(null)
   const [pageData, setPageData] = useState<Paginated<Cliente> | null>(null)
   const [solicitudes, setSolicitudes] = useState<SolicitudCredito[]>([])
@@ -575,6 +576,13 @@ export function ClientsPage() {
         </button>
         <button type="button" className={tab === "creditos" ? "active" : ""} onClick={() => setTab("creditos")}>
           Solicitudes de crédito ({pendientesCount} pendientes)
+        </button>
+        <button
+          type="button"
+          className={tab === "precios_especiales" ? "active" : ""}
+          onClick={() => setTab("precios_especiales")}
+        >
+          Precios Especiales
         </button>
       </nav>
 
@@ -1181,6 +1189,8 @@ export function ClientsPage() {
           </section>
         </div>
       ) : null}
+
+      {tab === "precios_especiales" ? <PreciosEspecialesPanel /> : null}
     </div>
   )
 }

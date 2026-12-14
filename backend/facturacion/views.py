@@ -174,6 +174,13 @@ def _factura(factura):
                 "acreditado": acreditado.get(line.id, Decimal("0")),
                 "precio": line.precio,
                 "precio_base": _origen(line).producto.precio_base,
+                "precio_lista": line.precio_lista or _origen(line).producto.precio_base,
+                "precio_aplicado": line.precio_aplicado or line.precio,
+                "descuento_unitario": line.descuento_unitario,
+                "descuento_total": line.descuento_total,
+                "tipo_precio": line.tipo_precio,
+                "uso_precio_especial": line.uso_precio_especial,
+                "uso_descuento_manual": line.uso_descuento_manual,
                 "descuento": line.descuento,
                 "tasa_impuesto": line.tasa_impuesto,
                 "base_imponible": line.base_imponible,
@@ -428,15 +435,18 @@ class FacturaListCreateView(APIView):
                     raise ValidationError({"existencia_id": "Indica la existencia del punto."}) from exc
             else:
                 raise ValidationError({"lineas": "Cada línea debe indicar despacho_linea_id o existencia_id."})
-            lineas.append(
-                {
-                    "despacho_linea_id": desp_id,
-                    "existencia_id": ex_id,
-                    "cantidad": _decimal(item.get("cantidad"), "cantidad", "Indica una cantidad."),
-                    "unidades": item.get("unidades"),
-                    "libras": item.get("libras"),
-                }
-            )
+            line_payload = {
+                "despacho_linea_id": desp_id,
+                "existencia_id": ex_id,
+                "cantidad": _decimal(item.get("cantidad"), "cantidad", "Indica una cantidad."),
+                "unidades": item.get("unidades"),
+                "libras": item.get("libras"),
+            }
+            if item.get("precio_unitario") not in (None, ""):
+                line_payload["precio_unitario"] = _decimal(item.get("precio_unitario"), "precio_unitario", "Indica un precio válido.")
+            elif item.get("precio") not in (None, ""):
+                line_payload["precio_unitario"] = _decimal(item.get("precio"), "precio", "Indica un precio válido.")
+            lineas.append(line_payload)
         limpios = []
         for pago in pagos:
             if not isinstance(pago, dict):
@@ -568,7 +578,7 @@ class FacturaAbonoView(APIView):
 
 def _es_gerencia_o_contabilidad(user):
     role_code = getattr(getattr(user, "role", None), "code", "")
-    return bool(user.is_superuser or role_code in ("gerencia", "contador"))
+    return bool(user.is_superuser or role_code in ("admin", "gerencia", "contador"))
 
 
 class FacturaAnularView(APIView):
@@ -705,6 +715,8 @@ def _ruta(user, vehiculo_id, fecha, cliente_id):
                 "vendido": vendido,
                 "pendiente": pendiente,
                 "precio": line.producto.precio_para(cliente) if cliente is not None else None,
+                "precio_base": line.producto.precio_base,
+                "precio_minimo": line.producto.precio_piso,
             }
             for line in carga.lineas.all()
             for despachado, vendido, pendiente in [en_camion(line)]
@@ -751,14 +763,17 @@ class RutaFacturaView(APIView):
                 linea_id = int(item.get("carga_linea_id"))
             except (TypeError, ValueError) as exc:
                 raise ValidationError({"carga_linea_id": "Indica el producto del vehículo."}) from exc
-            lineas.append(
-                {
-                    "carga_linea_id": linea_id,
-                    "cantidad": _decimal(item.get("cantidad"), "cantidad", "Indica una cantidad."),
-                    "unidades": item.get("unidades"),
-                    "libras": item.get("libras"),
-                }
-            )
+            line_payload = {
+                "carga_linea_id": linea_id,
+                "cantidad": _decimal(item.get("cantidad"), "cantidad", "Indica una cantidad."),
+                "unidades": item.get("unidades"),
+                "libras": item.get("libras"),
+            }
+            if item.get("precio_unitario") not in (None, ""):
+                line_payload["precio_unitario"] = _decimal(item.get("precio_unitario"), "precio_unitario", "Indica un precio válido.")
+            elif item.get("precio") not in (None, ""):
+                line_payload["precio_unitario"] = _decimal(item.get("precio"), "precio", "Indica un precio válido.")
+            lineas.append(line_payload)
         limpios = []
         for pago in pagos:
             if not isinstance(pago, dict):

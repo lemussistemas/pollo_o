@@ -5,7 +5,15 @@ import { Navigate } from "react-router-dom"
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { Modal } from "../components/Modal.tsx"
-import type { Role, User } from "../types.ts"
+import type { AccessLevel, Role, User } from "../types.ts"
+
+const ACCESS_OPTIONS: { value: AccessLevel; label: string }[] = [
+  { value: "none", label: "Sin acceso" },
+  { value: "view", label: "Consulta" },
+  { value: "own", label: "Solo lo propio" },
+  { value: "operate", label: "Operar" },
+  { value: "full", label: "Completo" },
+]
 
 type Draft = {
   id: number | null
@@ -55,6 +63,7 @@ function draftFrom(user: User): Draft {
 
 export function UsersPage() {
   const { user: actor, can, refreshUser } = useAuth()
+  const isAdmin = Boolean(actor?.is_admin || actor?.role?.code === "admin")
   const canManage = can("usuarios.gestionar", "operate")
   const allowed = can("usuarios.ver") || canManage
   const [users, setUsers] = useState<User[]>([])
@@ -62,6 +71,8 @@ export function UsersPage() {
   const [flota, setFlota] = useState<{ id: number; nombre: string; placa?: string }[]>([])
   const [draft, setDraft] = useState<Draft>(EMPTY)
   const [showForm, setShowForm] = useState(false)
+  const [permTarget, setPermTarget] = useState<User | null>(null)
+  const [permDraft, setPermDraft] = useState<Record<string, AccessLevel>>({})
   const [query, setQuery] = useState("")
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
@@ -154,6 +165,78 @@ export function UsersPage() {
     }
   }
 
+  function openPermsModal(target: User) {
+    setError("")
+    setNotice("")
+    const map: Record<string, AccessLevel> = {}
+    for (const p of target.permissions) {
+      map[p.code] = p.level
+    }
+    setPermDraft(map)
+    setPermTarget(target)
+  }
+
+  async function onSavePerms(e: FormEvent) {
+    e.preventDefault()
+    if (!permTarget) return
+    setPending(true)
+    setError("")
+    setNotice("")
+    try {
+      const updated = await api<User>(`/api/usuarios/${permTarget.id}/permisos/`, {
+        method: "PUT",
+        body: JSON.stringify({ permissions: permDraft }),
+      })
+      if (updated.id === actor?.id) await refreshUser()
+      setNotice(`Permisos actualizados para ${updated.full_name}.`)
+      setPermTarget(null)
+      await load()
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudieron guardar los permisos del usuario.")
+    } finally {
+      setPending(false)
+    }
+  }
+
+  async function onResetPerms() {
+    if (!permTarget) return
+    setPending(true)
+    setError("")
+    setNotice("")
+    try {
+      const updated = await api<User>(`/api/usuarios/${permTarget.id}/permisos/`, {
+        method: "PUT",
+        body: JSON.stringify({ reset_to_role: true }),
+      })
+      if (updated.id === actor?.id) await refreshUser()
+      setNotice(`Permisos de ${updated.full_name} restablecidos a su rol base.`)
+      setPermTarget(null)
+      await load()
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudieron restablecer los permisos.")
+    } finally {
+      setPending(false)
+    }
+  }
+
+  async function onDeleteUser(target: User) {
+    if (!window.confirm(`¿Eliminar permanentemente al usuario "${target.username}" (${target.full_name})?`)) {
+      return
+    }
+    setPending(true)
+    setError("")
+    setNotice("")
+    try {
+      await api(`/api/usuarios/${target.id}/`, { method: "DELETE" })
+      setNotice(`Usuario ${target.username} eliminado correctamente.`)
+      await load()
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo eliminar el usuario.")
+    } finally {
+      setPending(false)
+    }
+  }
+
   if (!allowed) return <Navigate to="/" replace />
 
   const needle = query.trim().toLowerCase()
@@ -221,20 +304,49 @@ export function UsersPage() {
                       {item.phone ? <span className="cell-sub">{item.phone}</span> : null}
                     </td>
                     <td>{item.username}</td>
-                    <td>{item.role?.name ?? "Sin rol"}</td>
+                    <td>
+                      {item.role?.name ?? "Sin rol"}
+                      {item.custom_permissions && Object.keys(item.custom_permissions).length > 0 ? (
+                        <span className="badge-pill badge-warn" style={{ marginLeft: "0.4rem" }}>
+                          Permisos personalizados
+                        </span>
+                      ) : null}
+                    </td>
                     <td>{item.is_active ? "Activo" : "Inactivo"}</td>
                     {canManage ? (
                       <td>
-                        <button
-                          type="button"
-                          className="button button-quiet"
-                          onClick={() => {
-                            setDraft(draftFrom(item))
-                            setShowForm(true)
-                          }}
-                        >
-                          Editar
-                        </button>
+                        <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }}>
+                          <button
+                            type="button"
+                            className="button button-quiet"
+                            onClick={() => {
+                              setDraft(draftFrom(item))
+                              setShowForm(true)
+                            }}
+                          >
+                            Editar
+                          </button>
+                          {isAdmin && !item.is_admin ? (
+                            <button
+                              type="button"
+                              className="button button-quiet"
+                              onClick={() => openPermsModal(item)}
+                            >
+                              Permisos
+                            </button>
+                          ) : null}
+                          {isAdmin && item.id !== actor?.id ? (
+                            <button
+                              type="button"
+                              className="button button-quiet"
+                              style={{ color: "#b91c1c" }}
+                              disabled={pending}
+                              onClick={() => void onDeleteUser(item)}
+                            >
+                              Eliminar
+                            </button>
+                          ) : null}
+                        </div>
                       </td>
                     ) : null}
                   </tr>
@@ -359,6 +471,70 @@ export function UsersPage() {
               {pending ? "Guardando…" : "Guardar"}
             </button>
           </form>
+        </Modal>
+
+        <Modal
+          open={Boolean(permTarget)}
+          title={permTarget ? `Permisos de ${permTarget.full_name} (@${permTarget.username})` : "Permisos de usuario"}
+          onClose={() => setPermTarget(null)}
+        >
+          {permTarget ? (
+            <form className="form" onSubmit={onSavePerms}>
+              <p className="perm-help" style={{ marginTop: 0 }}>
+                Rol base: <strong>{permTarget.role?.name ?? "Sin rol"}</strong>. Cambia cualquier permiso para personalizar el acceso individual de este usuario.
+              </p>
+              <div style={{ maxHeight: "55vh", overflowY: "auto", border: "1px solid #e2e8f0", borderRadius: 8, padding: "0.5rem" }}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Módulo / Permiso</th>
+                      <th>Nivel asignado</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {permTarget.permissions.map((perm) => (
+                      <tr key={perm.code}>
+                        <td>
+                          <strong>{perm.name}</strong>
+                          <div className="perm-help">{perm.module_label} · {perm.description}</div>
+                        </td>
+                        <td>
+                          <select
+                            value={permDraft[perm.code] ?? perm.level}
+                            onChange={(e) =>
+                              setPermDraft((prev) => ({
+                                ...prev,
+                                [perm.code]: e.target.value as AccessLevel,
+                              }))
+                            }
+                          >
+                            {ACCESS_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="actions" style={{ justifyContent: "space-between", marginTop: "0.75rem" }}>
+                <button type="button" className="button button-quiet" disabled={pending} onClick={() => void onResetPerms()}>
+                  Restablecer a su rol
+                </button>
+                <div style={{ display: "flex", gap: "0.5rem" }}>
+                  <button type="button" className="button button-quiet" onClick={() => setPermTarget(null)}>
+                    Cancelar
+                  </button>
+                  <button type="submit" className="button" disabled={pending}>
+                    {pending ? "Guardando…" : "Guardar permisos"}
+                  </button>
+                </div>
+              </div>
+            </form>
+          ) : null}
         </Modal>
       </div>
     </div>

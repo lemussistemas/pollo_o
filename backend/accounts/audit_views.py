@@ -12,7 +12,7 @@ from distribucion.models import Carga, EstadoCarga
 from facturacion.models import EstadoTurnoCaja, TurnoCaja
 
 from .models import AuditLog, RoleCode, User
-from .permissions import IsGerenciaOnly
+from .permissions import IsGerenciaOrChequeoReadOnly
 
 
 def _user_display_name(user):
@@ -22,7 +22,7 @@ def _user_display_name(user):
 
 
 class AuditoriaEnVivoView(APIView):
-    permission_classes = [IsAuthenticated, IsGerenciaOnly]
+    permission_classes = [IsAuthenticated, IsGerenciaOrChequeoReadOnly]
 
     def get(self, request):
         after_id_raw = (request.query_params.get("after_id") or "").strip()
@@ -96,9 +96,12 @@ def _estado_ruta_vendedor(carga):
 
 
 class OperacionVivoView(APIView):
-    permission_classes = [IsAuthenticated, IsGerenciaOnly]
+    permission_classes = [IsAuthenticated, IsGerenciaOrChequeoReadOnly]
 
     def get(self, request):
+        from libros.cierre_automatico import asegurar_cierre_automatico_al_dia
+
+        asegurar_cierre_automatico_al_dia(request.user)
         now = timezone.now()
         cutoff = now - timedelta(minutes=3)
         today = timezone.localdate()

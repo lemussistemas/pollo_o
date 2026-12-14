@@ -8,6 +8,8 @@ export type Grant = {
   description: string
   level: AccessLevel
   level_label: string
+  role_level?: AccessLevel
+  overridden?: boolean
   sort_order: number
 }
 
@@ -34,8 +36,12 @@ export type User = {
   email: string
   phone: string
   is_active: boolean
+  is_admin?: boolean
   role: RoleBrief | null
+  vehiculo_asignado?: number | null
+  vehiculo_asignado_nombre?: string
   permissions: Grant[]
+  custom_permissions?: Record<string, AccessLevel>
   last_login: string | null
   date_joined: string
 }
@@ -231,6 +237,26 @@ export type Categoria = {
   productos_sugeridos: number
 }
 
+export type PrecioEspecialCliente = {
+  id: number
+  cliente_id: number
+  cliente_nombre: string
+  cliente_codigo: string
+  producto_id: number
+  producto_codigo: string
+  producto_nombre: string
+  precio_base: string
+  precio_minimo: string
+  precio_especial: string
+  activo: boolean
+  autorizado_bajo_minimo: boolean
+  motivo_autorizacion: string
+  actualizado_por: number | null
+  actualizado_por_nombre: string
+  creado_en: string
+  actualizado_en: string
+}
+
 export type Producto = {
   id: number
   codigo: string
@@ -247,6 +273,9 @@ export type Producto = {
   tipo_impuesto_label?: string
   tasa_impuesto?: string
   precio_base: string
+  precio_minimo?: string | null
+  precio_piso?: string
+  descuento_maximo_porcentaje?: string
   minima: string
   controla_lote: boolean
   usa_decimales: boolean

@@ -61,7 +61,7 @@ const TIPO_LABEL: Record<PendingItem["tipo"], string> = {
 
 export function GerenciaApprovalGate() {
   const { user } = useAuth()
-  const isGerencia = user?.role?.code === "gerencia"
+  const isGerencia = user?.role?.code === "admin" || user?.role?.code === "gerencia"
 
   const [items, setItems] = useState<PendingItem[]>([])
   const [saving, setSaving] = useState(false)

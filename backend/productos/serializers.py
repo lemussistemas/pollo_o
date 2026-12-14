@@ -4,7 +4,7 @@ from rest_framework import serializers
 
 from clientes.models import Cliente
 
-from .models import Categoria, PrecioCliente, Producto, UnidadMedida
+from .models import Categoria, PrecioCliente, PrecioEspecialCliente, Producto, UnidadMedida
 
 
 def precios_visibles(user, producto):
@@ -60,6 +60,45 @@ class PrecioClienteSerializer(serializers.ModelSerializer):
         fields = ["id", "cliente", "cliente_nombre", "cliente_codigo", "precio", "actualizado_en"]
 
 
+class PrecioEspecialClienteSerializer(serializers.ModelSerializer):
+    cliente_id = serializers.IntegerField(read_only=True)
+    cliente_nombre = serializers.CharField(source="cliente.nombre", read_only=True)
+    cliente_codigo = serializers.CharField(source="cliente.codigo", read_only=True)
+    producto_id = serializers.IntegerField(read_only=True)
+    producto_codigo = serializers.CharField(source="producto.codigo", read_only=True)
+    producto_nombre = serializers.CharField(source="producto.nombre", read_only=True)
+    precio_base = serializers.DecimalField(source="producto.precio_base", max_digits=12, decimal_places=2, read_only=True)
+    precio_minimo = serializers.DecimalField(source="producto.precio_piso", max_digits=12, decimal_places=2, read_only=True)
+    actualizado_por_nombre = serializers.SerializerMethodField()
+
+    class Meta:
+        model = PrecioEspecialCliente
+        fields = [
+            "id",
+            "cliente_id",
+            "cliente_nombre",
+            "cliente_codigo",
+            "producto_id",
+            "producto_codigo",
+            "producto_nombre",
+            "precio_base",
+            "precio_minimo",
+            "precio_especial",
+            "activo",
+            "autorizado_bajo_minimo",
+            "motivo_autorizacion",
+            "actualizado_por",
+            "actualizado_por_nombre",
+            "creado_en",
+            "actualizado_en",
+        ]
+
+    def get_actualizado_por_nombre(self, obj):
+        if not obj.actualizado_por_id:
+            return ""
+        return obj.actualizado_por.get_full_name().strip() or obj.actualizado_por.username
+
+
 class ProductoSerializer(serializers.ModelSerializer):
     unidad_label = serializers.CharField(source="get_unidad_display", read_only=True)
     unidad_codigo = serializers.CharField(read_only=True)
@@ -69,6 +108,8 @@ class ProductoSerializer(serializers.ModelSerializer):
     categoria_nombre = serializers.CharField(source="categoria.nombre", read_only=True, default="")
     categoria_sugerida_id = serializers.IntegerField(read_only=True)
     categoria_sugerida_nombre = serializers.CharField(source="categoria_sugerida.nombre", read_only=True, default="")
+    precio_piso = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    descuento_maximo_porcentaje = serializers.DecimalField(max_digits=5, decimal_places=2, read_only=True)
     precios = serializers.SerializerMethodField()
 
     class Meta:
@@ -92,6 +133,9 @@ class ProductoSerializer(serializers.ModelSerializer):
             "costo_ultimo",
             "costo_promedio",
             "precio_base",
+            "precio_minimo",
+            "precio_piso",
+            "descuento_maximo_porcentaje",
             "minima",
             "controla_lote",
             "usa_decimales",
@@ -130,6 +174,7 @@ class ProductoWriteSerializer(serializers.ModelSerializer):
             "unidad",
             "tipo_impuesto",
             "precio_base",
+            "precio_minimo",
             "minima",
             "controla_lote",
             "usa_decimales",
@@ -163,6 +208,22 @@ class ProductoWriteSerializer(serializers.ModelSerializer):
         if value < 0:
             raise serializers.ValidationError("El precio de venta no puede ser negativo.")
         return value
+
+    def validate_precio_minimo(self, value):
+        if value is not None and value < 0:
+            raise serializers.ValidationError("El precio mínimo no puede ser negativo.")
+        return value
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        precio_base = attrs.get("precio_base", self.instance.precio_base if self.instance else Decimal("0"))
+        precio_minimo = attrs.get("precio_minimo", self.instance.precio_minimo if self.instance else None)
+        if precio_minimo is not None and precio_minimo > 0 and precio_base is not None and precio_base > 0:
+            if precio_minimo > precio_base:
+                raise serializers.ValidationError(
+                    {"precio_minimo": f"El precio mínimo (L {precio_minimo:.2f}) no puede ser mayor al precio de venta (L {precio_base:.2f})."}
+                )
+        return attrs
 
     def validate_minima(self, value):
         if value < 0:

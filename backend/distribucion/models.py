@@ -63,6 +63,10 @@ class EstadoCarga(models.TextChoices):
     CONFIRMADA = "confirmada", "Lista para salir"
     EN_RUTA = "en_ruta", "En ruta"
     REGRESO_PENDIENTE_CHEQUEO = "regreso_pendiente_chequeo", "Regreso pendiente de chequeo"
+    PENDIENTE_CONFIRMACION_REGRESO = (
+        "pendiente_confirmacion_regreso",
+        "Pendiente confirmación de regreso y revisión de carga",
+    )
     PENDIENTE_AUTORIZACION_CIERRE = "pendiente_autorizacion_cierre", "Pendiente autorización de Gerencia"
     CERRADA = "cerrada", "Cerrada"
     CANCELADA = "cancelada", "Cancelada"
@@ -125,6 +129,12 @@ class Carga(models.Model):
     )
     regreso_declarado_en = models.DateTimeField("regreso declarado en", null=True, blank=True)
     declaracion_regreso = models.JSONField("declaración de regreso del vendedor", null=True, blank=True)
+    mantener_abierto_siguiente_dia = models.BooleanField(
+        "mantener abierto al siguiente día",
+        default=False,
+    )
+    cierre_automatico = models.BooleanField("cierre automático de jornada", default=False)
+    cierre_automatico_en = models.DateTimeField("cierre automático en", null=True, blank=True)
     creado_por = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         null=True,

@@ -11,7 +11,7 @@ from rest_framework.views import APIView
 
 from accounts.audit import registrar_auditoria
 from accounts.permissions import require_access
-from bodega.services import StockError
+from bodega.services import StockError, exigir_bodega_abierta
 from clientes.models import PuntoVenta
 
 from .models import Carga, Ruta, SolicitudCarga, Vehiculo
@@ -98,6 +98,10 @@ class CargaLineaCreateView(APIView):
     permission_classes = [IsAuthenticated, require_access("distribucion.carga", "operate")]
 
     def post(self, request, carga_id):
+        try:
+            exigir_bodega_abierta("sacar producto de bodega hacia un camión")
+        except StockError as exc:
+            raise ValidationError({"detail": exc.message}) from exc
         carga = get_object_or_404(cargas_para(request.user), pk=carga_id)
         write = LineaWriteSerializer(data=request.data)
         write.is_valid(raise_exception=True)
@@ -344,6 +348,10 @@ class RetornoListCreateView(APIView):
     def post(self, request):
         if not request.user.has_access("distribucion.retorno", "operate"):
             raise PermissionDenied("No tienes permiso para esta acción.")
+        try:
+            exigir_bodega_abierta("ingresar retornos de camiones a bodega")
+        except StockError as exc:
+            raise ValidationError({"detail": exc.message}) from exc
         carga = get_object_or_404(
             Carga.objects.filter(vehiculo__in=vehiculos_retorno(request.user)),
             pk=request.data.get("carga_id"),
@@ -396,6 +404,9 @@ def _resumen_carga(carga):
     if retorno is not None or carga.estado == "cerrada":
         estado_operativo = "completado"
         estado_label = "Descargado y cerrado"
+    elif carga.estado == "pendiente_confirmacion_regreso":
+        estado_operativo = "pendiente_confirmacion_regreso"
+        estado_label = "Cierre automático · Pendiente confirmación de regreso y revisión de carga"
     elif carga.estado == "regreso_pendiente_chequeo":
         estado_operativo = "regreso_pendiente_chequeo"
         estado_label = "Regreso declarado · Pendiente chequeo bodega"
@@ -439,6 +450,9 @@ def _resumen_carga(carga):
         "total_danado": f"{sum((Decimal(d['cantidad']) for d in productos_danados), Decimal('0.000')):.3f}",
         "tiene_retorno": retorno is not None,
         "retorno_en": retorno.creado_en.isoformat() if retorno is not None else None,
+        "mantener_abierto_siguiente_dia": carga.mantener_abierto_siguiente_dia,
+        "cierre_automatico": carga.cierre_automatico,
+        "cierre_automatico_en": carga.cierre_automatico_en.isoformat() if carga.cierre_automatico_en else None,
         "lineas_count": len(lineas_data),
         "total_cargado": f"{total_cargado:.3f}",
         "total_sobrante": f"{total_sobrante:.3f}",
@@ -461,6 +475,10 @@ class ChequeosResumenView(APIView):
         ):
             raise PermissionDenied("No tienes permiso para ver chequeos de camiones.")
 
+        from libros.cierre_automatico import asegurar_cierre_automatico_al_dia
+
+        asegurar_cierre_automatico_al_dia(user)
+
         vehiculos = list(vehiculos_para(user))
         cargas_qs = (
             Carga.objects.filter(vehiculo__in=vehiculos)
@@ -478,7 +496,8 @@ class ChequeosResumenView(APIView):
         pendiente_salida = [
             {**_resumen_carga(c), "origen_pendiente": "carga"}
             for c in abiertas
-            if not c.chequeo_salida_aprobado and c.estado not in {"en_ruta", "regreso_pendiente_chequeo"}
+            if not c.chequeo_salida_aprobado
+            and c.estado not in {"en_ruta", "regreso_pendiente_chequeo", "pendiente_confirmacion_regreso"}
         ]
         # Incluir solicitudes aprobadas por Gerencia pendientes de chequeo en Bodega (sin filtro de fecha)
         from .models import EstadoSolicitudCarga, SolicitudCarga
@@ -540,13 +559,17 @@ class ChequeosResumenView(APIView):
         en_ruta = [
             _resumen_carga(c)
             for c in abiertas
-            if c.estado != "regreso_pendiente_chequeo" and (c.chequeo_salida_aprobado or c.estado == "en_ruta")
+            if c.estado not in {"regreso_pendiente_chequeo", "pendiente_confirmacion_regreso"}
+            and (c.chequeo_salida_aprobado or c.estado == "en_ruta")
         ]
-        # Regresos declarados por el vendedor (pendientes de chequeo físico de bodega)
+        # Regresos declarados por el vendedor o auto-cerrados pendientes de confirmación física de bodega
         pendiente_regreso = [
             _resumen_carga(c)
             for c in abiertas
-            if c.estado == "regreso_pendiente_chequeo"
+            if c.estado in {"regreso_pendiente_chequeo", "pendiente_confirmacion_regreso"}
+        ]
+        pendiente_confirmacion_regreso = [
+            item for item in pendiente_regreso if item["estado"] == "pendiente_confirmacion_regreso"
         ]
 
         ruta_label_map = {"olanchito": "Olanchito", "valle_arriba": "Valle Arriba"}
@@ -626,6 +649,7 @@ class ChequeosResumenView(APIView):
                 "pendiente_salida": pendiente_salida,
                 "en_ruta": en_ruta,
                 "pendiente_regreso": pendiente_regreso,
+                "pendiente_confirmacion_regreso": pendiente_confirmacion_regreso,
                 "flota": flota,
                 "alertas_vehiculos_detenidos": alertas_detenidos,
                 "vendedores": vendedores_lista,
@@ -748,7 +772,7 @@ class VehiculoMantenimientoView(APIView):
 
 def _es_gerencia(user):
     role_code = getattr(getattr(user, "role", None), "code", "")
-    return bool(user.is_superuser or role_code == "gerencia")
+    return bool(user.is_superuser or role_code in ("admin", "gerencia"))
 
 
 def _serializar_ruta(ruta):
@@ -856,3 +880,47 @@ class RutaDetailView(APIView):
                 "detail": f"La ruta '{nombre}' fue eliminada definitivamente.",
             }
         )
+
+
+class CargaMantenerAbiertoView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, carga_id):
+        if not (
+            _es_gerencia(request.user)
+            or request.user.has_access("distribucion.carga", "operate")
+            or request.user.has_access("distribucion.retorno", "operate")
+        ):
+            raise PermissionDenied("No tienes permiso para configurar la excepción de cierre automático.")
+        carga = get_object_or_404(cargas_para(request.user), pk=carga_id)
+        if carga.estado in {"cerrada", "cancelada"}:
+            raise ValidationError({"detail": "Esta carga ya está cerrada o cancelada."})
+        mantener = bool(request.data.get("mantener_abierto_siguiente_dia", True))
+        carga.mantener_abierto_siguiente_dia = mantener
+        carga.save(update_fields=["mantener_abierto_siguiente_dia"])
+        from .workflow import registrar_transicion
+        from accounts.audit import registrar_auditoria
+
+        obs = (
+            "Excepción activada: mantener abierta al siguiente día (omitir cierre automático)."
+            if mantener
+            else "Excepción desactivada: sujeta a cierre automático de jornada."
+        )
+        registrar_transicion(
+            entidad="carga",
+            entidad_id=carga.id,
+            estado_anterior=carga.estado,
+            estado_nuevo=carga.estado,
+            usuario=request.user,
+            origen="web",
+            observaciones=obs,
+        )
+        registrar_auditoria(
+            usuario=request.user,
+            modulo="DISTRIBUCION",
+            accion="CARGA_EXCEPCION_CIERRE_AUTO",
+            detalle=f"{carga.vehiculo.nombre} ({carga.fecha:%Y-%m-%d}): {obs}",
+            referencia=f"CARGA-{carga.id}",
+            origen="WEB",
+        )
+        return Response(_resumen_carga(carga))

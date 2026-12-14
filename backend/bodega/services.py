@@ -13,13 +13,31 @@ from .kardex import (
     registrar_kardex_salida,
     registrar_kardex_traslado,
 )
-from .models import Existencia, Movimiento, TipoKardex, TipoMovimiento, TipoUbicacion, Ubicacion, clave_de
+from .models import (
+    EstadoJornadaBodega,
+    Existencia,
+    JornadaBodega,
+    Movimiento,
+    TipoKardex,
+    TipoMovimiento,
+    TipoUbicacion,
+    Ubicacion,
+    clave_de,
+)
 
 
 class StockError(Exception):
     def __init__(self, message):
         self.message = message
         super().__init__(message)
+
+
+def exigir_bodega_abierta(accion="introducir o sacar productos"):
+    """Bloquea entradas/salidas físicas de bodega si la jornada de bodega no está abierta."""
+    if not JornadaBodega.objects.filter(estado=EstadoJornadaBodega.ABIERTA).exists():
+        raise StockError(
+            f"La bodega está cerrada. Abre la jornada de Bodega antes de {accion}."
+        )
 
 
 def ubicacion_default():

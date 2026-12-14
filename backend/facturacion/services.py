@@ -42,6 +42,7 @@ from .models import (
     Pago,
     RangoFiscal,
     TipoFiscal,
+    TipoPrecioLinea,
     TurnoCaja,
 )
 
@@ -58,6 +59,79 @@ def dinero(value):
 
 def cantidad_de(value):
     return Decimal(value).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+
+
+def es_usuario_vendedor(usuario):
+    if usuario is None:
+        return False
+    role = getattr(usuario, "role", None)
+    return bool(role and getattr(role, "code", "") == "vendedor")
+
+
+def validar_y_auditar_precio_linea(
+    producto,
+    cliente,
+    precio_unitario,
+    cantidad,
+    descuento_linea=Decimal("0.00"),
+    *,
+    es_venta_vendedor=False,
+):
+    from productos.models import PrecioEspecialCliente
+
+    precio_lista = dinero(producto.precio_base or Decimal("0.00"))
+    precio_unit = dinero(precio_unitario)
+    desc_linea = dinero(descuento_linea or Decimal("0.00"))
+    qty = Decimal(cantidad)
+
+    if desc_linea > 0 and qty > 0:
+        precio_aplicado = dinero(precio_unit - (desc_linea / qty))
+    else:
+        precio_aplicado = precio_unit
+
+    especial = None
+    if cliente is not None and es_venta_vendedor:
+        especial = PrecioEspecialCliente.objects.filter(
+            cliente=cliente,
+            producto=producto,
+            activo=True,
+        ).first()
+
+    if es_venta_vendedor:
+        piso_efectivo = dinero(producto.precio_piso or Decimal("0.00"))
+        if especial is not None and especial.autorizado_bajo_minimo and especial.precio_especial < piso_efectivo:
+            piso_efectivo = dinero(especial.precio_especial)
+        if piso_efectivo > 0 and precio_aplicado < piso_efectivo:
+            raise FacturaError(
+                f"El precio aplicado (L {precio_aplicado:.2f}) para '{producto.nombre}' "
+                f"es menor al precio mínimo permitido (L {piso_efectivo:.2f})."
+            )
+
+    descuento_unitario = max(Decimal("0.00"), dinero(precio_lista - precio_aplicado))
+    descuento_total = max(Decimal("0.00"), dinero((precio_lista - precio_aplicado) * qty))
+
+    if es_venta_vendedor and especial is not None and precio_aplicado == dinero(especial.precio_especial):
+        tipo_precio = TipoPrecioLinea.ESPECIAL_CLIENTE
+        uso_precio_especial = True
+        uso_descuento_manual = False
+    elif precio_aplicado < precio_lista or desc_linea > 0:
+        tipo_precio = TipoPrecioLinea.DESCUENTO_MANUAL
+        uso_precio_especial = False
+        uso_descuento_manual = True
+    else:
+        tipo_precio = TipoPrecioLinea.LISTA
+        uso_precio_especial = False
+        uso_descuento_manual = False
+
+    return {
+        "precio_lista": precio_lista,
+        "precio_aplicado": precio_aplicado,
+        "descuento_unitario": descuento_unitario,
+        "descuento_total": descuento_total,
+        "tipo_precio": tipo_precio,
+        "uso_precio_especial": uso_precio_especial,
+        "uso_descuento_manual": uso_descuento_manual,
+    }
 
 
 def _resolver_linea_kardex(factura, linea):
@@ -544,12 +618,23 @@ def _facturar_atomic(
             row = None
             lote_linea = ex_pos.lote
 
-        precio = producto.precio_para(cliente_bloqueado)
+        raw_precio_item = item.get("precio_unitario") if item.get("precio_unitario") not in (None, "") else item.get("precio")
+        if raw_precio_item not in (None, ""):
+            precio = dinero(raw_precio_item)
+        else:
+            precio = producto.precio_para(cliente_bloqueado)
         if precio <= 0:
             raise FacturaError("Ese producto no tiene precio para este cliente.")
+        auditoria_precio = validar_y_auditar_precio_linea(
+            producto=producto,
+            cliente=cliente_bloqueado,
+            precio_unitario=precio,
+            cantidad=cantidad,
+            es_venta_vendedor=es_usuario_vendedor(usuario),
+        )
         tasa, base, imp, importe = _calcular_impuesto_linea(producto, cantidad, precio)
         snap = _snapshot_linea(producto, cantidad, item)
-        snap.update({"tasa_impuesto": tasa, "base_imponible": base, "impuesto_monto": imp})
+        snap.update({"tasa_impuesto": tasa, "base_imponible": base, "impuesto_monto": imp, **auditoria_precio})
         total += importe
         preparadas.append((row, ex_pos, producto, ub_linea, lote_linea, prev_global_qty, prev_loc_qty, cantidad, precio, importe, snap))
     if total <= 0:
@@ -1104,12 +1189,23 @@ def _facturar_ruta_atomic(cliente, fecha, lineas, pagos, usuario, lleva_cai=Fals
         if cantidad > pendiente:
             raise FacturaError("Esa cantidad ya no está en el vehículo.")
         producto = row.producto
-        precio = producto.precio_para(cliente_bloqueado)
+        raw_precio_item = item.get("precio_unitario") if item.get("precio_unitario") not in (None, "") else item.get("precio")
+        if raw_precio_item not in (None, ""):
+            precio = dinero(raw_precio_item)
+        else:
+            precio = producto.precio_para(cliente_bloqueado)
         if precio <= 0:
             raise FacturaError("Ese producto no tiene precio para este cliente.")
+        auditoria_precio = validar_y_auditar_precio_linea(
+            producto=producto,
+            cliente=cliente_bloqueado,
+            precio_unitario=precio,
+            cantidad=cantidad,
+            es_venta_vendedor=True,
+        )
         tasa, base, imp, importe = _calcular_impuesto_linea(producto, cantidad, precio)
         snap = _snapshot_linea(producto, cantidad, item)
-        snap.update({"tasa_impuesto": tasa, "base_imponible": base, "impuesto_monto": imp})
+        snap.update({"tasa_impuesto": tasa, "base_imponible": base, "impuesto_monto": imp, **auditoria_precio})
         total += importe
         preparadas.append((row, cantidad, precio, importe, snap))
     if total <= 0:

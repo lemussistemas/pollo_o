@@ -527,7 +527,8 @@ class ClientePreciosView(APIView):
         from decimal import Decimal
         from django.db.models import Q, Sum
         from bodega.models import Existencia, TipoUbicacion
-        from productos.models import PrecioCliente, Producto
+        from productos.models import PrecioCliente, PrecioEspecialCliente, Producto
+        from productos.serializers import PrecioEspecialClienteSerializer
         from productos.views import _serialize_nivel, ensure_niveles_precio
 
         cliente = get_object_or_404(clientes_para(request.user), pk=cliente_id)
@@ -535,6 +536,11 @@ class ClientePreciosView(APIView):
         precios = (
             PrecioCliente.objects.filter(cliente=cliente)
             .select_related("producto")
+            .order_by("producto__nombre")
+        )
+        precios_especiales = (
+            PrecioEspecialCliente.objects.filter(cliente=cliente)
+            .select_related("cliente", "producto", "actualizado_por")
             .order_by("producto__nombre")
         )
         stock_rows = (
@@ -560,16 +566,20 @@ class ClientePreciosView(APIView):
                         "producto_codigo": p.producto.codigo or "",
                         "producto_nombre": p.producto.nombre,
                         "precio_base": f"{(p.producto.precio_base if p.producto.precio_base is not None else Decimal('0.00')):.2f}",
+                        "precio_minimo": f"{p.producto.precio_piso:.2f}",
                         "precio": f"{(p.precio if p.precio is not None else Decimal('0.00')):.2f}",
                     }
                     for p in precios
                 ],
+                "precios_especiales": PrecioEspecialClienteSerializer(precios_especiales, many=True).data,
                 "productos": [
                     {
                         "id": prod.id,
                         "codigo": prod.codigo or "",
                         "nombre": prod.nombre,
                         "precio_base": f"{(prod.precio_base if prod.precio_base is not None else Decimal('0.00')):.2f}",
+                        "precio_minimo": f"{prod.precio_piso:.2f}",
+                        "descuento_maximo_porcentaje": f"{prod.descuento_maximo_porcentaje:.2f}",
                         "existencia_bodega": float(round(stock_map.get(prod.id, Decimal("0.000")), 3)),
                     }
                     for prod in productos

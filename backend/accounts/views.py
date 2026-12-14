@@ -5,8 +5,11 @@ import urllib.request
 
 from django.contrib.auth import authenticate
 from django.core.cache import cache
-from django.db.models import Count, Q
+from django.db import transaction
+from django.db.models import Count, ProtectedError, Q
+from django.shortcuts import get_object_or_404
 from rest_framework import generics, status
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -17,12 +20,25 @@ from .audit import client_ip_from_request, registrar_auditoria
 from .authentication import (
     LoginFailedRateThrottle,
     blacklist_token_jti,
+    clear_active_session,
+    has_active_session,
     invalidate_user_tokens,
     issue_access_from_refresh,
+    register_active_session,
 )
 from .catalog import NOMBRE, POLITICA_DEVOLUCION, PUNTOS, VEHICULOS, flujo_for
-from .models import DEFAULT_APK_DOWNLOAD_URL, AppVersionConfig, Role, RoleCode, User
-from .permissions import require_access
+from .models import (
+    DEFAULT_APK_DOWNLOAD_URL,
+    AccessLevel,
+    AppVersionConfig,
+    Permission,
+    Role,
+    RoleCode,
+    RolePermission,
+    User,
+    UserPermission,
+)
+from .permissions import IsAdminOnly, require_access
 from .serializers import AppVersionConfigSerializer, RoleSerializer, UserSerializer, UserWriteSerializer
 
 
@@ -56,8 +72,22 @@ class LoginView(APIView):
                 {"detail": "Este usuario no tiene rol. Pide a gerencia que le asigne uno."},
                 status=status.HTTP_403_FORBIDDEN,
             )
+        if has_active_session(user.pk):
+            registrar_auditoria(
+                usuario=user,
+                modulo="AUTH",
+                accion="LOGIN_BLOQUEADO_SESION_ACTIVA",
+                detalle=f"Intento de doble inicio de sesión bloqueado para '{user.username}' desde IP {ip or 'desconocida'}.",
+                referencia=user.username,
+                origen="WEB",
+            )
+            return Response(
+                {"detail": "Ya hay una sesión abierta con este usuario. Cierra la sesión anterior antes de iniciar una nueva."},
+                status=status.HTTP_409_CONFLICT,
+            )
         user = User.objects.with_access().get(pk=user.pk)
         refresh = RefreshToken.for_user(user)
+        register_active_session(user.pk, str(refresh.get("jti") or ""), refresh.get("exp"))
         registrar_auditoria(
             usuario=user,
             modulo="AUTH",
@@ -107,6 +137,7 @@ class LogoutView(APIView):
                 blacklist_token_jti(tok.get("jti"), tok.get("exp"))
             except TokenError:
                 pass
+        clear_active_session(request.user.pk)
         registrar_auditoria(
             usuario=request.user,
             modulo="AUTH",
@@ -174,6 +205,9 @@ class UserListCreateView(generics.ListCreateAPIView):
         return UserSerializer
 
     def create(self, request, *args, **kwargs):
+        target_role_id = request.data.get("role_id")
+        if target_role_id and Role.objects.filter(pk=target_role_id, code=RoleCode.ADMIN).exists() and not request.user.is_admin_role():
+            raise PermissionDenied("Solo el Administrador del sistema puede crear usuarios con rol Administrador.")
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         user = serializer.save()
@@ -181,11 +215,13 @@ class UserListCreateView(generics.ListCreateAPIView):
         return Response(UserSerializer(user).data, status=status.HTTP_201_CREATED)
 
 
-class UserDetailView(generics.RetrieveUpdateAPIView):
+class UserDetailView(generics.RetrieveUpdateDestroyAPIView):
     queryset = User.objects.with_access()
-    http_method_names = ["get", "patch", "head", "options"]
+    http_method_names = ["get", "patch", "delete", "head", "options"]
 
     def get_permissions(self):
+        if self.request.method == "DELETE":
+            return [IsAuthenticated(), IsAdminOnly()]
         if self.request.method == "PATCH":
             permission = require_access("usuarios.gestionar", "operate")
         else:
@@ -200,6 +236,10 @@ class UserDetailView(generics.RetrieveUpdateAPIView):
     def update(self, request, *args, **kwargs):
         partial = kwargs.pop("partial", False)
         instance = self.get_object()
+        # Solo Admin puede editar o promover a rol Admin
+        target_role_id = request.data.get("role_id")
+        if (instance.is_admin_role() or (target_role_id and Role.objects.filter(pk=target_role_id, code=RoleCode.ADMIN).exists())) and not request.user.is_admin_role():
+            raise PermissionDenied("Solo el Administrador del sistema puede modificar o asignar el rol Administrador.")
         serializer = self.get_serializer(instance, data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
         user = serializer.save()
@@ -207,6 +247,141 @@ class UserDetailView(generics.RetrieveUpdateAPIView):
             invalidate_user_tokens(user.pk)
         user = User.objects.with_access().get(pk=user.pk)
         return Response(UserSerializer(user).data)
+
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        if instance.pk == request.user.pk:
+            raise ValidationError({"detail": "No puedes eliminar tu propio usuario activo."})
+        if instance.is_admin_role():
+            otro_admin = (
+                User.objects.filter(is_active=True)
+                .filter(Q(is_superuser=True) | Q(role__code=RoleCode.ADMIN))
+                .exclude(pk=instance.pk)
+                .exists()
+            )
+            if not otro_admin:
+                raise ValidationError({"detail": "Debe quedar al menos un usuario Administrador activo."})
+        username = instance.username
+        user_id = instance.pk
+        try:
+            instance.delete()
+        except ProtectedError as exc:
+            raise ValidationError(
+                {
+                    "detail": (
+                        f"El usuario '{username}' tiene historial operativo o contable asociado y no puede "
+                        f"eliminarse físicamente. Desactívalo en su lugar."
+                    )
+                }
+            ) from exc
+        invalidate_user_tokens(user_id)
+        registrar_auditoria(
+            usuario=request.user,
+            modulo="USUARIOS",
+            accion="USUARIO_ELIMINADO",
+            detalle=f"Usuario '{username}' eliminado por {request.user.username}.",
+            referencia=username,
+            origen="WEB",
+        )
+        return Response({"deleted": True, "id": user_id, "username": username}, status=status.HTTP_200_OK)
+
+
+class UserPermissionsUpdateView(APIView):
+    permission_classes = [IsAuthenticated, IsAdminOnly]
+
+    def put(self, request, pk):
+        target = get_object_or_404(User.objects.with_access(), pk=pk)
+        if target.is_admin_role():
+            raise ValidationError({"detail": "El rol Administrador siempre tiene acceso completo."})
+
+        if request.data.get("reset_to_role"):
+            UserPermission.objects.filter(user=target).delete()
+            registrar_auditoria(
+                usuario=request.user,
+                modulo="USUARIOS",
+                accion="PERMISOS_USUARIO_RESTABLECIDOS",
+                detalle=f"Permisos de '{target.username}' restablecidos a los valores de su rol.",
+                referencia=target.username,
+                origen="WEB",
+            )
+            target = User.objects.with_access().get(pk=target.pk)
+            return Response(UserSerializer(target).data)
+
+        raw_perms = request.data.get("permissions")
+        if not isinstance(raw_perms, dict):
+            raise ValidationError({"permissions": "Envía un objeto {codigo_permiso: nivel}."})
+
+        valid_levels = set(AccessLevel.values)
+        all_perms = {p.code: p for p in Permission.objects.all()}
+        role_defaults = (
+            {g.permission.code: g.level for g in target.role.grants.all()} if target.role_id else {}
+        )
+
+        with transaction.atomic():
+            for code, level in raw_perms.items():
+                if code not in all_perms:
+                    raise ValidationError({"permissions": f"Permiso desconocido: {code}"})
+                if level not in valid_levels:
+                    raise ValidationError({"permissions": f"Nivel inválido '{level}' para {code}."})
+                perm_obj = all_perms[code]
+                if role_defaults.get(code, AccessLevel.NONE) == level:
+                    UserPermission.objects.filter(user=target, permission=perm_obj).delete()
+                else:
+                    UserPermission.objects.update_or_create(
+                        user=target,
+                        permission=perm_obj,
+                        defaults={"level": level},
+                    )
+
+        registrar_auditoria(
+            usuario=request.user,
+            modulo="USUARIOS",
+            accion="PERMISOS_USUARIO_ACTUALIZADOS",
+            detalle=f"Permisos individuales actualizados para '{target.username}' por {request.user.username}.",
+            referencia=target.username,
+            origen="WEB",
+        )
+        target = User.objects.with_access().get(pk=target.pk)
+        return Response(UserSerializer(target).data)
+
+
+class RolePermissionsUpdateView(APIView):
+    permission_classes = [IsAuthenticated, IsAdminOnly]
+
+    def put(self, request, pk):
+        role = get_object_or_404(Role, pk=pk)
+        if role.code == RoleCode.ADMIN:
+            raise ValidationError({"detail": "Los permisos del rol Administrador no se pueden restringir."})
+        raw_perms = request.data.get("permissions")
+        if not isinstance(raw_perms, dict):
+            raise ValidationError({"permissions": "Envía un objeto {codigo_permiso: nivel}."})
+        valid_levels = set(AccessLevel.values)
+        all_perms = {p.code: p for p in Permission.objects.all()}
+        with transaction.atomic():
+            for code, level in raw_perms.items():
+                if code not in all_perms:
+                    raise ValidationError({"permissions": f"Permiso desconocido: {code}"})
+                if level not in valid_levels:
+                    raise ValidationError({"permissions": f"Nivel inválido '{level}' para {code}."})
+                RolePermission.objects.update_or_create(
+                    role=role,
+                    permission=all_perms[code],
+                    defaults={"level": level},
+                )
+        registrar_auditoria(
+            usuario=request.user,
+            modulo="USUARIOS",
+            accion="PERMISOS_ROL_ACTUALIZADOS",
+            detalle=f"Permisos del rol '{role.name}' actualizados por {request.user.username}.",
+            referencia=role.code,
+            origen="WEB",
+        )
+        role = (
+            Role.objects.annotate(active_users=Count("users", filter=Q(users__is_active=True)))
+            .prefetch_related("grants__permission")
+            .get(pk=role.pk)
+        )
+        return Response(RoleSerializer(role).data)
 
 
 class IsGerenciaOrAdmin(BasePermission):
@@ -218,7 +393,7 @@ class IsGerenciaOrAdmin(BasePermission):
             return False
         if user.is_superuser:
             return True
-        return bool(user.role_id and user.role.code == RoleCode.GERENCIA)
+        return bool(user.role_id and user.role.code in (RoleCode.ADMIN, RoleCode.GERENCIA))
 
 
 class AppVersionView(APIView):

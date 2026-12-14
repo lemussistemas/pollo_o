@@ -27,12 +27,17 @@ from facturacion.models import (
     TurnoCaja,
 )
 
-from .models import BitacoraContable, CierreDiario, InstantaneaAperturaDiaria
+from .models import BitacoraContable, CierreDiario, EstadoCierreDiario, InstantaneaAperturaDiaria
 
 
 def _es_gerencia_o_contabilidad(user):
     role_code = getattr(getattr(user, "role", None), "code", "")
-    return bool(user.is_superuser or role_code in ("gerencia", "contador"))
+    return bool(user.is_superuser or role_code in ("admin", "gerencia", "contador"))
+
+
+def _puede_ver_cierre_diario(user):
+    role_code = getattr(getattr(user, "role", None), "code", "")
+    return bool(_es_gerencia_o_contabilidad(user) or role_code == "chequeo")
 
 
 def _parse_fecha(raw):
@@ -708,7 +713,13 @@ def _construir_checklist_cierre(dia):
             "estado": c.estado,
             "estado_label": c.get_estado_display(),
         }
-        for c in Carga.objects.exclude(estado__in=[EstadoCarga.CERRADA, EstadoCarga.CANCELADA])
+        for c in Carga.objects.exclude(
+            estado__in=[
+                EstadoCarga.CERRADA,
+                EstadoCarga.CANCELADA,
+                EstadoCarga.PENDIENTE_CONFIRMACION_REGRESO,
+            ]
+        )
         .select_related("vehiculo")
         .order_by("fecha", "id")
     ]
@@ -759,24 +770,146 @@ def _construir_checklist_cierre(dia):
     }
 
 
+def _construir_bloque_auditoria_descuentos(dia):
+    from decimal import ROUND_HALF_UP
+
+    facturas = (
+        Factura.objects.filter(fecha=dia, estado=EstadoFactura.VIGENTE)
+        .select_related("creado_por", "cliente__vendedor")
+        .prefetch_related("lineas")
+    )
+
+    por_vendedor = {}
+    tot_facturas = 0
+    tot_venta_lista = Decimal("0.00")
+    tot_venta_real = Decimal("0.00")
+    tot_desc_especial = Decimal("0.00")
+    tot_desc_manual = Decimal("0.00")
+    tot_desc_total = Decimal("0.00")
+    tot_lineas_especial = 0
+    tot_lineas_manual = 0
+
+    for f in facturas:
+        vendedor_obj = f.creado_por or (f.cliente.vendedor if f.cliente_id else None)
+        vid = vendedor_obj.id if vendedor_obj else 0
+        vname = _user_label(vendedor_obj) if vendedor_obj else "Sin vendedor"
+        if vid not in por_vendedor:
+            por_vendedor[vid] = {
+                "vendedor_id": vid,
+                "vendedor": vname,
+                "facturas_count": 0,
+                "venta_precio_lista": Decimal("0.00"),
+                "venta_real": Decimal("0.00"),
+                "descuento_especial": Decimal("0.00"),
+                "descuento_manual": Decimal("0.00"),
+                "descuento_total": Decimal("0.00"),
+                "lineas_especial": 0,
+                "lineas_manual": 0,
+            }
+        entry = por_vendedor[vid]
+        entry["facturas_count"] += 1
+        tot_facturas += 1
+
+        for line in f.lineas.all():
+            p_lista = line.precio_lista if (line.precio_lista and line.precio_lista > 0) else line.precio
+            p_aplicado = line.precio_aplicado if (line.precio_aplicado and line.precio_aplicado > 0) else line.precio
+            qty = line.cantidad or Decimal("0.000")
+            venta_lista_l = (p_lista * qty).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            venta_real_l = (p_aplicado * qty).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            desc_l = line.descuento_total if (line.descuento_total and line.descuento_total > 0) else max(Decimal("0.00"), venta_lista_l - venta_real_l)
+
+            entry["venta_precio_lista"] += venta_lista_l
+            entry["venta_real"] += venta_real_l
+            entry["descuento_total"] += desc_l
+            tot_venta_lista += venta_lista_l
+            tot_venta_real += venta_real_l
+            tot_desc_total += desc_l
+
+            if line.uso_precio_especial or line.tipo_precio == "especial_cliente":
+                entry["descuento_especial"] += desc_l
+                entry["lineas_especial"] += 1
+                tot_desc_especial += desc_l
+                tot_lineas_especial += 1
+            elif line.uso_descuento_manual or line.tipo_precio == "descuento_manual" or desc_l > 0:
+                entry["descuento_manual"] += desc_l
+                entry["lineas_manual"] += 1
+                tot_desc_manual += desc_l
+                tot_lineas_manual += 1
+
+    def _pct(desc, lista):
+        if lista <= 0 or desc <= 0:
+            return "0.00"
+        return f"{((desc / lista) * Decimal('100')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP):.2f}"
+
+    filas = []
+    for entry in sorted(por_vendedor.values(), key=lambda x: (-x["descuento_total"], x["vendedor"].lower())):
+        filas.append(
+            {
+                "vendedor_id": entry["vendedor_id"],
+                "vendedor": entry["vendedor"],
+                "facturas_count": entry["facturas_count"],
+                "venta_precio_lista": f"{entry['venta_precio_lista']:.2f}",
+                "venta_real": f"{entry['venta_real']:.2f}",
+                "descuento_especial": f"{entry['descuento_especial']:.2f}",
+                "descuento_manual": f"{entry['descuento_manual']:.2f}",
+                "descuento_total": f"{entry['descuento_total']:.2f}",
+                "margen_descuento_pct": _pct(entry["descuento_total"], entry["venta_precio_lista"]),
+                "lineas_especial": entry["lineas_especial"],
+                "lineas_manual": entry["lineas_manual"],
+            }
+        )
+
+    return {
+        "totales": {
+            "facturas_count": tot_facturas,
+            "venta_precio_lista": f"{tot_venta_lista:.2f}",
+            "venta_real": f"{tot_venta_real:.2f}",
+            "descuento_especial": f"{tot_desc_especial:.2f}",
+            "descuento_manual": f"{tot_desc_manual:.2f}",
+            "descuento_total": f"{tot_desc_total:.2f}",
+            "margen_descuento_pct": _pct(tot_desc_total, tot_venta_lista),
+            "lineas_especial": tot_lineas_especial,
+            "lineas_manual": tot_lineas_manual,
+        },
+        "por_vendedor": filas,
+    }
+
+
 class CierreResumenDiaView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        if not _es_gerencia_o_contabilidad(request.user):
-            raise PermissionDenied("Solo Gerencia y Contabilidad tienen acceso al Panel de Cierre Diario.")
+        if not _puede_ver_cierre_diario(request.user):
+            raise PermissionDenied("Solo Gerencia, Contabilidad o Chequeo tienen acceso al Panel de Cierre Diario.")
+        from .cierre_automatico import asegurar_cierre_automatico_al_dia
+
+        asegurar_cierre_automatico_al_dia(request.user)
         dia = _parse_fecha(request.query_params.get("fecha"))
         snapshot = InstantaneaAperturaDiaria.objects.filter(fecha=dia).first()
         if snapshot is None and dia == timezone.localdate():
             snapshot = asegurar_fotografia_apertura(dia, request.user)
         checklist = _construir_checklist_cierre(dia)
+        cierre_obj = CierreDiario.objects.filter(fecha=dia).first()
 
         return Response(
             {
                 "fecha": dia.isoformat(),
+                "cierre_diario": (
+                    {
+                        "id": cierre_obj.id,
+                        "estado": cierre_obj.estado,
+                        "estado_label": cierre_obj.get_estado_display(),
+                        "cierre_automatico": cierre_obj.cierre_automatico,
+                        "requiere_revision": cierre_obj.requiere_revision,
+                        "motivo_revision": cierre_obj.motivo_revision,
+                    }
+                    if cierre_obj
+                    else None
+                ),
                 "inventario": _construir_bloque_inventario(dia, snapshot),
                 "finanzas_cajas": _construir_bloque_finanzas(dia),
                 "flota_rutas": _construir_bloque_flota(dia),
+                "auditoria_descuentos": _construir_bloque_auditoria_descuentos(dia),
                 "bitacora": _construir_bitacora_dia(dia),
                 "checklist": checklist,
                 "alertas_sar": checklist["alertas_sar"],
@@ -800,7 +933,7 @@ class CierreResumenDiaView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             role_code = getattr(getattr(request.user, "role", None), "code", "")
-            if not (request.user.is_superuser or role_code == "gerencia"):
+            if not (request.user.is_superuser or role_code in ("admin", "gerencia")):
                 raise PermissionDenied("Solo Gerencia puede forzar el cierre del día con cajas abiertas.")
             motivo = str(request.data.get("motivo") or "").strip()
             if not motivo:
@@ -843,6 +976,8 @@ class CierreResumenDiaView(APIView):
                 "venta_gravada": tot["gravada"] or Decimal("0.00"),
                 "impuesto": tot["impuesto"] or Decimal("0.00"),
                 "total": tot["total"] or Decimal("0.00"),
+                "estado": EstadoCierreDiario.MANUAL,
+                "cierre_automatico": False,
                 "requiere_revision": bool(checklist["cajas_abiertas"] or checklist["rutas_sin_liquidar"]),
                 "motivo_revision": "; ".join(checklist["alertas"])[:240],
             },

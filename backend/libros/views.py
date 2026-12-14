@@ -390,6 +390,9 @@ class ReporteEmpresaView(APIView):
 
     def get(self, request):
         user = request.user
+        from .cierre_automatico import asegurar_cierre_automatico_al_dia
+
+        asegurar_cierre_automatico_al_dia(user)
         finanzas = user.has_access("reportes.finanzas") or user.has_access("contabilidad.libros")
         if not finanzas and not user.has_access("reportes.operacion"):
             raise PermissionDenied("No tienes permiso para esta acción.")
