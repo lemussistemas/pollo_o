@@ -412,9 +412,28 @@ class OperacionVivoView(APIView):
                 }
             )
 
+        from libros.resumen_gerencia import (
+            calcular_metricas_ganancia_dia,
+            capturar_snapshot_inventario_diario,
+            serializar_snapshot_inventario,
+        )
+
+        snapshot_hoy = capturar_snapshot_inventario_diario(today)
+        metricas_hoy = calcular_metricas_ganancia_dia(today)
+
         return Response(
             {
                 "timestamp": now.isoformat(),
+                "inicio_dia": serializar_snapshot_inventario(snapshot_hoy),
+                "ganancia_bruta_acumulada": f"{metricas_hoy['ganancia_bruta']:.2f}",
+                "resumen_dia": {
+                    "fecha": today.isoformat(),
+                    "ventas_totales_netas": f"{metricas_hoy['ventas_totales_netas']:.2f}",
+                    "costo_de_lo_vendido": f"{metricas_hoy['costo_de_lo_vendido']:.2f}",
+                    "ganancia_bruta": f"{metricas_hoy['ganancia_bruta']:.2f}",
+                    "margen_bruto_porcentaje": f"{metricas_hoy['margen_bruto_porcentaje']:.2f}",
+                    "total_descuentos_otorgados": f"{metricas_hoy['total_descuentos_otorgados']:.2f}",
+                },
                 "alertas_operativas": alertas_operativas,
                 "flota": flota,
                 "usuarios_en_linea": usuarios_en_linea,

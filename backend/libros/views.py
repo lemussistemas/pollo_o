@@ -332,12 +332,53 @@ class CierreListView(APIView):
     permission_classes = [IsAuthenticated, require_access("contabilidad.libros")]
 
     def get(self, request):
+        from datetime import date, timedelta
+        from django.utils import timezone
+        from .models import SnapshotInventarioDiario
+        from .resumen_gerencia import serializar_snapshot_inventario
+
         closings = CierreDiario.objects.all()
+
+        dias_param = request.query_params.get("dias")
+        if dias_param:
+            try:
+                dias = int(dias_param)
+                if dias > 0:
+                    desde = timezone.localdate() - timedelta(days=dias - 1)
+                    closings = closings.filter(fecha__gte=desde)
+            except (TypeError, ValueError):
+                pass
+
+        fecha_desde = request.query_params.get("fecha_desde")
+        if fecha_desde:
+            try:
+                closings = closings.filter(fecha__gte=date.fromisoformat(fecha_desde))
+            except ValueError:
+                pass
+
+        fecha_hasta = request.query_params.get("fecha_hasta")
+        if fecha_hasta:
+            try:
+                closings = closings.filter(fecha__lte=date.fromisoformat(fecha_hasta))
+            except ValueError:
+                pass
+
+        closings_list = list(closings)
+        fechas = [c.fecha for c in closings_list]
+        snapshots_por_fecha = {
+            s.fecha: serializar_snapshot_inventario(s)
+            for s in SnapshotInventarioDiario.objects.filter(fecha__in=fechas)
+        }
+
+        data = CierreDiarioSerializer(closings_list, many=True).data
+        for item, cierre in zip(data, closings_list):
+            item["inicio_dia"] = snapshots_por_fecha.get(cierre.fecha)
+
         total = closings.aggregate(total=Coalesce(Sum("total"), Decimal("0.00")))["total"]
         return Response(
             {
                 "total": _money(total),
-                "cierres": CierreDiarioSerializer(closings, many=True).data,
+                "cierres": data,
             }
         )
 

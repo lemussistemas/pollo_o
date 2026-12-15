@@ -146,6 +146,11 @@ class CierreDiario(models.Model):
     cierre_automatico = models.BooleanField("cierre automático", default=False)
     requiere_revision = models.BooleanField(default=False)
     motivo_revision = models.CharField(max_length=240, blank=True, default="")
+    ventas_totales_netas = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    costo_de_lo_vendido = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    ganancia_bruta = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    margen_bruto_porcentaje = models.DecimalField(max_digits=6, decimal_places=2, default=0)
+    total_descuentos_otorgados = models.DecimalField(max_digits=14, decimal_places=2, default=0)
 
     class Meta:
         ordering = ["fecha"]
@@ -154,6 +159,24 @@ class CierreDiario(models.Model):
 
     def __str__(self):
         return self.concepto
+
+
+class SnapshotInventarioDiario(models.Model):
+    fecha = models.DateField(unique=True)
+    total_productos_skus = models.PositiveIntegerField(default=0)
+    total_unidades_iniciales = models.DecimalField(max_digits=14, decimal_places=3, default=0)
+    costo_total_inventario = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    valor_venta_esperado = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    ganancia_esperada_sin_descuento = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    creado_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-fecha"]
+        verbose_name = "snapshot de inventario diario"
+        verbose_name_plural = "snapshots de inventario diario"
+
+    def __str__(self):
+        return f"Snapshot {self.fecha:%Y-%m-%d}"
 
 
 class EstadoPeriodo(models.TextChoices):

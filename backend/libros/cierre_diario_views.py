@@ -968,6 +968,9 @@ class CierreResumenDiaView(APIView):
             gravada=Sum("gravada_15"),
             impuesto=Sum("isv_15"),
         )
+        from .resumen_gerencia import calcular_metricas_ganancia_dia
+
+        metricas = calcular_metricas_ganancia_dia(dia)
         CierreDiario.objects.update_or_create(
             fecha=dia,
             defaults={
@@ -980,6 +983,7 @@ class CierreResumenDiaView(APIView):
                 "cierre_automatico": False,
                 "requiere_revision": bool(checklist["cajas_abiertas"] or checklist["rutas_sin_liquidar"]),
                 "motivo_revision": "; ".join(checklist["alertas"])[:240],
+                **metricas,
             },
         )
         return Response(

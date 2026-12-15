@@ -12,6 +12,7 @@ from facturacion.models import EstadoFactura, EstadoTurnoCaja, Factura, TurnoCaj
 
 from .accounting import registrar_trazabilidad
 from .models import CierreDiario, EstadoCierreDiario
+from .resumen_gerencia import calcular_metricas_ganancia_dia, capturar_snapshot_inventario_diario
 
 ESTADOS_CARGA_NO_BLOQUEANTES = (
     EstadoCarga.CERRADA,
@@ -186,6 +187,7 @@ def ejecutar_cierre_automatico_jornada(*, hoy=None, usuario=None, origen="SISTEM
             f"Cierre automático de jornada ejecutado el {marca_tiempo} ({origen}). "
             f"Camiones auto-cerrados: {len(cargas_cerradas)}; Cajas auto-cerradas: {len(cajas_cerradas)}."
         )[:240]
+        metricas = calcular_metricas_ganancia_dia(dia)
         CierreDiario.objects.create(
             fecha=dia,
             concepto=f"Cierre Diario Automático {dia:%Y-%m-%d}",
@@ -197,6 +199,7 @@ def ejecutar_cierre_automatico_jornada(*, hoy=None, usuario=None, origen="SISTEM
             cierre_automatico=True,
             requiere_revision=True,
             motivo_revision=motivo,
+            **metricas,
         )
         registrar_trazabilidad(
             usuario=usuario,
@@ -221,6 +224,8 @@ def ejecutar_cierre_automatico_jornada(*, hoy=None, usuario=None, origen="SISTEM
             origen="WEB",
         )
         cierres_generados.append(dia.isoformat())
+
+    capturar_snapshot_inventario_diario(hoy)
 
     return {
         "fecha_ejecucion": hoy.isoformat(),
@@ -257,4 +262,5 @@ def asegurar_cierre_automatico_al_dia(usuario=None):
 
     if hay_cargas or hay_cajas or falta_cierre_ayer:
         return ejecutar_cierre_automatico_jornada(hoy=hoy, usuario=usuario, origen="AUTO_DASHBOARD")
+    capturar_snapshot_inventario_diario(hoy)
     return None

@@ -3,6 +3,11 @@ import { Link, Navigate } from "react-router-dom"
 
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import {
+  BitacoraGananciasBrutas,
+  InicioDelDiaCards,
+  type SnapshotInicioDia,
+} from "../components/GerenciaResumenEjecutivo.tsx"
 
 type UsuarioEnLinea = {
   id: number
@@ -80,6 +85,8 @@ type FlotaViva = {
 
 type OperacionVivoPayload = {
   timestamp: string
+  inicio_dia?: SnapshotInicioDia | null
+  ganancia_bruta_acumulada?: string
   alertas_operativas?: AlertaOperativa[]
   flota?: FlotaViva[]
   usuarios_en_linea: UsuarioEnLinea[]
@@ -207,13 +214,16 @@ export function LiveOperationsPage() {
   const [eventos, setEventos] = useState<AuditEvent[]>([])
   const [modulo, setModulo] = useState("")
   const [usuarioFiltro, setUsuarioFiltro] = useState("")
-  const [loading, setLoading] = useState(false)
+  const [initialLoading, setInitialLoading] = useState(true)
+  const [isRefreshing, setIsRefreshing] = useState(false)
   const [error, setError] = useState("")
   const [lastUpdated, setLastUpdated] = useState<string>("")
 
-  const fetchAll = useCallback(async () => {
+  const fetchAll = useCallback(async (silent = false) => {
     if (!isGerencia) return
-    setLoading(true)
+    if (!silent) {
+      setIsRefreshing(true)
+    }
     setError("")
     try {
       const params = new URLSearchParams()
@@ -230,25 +240,26 @@ export function LiveOperationsPage() {
     } catch (e: unknown) {
       setError(e instanceof ApiError ? e.message : "No se pudo cargar la operación en vivo.")
     } finally {
-      setLoading(false)
+      setInitialLoading(false)
+      setIsRefreshing(false)
     }
   }, [isGerencia, modulo, usuarioFiltro])
 
   useEffect(() => {
-    void fetchAll()
+    void fetchAll(false)
   }, [fetchAll])
 
   useEffect(() => {
     if (!isGerencia) return
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") {
-        void fetchAll()
+        void fetchAll(true)
       }
     }, 12000)
 
     const onVisChange = () => {
       if (document.visibilityState === "visible") {
-        void fetchAll()
+        void fetchAll(true)
       }
     }
     document.addEventListener("visibilitychange", onVisChange)
@@ -294,15 +305,18 @@ export function LiveOperationsPage() {
           <button
             type="button"
             className="button"
-            disabled={loading}
-            onClick={() => void fetchAll()}
+            disabled={isRefreshing || initialLoading}
+            onClick={() => void fetchAll(false)}
           >
-            {loading ? "Actualizando…" : "Actualizar"}
+            {isRefreshing ? "Actualizando…" : "Actualizar"}
           </button>
         </div>
       </header>
 
       {error ? <p className="error-banner">{error}</p> : null}
+
+      {/* Inicio del Día (KPIs ejecutivos) */}
+      <InicioDelDiaCards inicioDia={operacion?.inicio_dia} />
 
       {/* CENTRO DE ALERTAS Y BLOQUEOS OPERATIVOS */}
       <section className="panel stack" style={{ gap: "0.75rem", marginBottom: "1rem" }}>
@@ -594,6 +608,9 @@ export function LiveOperationsPage() {
           )}
         </section>
       </div>
+
+      {/* Ganancias Brutas de Cierres Anteriores */}
+      <BitacoraGananciasBrutas />
 
       {/* Bitácora en tiempo real */}
       <section className="panel stack">

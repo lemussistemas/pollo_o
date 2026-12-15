@@ -54,4 +54,9 @@ class CierreDiarioSerializer(serializers.ModelSerializer):
             "cierre_automatico",
             "requiere_revision",
             "motivo_revision",
+            "ventas_totales_netas",
+            "costo_de_lo_vendido",
+            "ganancia_bruta",
+            "margen_bruto_porcentaje",
+            "total_descuentos_otorgados",
         ]
