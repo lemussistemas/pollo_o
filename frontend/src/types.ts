@@ -257,6 +257,17 @@ export type PrecioEspecialCliente = {
   actualizado_en: string
 }
 
+export type PrecioNivelProtegido = {
+  nivel: number
+  nombre: string
+  descuento_teorico_porcentaje: string
+  descuento_porcentaje: string
+  precio: string
+  ganancia_unitaria: string | null
+  margen_sobre_costo_pct: string | null
+  protegido_por_costo: boolean
+}
+
 export type Producto = {
   id: number
   codigo: string
@@ -272,10 +283,18 @@ export type Producto = {
   tipo_impuesto?: "exento" | "isv_15" | "isv_18"
   tipo_impuesto_label?: string
   tasa_impuesto?: string
+  costo_ultimo?: string
+  costo_promedio?: string
+  costo_referencia?: string
   precio_base: string
+  margen_minimo_porcentaje?: string
+  piso_rentabilidad?: string
+  ganancia_base?: string | null
+  margen_base_porcentaje?: string | null
   precio_minimo?: string | null
   precio_piso?: string
   descuento_maximo_porcentaje?: string
+  precios_niveles?: PrecioNivelProtegido[]
   minima: string
   controla_lote: boolean
   usa_decimales: boolean

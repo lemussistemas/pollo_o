@@ -1,6 +1,7 @@
 import { Navigate, Route, Routes } from "react-router-dom"
 
 import { useAuth } from "./auth/useAuth.ts"
+import { ConnectivityStatus } from "./components/ConnectivityStatus.tsx"
 import { Shell } from "./components/Shell.tsx"
 import { BooksPage } from "./pages/BooksPage.tsx"
 import { CashPage } from "./pages/CashPage.tsx"
@@ -40,31 +41,34 @@ function GuestOnly() {
 
 export function App() {
   return (
-    <Routes>
-      <Route path="/login" element={<GuestOnly />} />
-      <Route element={<RequireAuth />}>
-        <Route path="/" element={<HomePage />} />
-        <Route path="/roles" element={<RolesPage />} />
-        <Route path="/usuarios" element={<UsersPage />} />
-        <Route path="/clientes" element={<ClientsPage />} />
-        <Route path="/equipo" element={<EquipmentPage />} />
-          <Route path="/libros" element={<BooksPage />} />
-          <Route path="/reportes" element={<ReportsPage />} />
-          <Route path="/cierre-dia" element={<DailySummaryPage />} />
-        <Route path="/productos" element={<ProductsPage />} />
-        <Route path="/bodega" element={<WarehousePage />} />
-        <Route path="/compras" element={<PurchasesPage />} />
-        <Route path="/caja" element={<CashPage />} />
-        <Route path="/carga" element={<LoadsPage />} />
-        <Route path="/despacho" element={<DispatchPage />} />
-        <Route path="/regreso" element={<ReturnPage />} />
-        <Route path="/facturas" element={<InvoicesPage />} />
-        <Route path="/ruta" element={<RouteInvoicePage />} />
-        <Route path="/guias" element={<HelpGuidesPage />} />
-        <Route path="/en-vivo" element={<LiveOperationsPage />} />
-        <Route path="/ajustes-rapidos" element={<QuickSettingsPage />} />
-      </Route>
-      <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+    <>
+      <Routes>
+        <Route path="/login" element={<GuestOnly />} />
+        <Route element={<RequireAuth />}>
+          <Route path="/" element={<HomePage />} />
+          <Route path="/roles" element={<RolesPage />} />
+          <Route path="/usuarios" element={<UsersPage />} />
+          <Route path="/clientes" element={<ClientsPage />} />
+          <Route path="/equipo" element={<EquipmentPage />} />
+            <Route path="/libros" element={<BooksPage />} />
+            <Route path="/reportes" element={<ReportsPage />} />
+            <Route path="/cierre-dia" element={<DailySummaryPage />} />
+          <Route path="/productos" element={<ProductsPage />} />
+          <Route path="/bodega" element={<WarehousePage />} />
+          <Route path="/compras" element={<PurchasesPage />} />
+          <Route path="/caja" element={<CashPage />} />
+          <Route path="/carga" element={<LoadsPage />} />
+          <Route path="/despacho" element={<DispatchPage />} />
+          <Route path="/regreso" element={<ReturnPage />} />
+          <Route path="/facturas" element={<InvoicesPage />} />
+          <Route path="/ruta" element={<RouteInvoicePage />} />
+          <Route path="/guias" element={<HelpGuidesPage />} />
+          <Route path="/en-vivo" element={<LiveOperationsPage />} />
+          <Route path="/ajustes-rapidos" element={<QuickSettingsPage />} />
+        </Route>
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+      <ConnectivityStatus />
+    </>
   )
 }

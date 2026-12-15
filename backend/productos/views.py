@@ -89,6 +89,7 @@ class ProductoOpcionesView(APIView):
                 "pendientes_categoria": Producto.objects.filter(categoria_confirmada=False).count(),
                 "en_revision": Producto.objects.filter(requiere_revision=True).count(),
                 "sin_codigo": Producto.objects.filter(codigo="").count(),
+                "sin_costo": Producto.objects.filter(activo=True, costo_ultimo__lte=0, costo_promedio__lte=0).count(),
             },
         }
         if request.user.has_access("productos.precios", "operate"):
@@ -247,12 +248,20 @@ class ProductoListCreateView(generics.ListCreateAPIView):
             return ProductoWriteSerializer
         return ProductoSerializer
 
+    def get_serializer_context(self):
+        ctx = super().get_serializer_context()
+        ctx["niveles_precio"] = ensure_niveles_precio()
+        return ctx
+
     def create(self, request, *args, **kwargs):
         write = ProductoWriteSerializer(data=request.data)
         write.is_valid(raise_exception=True)
         product = write.save()
         product = productos_queryset().get(pk=product.pk)
-        return Response(ProductoSerializer(product, context={"request": request}).data, status=status.HTTP_201_CREATED)
+        return Response(
+            ProductoSerializer(product, context={"request": request, "niveles_precio": ensure_niveles_precio()}).data,
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class ProductoDetailView(generics.RetrieveUpdateAPIView):
@@ -274,7 +283,14 @@ class ProductoDetailView(generics.RetrieveUpdateAPIView):
     def update(self, request, *args, **kwargs):
         from rest_framework.exceptions import PermissionDenied
 
-        campos_financieros = {"precio_base", "precio_minimo", "costo_ultimo", "costo_promedio", "tipo_impuesto"}
+        campos_financieros = {
+            "precio_base",
+            "precio_minimo",
+            "margen_minimo_porcentaje",
+            "costo_ultimo",
+            "costo_promedio",
+            "tipo_impuesto",
+        }
         if any(c in request.data for c in campos_financieros):
             if not (
                 request.user.has_access("usuarios.gestionar", "full")
@@ -284,6 +300,8 @@ class ProductoDetailView(generics.RetrieveUpdateAPIView):
         product = self.get_object()
         precio_anterior = product.precio_base
         precio_min_anterior = product.precio_minimo
+        costo_anterior = product.costo_referencia
+        margen_anterior = product.margen_minimo_porcentaje
         impuesto_anterior = product.tipo_impuesto
         write = ProductoWriteSerializer(product, data=request.data, partial=True)
         write.is_valid(raise_exception=True)
@@ -299,6 +317,26 @@ class ProductoDetailView(generics.RetrieveUpdateAPIView):
                 detalle=f"Precio base de {product.nombre} modificado de L {precio_anterior:.2f} a L {product.precio_base:.2f}.",
                 datos_anteriores={"precio_base": f"{precio_anterior:.2f}"},
                 datos_nuevos={"precio_base": f"{product.precio_base:.2f}"},
+            )
+        if product.costo_referencia != costo_anterior:
+            registrar_trazabilidad(
+                usuario=request.user,
+                modulo="productos",
+                accion="edicion_costo",
+                referencia=ref,
+                detalle=f"Costo de referencia de {product.nombre} modificado de L {costo_anterior:.2f} a L {product.costo_referencia:.2f}.",
+                datos_anteriores={"costo_referencia": f"{costo_anterior:.2f}"},
+                datos_nuevos={"costo_referencia": f"{product.costo_referencia:.2f}"},
+            )
+        if product.margen_minimo_porcentaje != margen_anterior:
+            registrar_trazabilidad(
+                usuario=request.user,
+                modulo="productos",
+                accion="edicion_margen_minimo",
+                referencia=ref,
+                detalle=f"Margen mínimo protegido de {product.nombre} modificado de {margen_anterior:.2f}% a {product.margen_minimo_porcentaje:.2f}%.",
+                datos_anteriores={"margen_minimo_porcentaje": f"{margen_anterior:.2f}"},
+                datos_nuevos={"margen_minimo_porcentaje": f"{product.margen_minimo_porcentaje:.2f}"},
             )
         if product.precio_minimo != precio_min_anterior:
             ant_str = f"L {precio_min_anterior:.2f}" if precio_min_anterior is not None else "Sin configurar"
@@ -322,7 +360,9 @@ class ProductoDetailView(generics.RetrieveUpdateAPIView):
                 datos_anteriores={"tipo_impuesto": impuesto_anterior},
                 datos_nuevos={"tipo_impuesto": product.tipo_impuesto, "tasa_impuesto": f"{product.tasa_impuesto:.2f}%"},
             )
-        return Response(ProductoSerializer(product, context={"request": request}).data)
+        return Response(
+            ProductoSerializer(product, context={"request": request, "niveles_precio": ensure_niveles_precio()}).data
+        )
 
 
 class PrecioListCreateView(APIView):
@@ -334,6 +374,19 @@ class PrecioListCreateView(APIView):
         write.is_valid(raise_exception=True)
         cliente = write.validated_data["cliente"]
         nuevo_precio = write.validated_data["precio"]
+        piso_costo = product.piso_rentabilidad
+        autorizar = bool(request.data.get("autorizar_bajo_minimo", False))
+        if piso_costo > 0 and nuevo_precio < piso_costo and not autorizar:
+            from rest_framework.exceptions import ValidationError
+
+            raise ValidationError(
+                {
+                    "precio": (
+                        f"El precio (L {nuevo_precio:.2f}) está por debajo del piso protegido por costo "
+                        f"(L {piso_costo:.2f}, costo L {product.costo_referencia:.2f} + {product.margen_minimo_porcentaje:.2f}% margen mínimo)."
+                    )
+                }
+            )
         previo = PrecioCliente.objects.filter(producto=product, cliente=cliente).first()
         precio_anterior = f"{previo.precio:.2f}" if previo is not None else None
         PrecioCliente.objects.update_or_create(
@@ -395,7 +448,9 @@ class PrecioDetailView(APIView):
             origen="WEB",
         )
         product = productos_queryset().get(pk=producto_id)
-        return Response(ProductoSerializer(product, context={"request": request}).data)
+        return Response(
+            ProductoSerializer(product, context={"request": request, "niveles_precio": ensure_niveles_precio()}).data
+        )
 
 
 class NivelPrecioListView(APIView):

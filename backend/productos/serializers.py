@@ -1,10 +1,10 @@
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from rest_framework import serializers
 
 from clientes.models import Cliente
 
-from .models import Categoria, PrecioCliente, PrecioEspecialCliente, Producto, UnidadMedida
+from .models import Categoria, NivelPrecio, PrecioCliente, PrecioEspecialCliente, Producto, UnidadMedida
 
 
 def precios_visibles(user, producto):
@@ -108,8 +108,13 @@ class ProductoSerializer(serializers.ModelSerializer):
     categoria_nombre = serializers.CharField(source="categoria.nombre", read_only=True, default="")
     categoria_sugerida_id = serializers.IntegerField(read_only=True)
     categoria_sugerida_nombre = serializers.CharField(source="categoria_sugerida.nombre", read_only=True, default="")
-    precio_piso = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
-    descuento_maximo_porcentaje = serializers.DecimalField(max_digits=5, decimal_places=2, read_only=True)
+    costo_referencia = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    piso_rentabilidad = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    ganancia_base = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True, allow_null=True)
+    margen_base_porcentaje = serializers.DecimalField(max_digits=7, decimal_places=2, read_only=True, allow_null=True)
+    precio_piso = serializers.SerializerMethodField()
+    descuento_maximo_porcentaje = serializers.SerializerMethodField()
+    precios_niveles = serializers.SerializerMethodField()
     precios = serializers.SerializerMethodField()
 
     class Meta:
@@ -132,10 +137,16 @@ class ProductoSerializer(serializers.ModelSerializer):
             "tasa_impuesto",
             "costo_ultimo",
             "costo_promedio",
+            "costo_referencia",
             "precio_base",
+            "margen_minimo_porcentaje",
+            "piso_rentabilidad",
+            "ganancia_base",
+            "margen_base_porcentaje",
             "precio_minimo",
             "precio_piso",
             "descuento_maximo_porcentaje",
+            "precios_niveles",
             "minima",
             "controla_lote",
             "usa_decimales",
@@ -149,6 +160,27 @@ class ProductoSerializer(serializers.ModelSerializer):
             "notas",
             "precios",
         ]
+
+    def _niveles(self):
+        niveles = self.context.get("niveles_precio")
+        if niveles is None:
+            niveles = list(NivelPrecio.objects.all().order_by("nivel"))
+            self.context["niveles_precio"] = niveles
+        return niveles
+
+    def get_precio_piso(self, producto):
+        return f"{producto.calcular_precio_piso(self._niveles()):.2f}"
+
+    def get_descuento_maximo_porcentaje(self, producto):
+        base = producto.precio_base or Decimal("0.00")
+        piso = producto.calcular_precio_piso(self._niveles())
+        if base <= 0 or piso >= base:
+            return "0.00"
+        pct = (((base - piso) / base) * Decimal("100.00")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        return f"{pct:.2f}"
+
+    def get_precios_niveles(self, producto):
+        return producto.calcular_niveles_protegidos(self._niveles())
 
     def get_precios(self, producto):
         visibles = precios_visibles(self.context["request"].user, producto)
@@ -173,7 +205,10 @@ class ProductoWriteSerializer(serializers.ModelSerializer):
             "categoria_confirmada",
             "unidad",
             "tipo_impuesto",
+            "costo_ultimo",
+            "costo_promedio",
             "precio_base",
+            "margen_minimo_porcentaje",
             "precio_minimo",
             "minima",
             "controla_lote",
@@ -204,6 +239,21 @@ class ProductoWriteSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("La unidad es unidad o libra.")
         return value
 
+    def validate_costo_ultimo(self, value):
+        if value is not None and value < 0:
+            raise serializers.ValidationError("El costo de compra no puede ser negativo.")
+        return value
+
+    def validate_costo_promedio(self, value):
+        if value is not None and value < 0:
+            raise serializers.ValidationError("El costo promedio no puede ser negativo.")
+        return value
+
+    def validate_margen_minimo_porcentaje(self, value):
+        if value is not None and (value < 0 or value > 500):
+            raise serializers.ValidationError("El margen mínimo debe estar entre 0% y 500%.")
+        return value
+
     def validate_precio_base(self, value):
         if value < 0:
             raise serializers.ValidationError("El precio de venta no puede ser negativo.")
@@ -218,10 +268,37 @@ class ProductoWriteSerializer(serializers.ModelSerializer):
         attrs = super().validate(attrs)
         precio_base = attrs.get("precio_base", self.instance.precio_base if self.instance else Decimal("0"))
         precio_minimo = attrs.get("precio_minimo", self.instance.precio_minimo if self.instance else None)
+        costo_ultimo = attrs.get("costo_ultimo", self.instance.costo_ultimo if self.instance else Decimal("0"))
+        costo_promedio = attrs.get("costo_promedio", self.instance.costo_promedio if self.instance else Decimal("0"))
+        margen_min = attrs.get(
+            "margen_minimo_porcentaje",
+            self.instance.margen_minimo_porcentaje if self.instance else Decimal("5.00"),
+        )
+        # Si Gerencia actualiza costo_ultimo manualmente sin enviar costo_promedio, sincronizar costo_promedio
+        if "costo_ultimo" in attrs and "costo_promedio" not in attrs:
+            attrs["costo_promedio"] = costo_ultimo
+            costo_promedio = costo_ultimo
+
+        costo_ref = costo_promedio if (costo_promedio and costo_promedio > 0) else (costo_ultimo or Decimal("0"))
         if precio_minimo is not None and precio_minimo > 0 and precio_base is not None and precio_base > 0:
             if precio_minimo > precio_base:
                 raise serializers.ValidationError(
                     {"precio_minimo": f"El precio mínimo (L {precio_minimo:.2f}) no puede ser mayor al precio de venta (L {precio_base:.2f})."}
+                )
+        if precio_minimo is not None and precio_minimo > 0 and costo_ref > 0:
+            piso_costo = (costo_ref * (Decimal("100.00") + (margen_min or Decimal("0"))) / Decimal("100.00")).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+            if precio_base > costo_ref and piso_costo > precio_base:
+                piso_costo = precio_base
+            if precio_minimo < piso_costo:
+                raise serializers.ValidationError(
+                    {
+                        "precio_minimo": (
+                            f"El precio mínimo (L {precio_minimo:.2f}) generaría menos del margen mínimo protegido "
+                            f"({margen_min:.2f}% sobre costo L {costo_ref:.2f} → piso seguro L {piso_costo:.2f})."
+                        )
+                    }
                 )
         return attrs
 

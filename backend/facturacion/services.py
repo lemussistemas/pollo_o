@@ -503,6 +503,8 @@ def facturar(
     lleva_cai=False,
     desglose_entrada=None,
     desglose_salida=None,
+    client_uuid=None,
+    is_offline_sync=False,
 ):
     try:
         verificar_periodo_abierto(fecha, usuario, "facturacion", punto.name, "emitir_factura")
@@ -520,6 +522,8 @@ def facturar(
         lleva_cai=bool(lleva_cai),
         desglose_entrada=desglose_entrada,
         desglose_salida=desglose_salida,
+        client_uuid=client_uuid,
+        is_offline_sync=bool(is_offline_sync),
     )
 
 
@@ -535,6 +539,8 @@ def _facturar_atomic(
     lleva_cai=False,
     desglose_entrada=None,
     desglose_salida=None,
+    client_uuid=None,
+    is_offline_sync=False,
 ):
     cliente_bloqueado = cliente.__class__.objects.select_for_update().get(pk=cliente.pk)
     if not cliente_bloqueado.activo:
@@ -573,6 +579,7 @@ def _facturar_atomic(
 
     ub_punto = ubicacion_de_punto(punto)
     preparadas = []
+    diferencias_offline = []
     total = Decimal("0.00")
     hoy = timezone.localdate()
     for item in lineas:
@@ -605,10 +612,13 @@ def _facturar_atomic(
                     f"está vencido ({ex_pos.fecha_vencimiento:%Y-%m-%d}) y no puede facturarse."
                 )
             if cantidad > ex_pos.cantidad:
-                raise FacturaError(
-                    f"Stock insuficiente en {punto.name} para {ex_pos.producto.nombre} "
-                    f"(disponible: {ex_pos.cantidad})."
-                )
+                if is_offline_sync or client_uuid is not None:
+                    diferencias_offline.append((ex_pos.producto, cantidad - ex_pos.cantidad))
+                else:
+                    raise FacturaError(
+                        f"Stock insuficiente en {punto.name} para {ex_pos.producto.nombre} "
+                        f"(disponible: {ex_pos.cantidad})."
+                    )
             ub_linea = ex_pos.ubicacion or ub_punto
             prev_global_qty = Existencia.objects.filter(producto=ex_pos.producto).aggregate(t=Sum("cantidad"))["t"] or Decimal("0.000")
             prev_loc_qty = Existencia.objects.filter(producto=ex_pos.producto, ubicacion=ub_linea).aggregate(t=Sum("cantidad"))["t"] or Decimal("0.000")
@@ -656,6 +666,7 @@ def _facturar_atomic(
         )
 
     factura = Factura.objects.create(
+        client_uuid=client_uuid,
         punto=punto,
         cliente=cliente_bloqueado,
         fecha=fecha,
@@ -667,6 +678,19 @@ def _facturar_atomic(
     )
     if lleva_cai:
         asignar_rango(factura, exigir_rango=True)
+    if diferencias_offline:
+        from bodega.models import AlertaStockOffline
+
+        for prod_diff, diff_qty in diferencias_offline:
+            AlertaStockOffline.objects.create(
+                mensaje=(
+                    f"Diferencia de stock en venta offline: {prod_diff.nombre} "
+                    f"en factura {factura.codigo} (diferencia: {diff_qty})"
+                ),
+                producto=prod_diff,
+                factura=factura,
+                diferencia=diff_qty,
+            )
     doc_ref = f"{factura.serie}-{factura.numero}" if factura.numero else factura.codigo
     lineas_crear = []
     for row, ex_pos, producto, ub_linea, lote_linea, prev_g, prev_l, cantidad, precio, importe, snap in preparadas:

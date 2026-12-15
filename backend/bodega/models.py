@@ -94,6 +94,7 @@ class Existencia(models.Model):
 
 
 class Movimiento(models.Model):
+    client_uuid = models.UUIDField("UUID cliente", null=True, blank=True, unique=True, db_index=True)
     ubicacion = models.ForeignKey(
         Ubicacion,
         verbose_name="ubicación",
@@ -131,6 +132,23 @@ class Movimiento(models.Model):
     def save(self, *args, **kwargs):
         self.lote = (self.lote or "").strip()
         super().save(*args, **kwargs)
+
+
+class AlertaStockOffline(models.Model):
+    mensaje = models.CharField("mensaje", max_length=255)
+    producto = models.ForeignKey("productos.Producto", related_name="alertas_stock_offline", on_delete=models.CASCADE)
+    factura = models.ForeignKey("facturacion.Factura", related_name="alertas_stock_offline", on_delete=models.CASCADE)
+    diferencia = models.DecimalField("diferencia", max_digits=14, decimal_places=3)
+    resuelta = models.BooleanField("resuelta", default=False)
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+
+    class Meta:
+        ordering = ["-creado_en", "-id"]
+        verbose_name = "alerta de stock offline"
+        verbose_name_plural = "alertas de stock offline"
+
+    def __str__(self):
+        return self.mensaje
 
 
 class EstadoCompra(models.TextChoices):

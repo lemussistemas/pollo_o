@@ -233,20 +233,14 @@ def _bodega_stock_map(product_ids):
 
 def _serialize_mobile_product(p, niveles, stock_map):
     base = p.precio_base or Decimal("0.00")
-    precios_categoria = {}
-    precios_niveles = []
-    for n in niveles:
-        factor = (Decimal("100.00") - (n.descuento_porcentaje or Decimal("0.00"))) / Decimal("100.00")
-        precio_n = (base * factor).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        precios_categoria[str(n.nivel)] = f"{precio_n:.2f}"
-        precios_niveles.append(
-            {
-                "nivel": n.nivel,
-                "nombre": n.nombre,
-                "descuento_porcentaje": f"{n.descuento_porcentaje:.2f}",
-                "precio": f"{precio_n:.2f}",
-            }
-        )
+    piso = p.calcular_precio_piso(niveles)
+    precios_niveles = p.calcular_niveles_protegidos(niveles)
+    precios_categoria = {str(item["nivel"]): item["precio"] for item in precios_niveles}
+    desc_max_pct = (
+        (((base - piso) / base) * Decimal("100.00")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if base > 0 and piso < base
+        else Decimal("0.00")
+    )
 
     stock_dec = stock_map.get(p.id, Decimal("0.000"))
     return {
@@ -263,9 +257,9 @@ def _serialize_mobile_product(p, niveles, stock_map):
         "unidad_medida": p.unidad_codigo,
         "precio_vigente": f"{base:.2f}",
         "precio_base": f"{base:.2f}",
-        "precio_minimo": f"{p.precio_piso:.2f}",
+        "precio_minimo": f"{piso:.2f}",
         "precio_minimo_configurado": f"{p.precio_minimo:.2f}" if p.precio_minimo is not None else None,
-        "descuento_maximo_porcentaje": f"{p.descuento_maximo_porcentaje:.2f}",
+        "descuento_maximo_porcentaje": f"{desc_max_pct:.2f}",
         "precios_categoria": precios_categoria,
         "precios_niveles": precios_niveles,
         "existencia_bodega": float(round(stock_dec, 3)),

@@ -64,13 +64,20 @@ class Producto(models.Model):
     costo_ultimo = models.DecimalField("último costo de compra", max_digits=12, decimal_places=4, default=0)
     costo_promedio = models.DecimalField("costo promedio ponderado", max_digits=12, decimal_places=4, default=0)
     precio_base = models.DecimalField("precio de venta", max_digits=12, decimal_places=2, default=0)
+    margen_minimo_porcentaje = models.DecimalField(
+        "margen mínimo de ganancia (%)",
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal("5.00"),
+        help_text="Ganancia mínima garantizada sobre el costo incluso en Categoría 5 o descuentos de vendedores.",
+    )
     precio_minimo = models.DecimalField(
         "precio mínimo de venta",
         max_digits=12,
         decimal_places=2,
         null=True,
         blank=True,
-        help_text="Precio piso para vendedores. Si es nulo o 0, el piso es el precio base.",
+        help_text="Precio piso manual para vendedores. Si es nulo o 0, se calcula automáticamente protegiendo el costo y margen mínimo.",
     )
     minima = models.DecimalField("cantidad mínima", max_digits=12, decimal_places=2, default=0)
     controla_lote = models.BooleanField("lleva lote y vencimiento", default=False)
@@ -116,10 +123,85 @@ class Producto(models.Model):
         return Decimal("0.00")
 
     @property
-    def precio_piso(self):
+    def costo_referencia(self):
+        cp = self.costo_promedio or Decimal("0")
+        cu = self.costo_ultimo or Decimal("0")
+        val = cp if cp > 0 else cu
+        return val.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+    @property
+    def piso_rentabilidad(self):
+        """Precio mínimo absoluto para garantizar al menos `margen_minimo_porcentaje` sobre el costo."""
+        costo = self.costo_referencia
+        base = (self.precio_base or Decimal("0.00")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if costo <= 0:
+            return Decimal("0.00")
+        margen_pct = self.margen_minimo_porcentaje if self.margen_minimo_porcentaje is not None else Decimal("5.00")
+        if margen_pct < 0:
+            margen_pct = Decimal("0.00")
+        piso = (costo * (Decimal("100.00") + margen_pct) / Decimal("100.00")).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        # Garantizar ganancia estricta de al menos L 0.01 si el margen es > 0
+        if margen_pct > 0 and piso <= costo:
+            piso = costo + Decimal("0.01")
+        if base > costo:
+            return min(base, piso)
+        return base
+
+    def _max_descuento_catalogo(self, niveles=None):
+        if niveles is None:
+            niveles = list(NivelPrecio.objects.all().order_by("nivel"))
+        if not niveles:
+            return Decimal("18.00")
+        return max((n.descuento_porcentaje or Decimal("0.00") for n in niveles), default=Decimal("18.00"))
+
+    def calcular_precio_piso(self, niveles=None):
+        """
+        Estrategia híbrida protegida por costo:
+        1. Si tiene precio_minimo manual > 0, usa max(precio_minimo, piso_rentabilidad)
+           para impedir ventas en pérdida si el costo sube.
+        2. Si no tiene precio_minimo manual pero sí tiene costo_referencia > 0 y precio_base > costo,
+           habilita negociación automática hasta max(Cat. 5 teórico, piso_rentabilidad).
+        3. Si no tiene precio_minimo manual ni costo registrado, mantiene precio_base como piso seguro.
+        """
+        base = (self.precio_base or Decimal("0.00")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        piso_costo = self.piso_rentabilidad
         if self.precio_minimo is not None and self.precio_minimo > 0:
-            return self.precio_minimo
-        return self.precio_base
+            manual = self.precio_minimo.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            if piso_costo > 0:
+                return min(base, max(manual, piso_costo)) if base > 0 else max(manual, piso_costo)
+            return min(base, manual) if base > 0 else manual
+
+        costo = self.costo_referencia
+        if costo > 0 and base > costo:
+            max_desc = self._max_descuento_catalogo(niveles)
+            cat5_teorico = (base * (Decimal("100.00") - max_desc) / Decimal("100.00")).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+            return min(base, max(cat5_teorico, piso_costo))
+
+        return base
+
+    @property
+    def precio_piso(self):
+        return self.calcular_precio_piso()
+
+    @property
+    def ganancia_base(self):
+        costo = self.costo_referencia
+        base = (self.precio_base or Decimal("0.00")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if costo <= 0:
+            return None
+        return (base - costo).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+    @property
+    def margen_base_porcentaje(self):
+        costo = self.costo_referencia
+        base = (self.precio_base or Decimal("0.00")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if costo <= 0:
+            return None
+        return (((base - costo) / costo) * Decimal("100.00")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
     @property
     def descuento_maximo_porcentaje(self):
@@ -129,6 +211,71 @@ class Producto(models.Model):
             return Decimal("0.00")
         pct = ((base - piso) / base) * Decimal("100")
         return pct.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+    def calcular_niveles_protegidos(self, niveles=None):
+        """
+        Calcula la escala de 5 categorías garantizando que incluso Categoría 5
+        nunca baje del `precio_piso` (piso protegido por costo + margen mínimo).
+        Cuando el descuento teórico de Categoría 5 perfora el piso de rentabilidad,
+        reescala proporcionalmente las 5 categorías dentro de [precio_piso, precio_base].
+        """
+        if niveles is None:
+            niveles = list(NivelPrecio.objects.all().order_by("nivel"))
+        base = (self.precio_base or Decimal("0.00")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        costo = self.costo_referencia
+        piso = self.calcular_precio_piso(niveles)
+        max_desc_pct = self._max_descuento_catalogo(niveles)
+        cat5_teorico = (
+            (base * (Decimal("100.00") - max_desc_pct) / Decimal("100.00")).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+            if base > 0
+            else Decimal("0.00")
+        )
+        # Se activa compresión proporcional cuando existe costo/piso que restringe el descuento teórico
+        comprimir = base > 0 and (piso > cat5_teorico) and (costo > 0 or (self.precio_minimo is not None and self.precio_minimo > 0))
+        banda_segura = max(Decimal("0.00"), base - piso)
+
+        resultado = []
+        for n in niveles:
+            pct_teorico = n.descuento_porcentaje or Decimal("0.00")
+            if base <= 0:
+                precio_n = Decimal("0.00")
+            elif comprimir and max_desc_pct > 0:
+                frac = pct_teorico / max_desc_pct
+                precio_n = (base - (banda_segura * frac)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                if precio_n < piso:
+                    precio_n = piso
+            else:
+                factor = (Decimal("100.00") - pct_teorico) / Decimal("100.00")
+                precio_n = (base * factor).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                if piso > 0 and costo > 0 and precio_n < piso:
+                    precio_n = piso
+
+            desc_real_pct = (
+                (((base - precio_n) / base) * Decimal("100.00")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                if base > 0 and precio_n < base
+                else Decimal("0.00")
+            )
+            ganancia = (precio_n - costo).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) if costo > 0 else None
+            margen_costo_pct = (
+                (((precio_n - costo) / costo) * Decimal("100.00")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                if costo > 0
+                else None
+            )
+            resultado.append(
+                {
+                    "nivel": n.nivel,
+                    "nombre": n.nombre,
+                    "descuento_teorico_porcentaje": f"{pct_teorico:.2f}",
+                    "descuento_porcentaje": f"{desc_real_pct:.2f}",
+                    "precio": f"{precio_n:.2f}",
+                    "ganancia_unitaria": f"{ganancia:.2f}" if ganancia is not None else None,
+                    "margen_sobre_costo_pct": f"{margen_costo_pct:.2f}" if margen_costo_pct is not None else None,
+                    "protegido_por_costo": bool(comprimir and pct_teorico > 0),
+                }
+            )
+        return resultado
 
     def save(self, *args, **kwargs):
         if self.codigo is None:

@@ -5,6 +5,7 @@ import { NavLink, Outlet, useLocation } from "react-router-dom"
 import { api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { GerenciaApprovalGate } from "./GerenciaApprovalGate.tsx"
+import { InstallPwaButton } from "./InstallPwaButton.tsx"
 
 function NavIcon({ children }: { children: ReactNode }) {
   return (
@@ -254,7 +255,7 @@ export function Shell() {
             <p className="nav-label">Operación</p>
             <NavLink to="/" end className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
               <NavIcon>{ICONS.day}</NavIcon>
-              <span className="nav-text">El día</span>
+              <span className="nav-text">{isGerencia ? "Panel Gerencia" : "El día"}</span>
             </NavLink>
             {seesRoute ? (
               <NavLink to="/ruta" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
@@ -401,6 +402,7 @@ export function Shell() {
         <div className="sidebar-user">
           <p className="user-name">{user?.full_name}</p>
           <p className="user-role">{user?.role?.name ?? "Sin rol"}</p>
+          <InstallPwaButton />
           <button type="button" className="button button-quiet" onClick={logout}>
             Cerrar sesión
           </button>

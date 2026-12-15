@@ -285,9 +285,138 @@ class OperacionVivoView(APIView):
                     }
                 )
 
+        # Alertas operativas en tiempo real para Gerencia y Administración
+        from bodega.models import Compra, EstadoCompra
+        from clientes.models import EstadoSolicitudCredito, SolicitudCredito
+        from distribucion.models import EstadoSolicitudCarga, SolicitudCarga, Vehiculo
+        from distribucion.workflow import estado_unico_vehiculo
+
+        alertas_operativas = []
+
+        if jornada_abierta is None:
+            alertas_operativas.append(
+                {
+                    "id": "bodega_cerrada",
+                    "severidad": "critica",
+                    "titulo": "Bodega cerrada",
+                    "afecta": "Bloquea ingresos, recepción de compras, cargas a camiones, ajustes y retornos a bodega.",
+                    "accion_label": "Abrir jornada de Bodega",
+                    "accion_ruta": "/bodega",
+                }
+            )
+
+        cajas_cerradas = [c["punto_nombre"] for c in cajas if c["estado"] != "ABIERTA"]
+        if cajas_cerradas:
+            alertas_operativas.append(
+                {
+                    "id": "cajas_cerradas",
+                    "severidad": "critica" if len(cajas_cerradas) == len(cajas) else "advertencia",
+                    "titulo": (
+                        "Todas las cajas están cerradas"
+                        if len(cajas_cerradas) == len(cajas)
+                        else f"{len(cajas_cerradas)} caja(s) cerrada(s)"
+                    ),
+                    "afecta": f"Bloquea facturación en efectivo y cobros en: {', '.join(cajas_cerradas)}.",
+                    "accion_label": "Ir a Caja y abrir turno",
+                    "accion_ruta": "/caja",
+                }
+            )
+
+        sol_aprobacion = SolicitudCarga.objects.filter(estado=EstadoSolicitudCarga.PENDIENTE_APROBACION).count()
+        if sol_aprobacion > 0:
+            alertas_operativas.append(
+                {
+                    "id": "solicitudes_carga",
+                    "severidad": "advertencia",
+                    "titulo": f"{sol_aprobacion} solicitud(es) de carga por aprobar",
+                    "afecta": "Vendedores esperando autorización de Gerencia para cargar su camión y salir a ruta.",
+                    "accion_label": "Aprobar en Despacho",
+                    "accion_ruta": "/despacho",
+                }
+            )
+
+        sol_por_cargar = SolicitudCarga.objects.filter(
+            estado__in=[
+                EstadoSolicitudCarga.APROBADA,
+                EstadoSolicitudCarga.EN_PREPARACION,
+                EstadoSolicitudCarga.PENDIENTE_CHEQUEO_BODEGA,
+                EstadoSolicitudCarga.LISTA_PARA_SALIDA,
+            ]
+        ).count()
+        if sol_por_cargar > 0:
+            alertas_operativas.append(
+                {
+                    "id": "camiones_por_cargar",
+                    "severidad": "advertencia",
+                    "titulo": f"{sol_por_cargar} camión(es) aprobado(s) pendiente(s) de cargar en Bodega",
+                    "afecta": "La carga fue aprobada por Gerencia pero Bodega aún no ha despachado la salida del camión.",
+                    "accion_label": "Cargar / Despachar",
+                    "accion_ruta": "/despacho",
+                }
+            )
+
+        cargas_regreso = Carga.objects.filter(
+            estado__in=[EstadoCarga.REGRESO_PENDIENTE_CHEQUEO, EstadoCarga.PENDIENTE_AUTORIZACION_CIERRE]
+        ).count()
+        if cargas_regreso > 0:
+            alertas_operativas.append(
+                {
+                    "id": "regresos_pendientes",
+                    "severidad": "critica",
+                    "titulo": f"{cargas_regreso} camión(es) pendiente(s) de chequeo de regreso",
+                    "afecta": "El camión regresó de ruta y está bloqueado hasta que Bodega/Gerencia cierre su descarga y liquidación.",
+                    "accion_label": "Chequear regreso",
+                    "accion_ruta": "/regreso",
+                }
+            )
+
+        compras_pendientes = Compra.objects.filter(estado=EstadoCompra.PENDIENTE_BODEGA).count()
+        if compras_pendientes > 0:
+            alertas_operativas.append(
+                {
+                    "id": "compras_pendientes_bodega",
+                    "severidad": "advertencia",
+                    "titulo": f"{compras_pendientes} compra(s) pendiente(s) de recepción física",
+                    "afecta": "El inventario de estas facturas de proveedor aún no ingresa a Bodega ni al Kárdex.",
+                    "accion_label": "Comprobar en Bodega",
+                    "accion_ruta": "/bodega",
+                }
+            )
+
+        creditos_pendientes = SolicitudCredito.objects.filter(estado=EstadoSolicitudCredito.PENDIENTE).count()
+        if creditos_pendientes > 0:
+            alertas_operativas.append(
+                {
+                    "id": "creditos_pendientes",
+                    "severidad": "info",
+                    "titulo": f"{creditos_pendientes} solicitud(es) de crédito pendiente(s)",
+                    "afecta": "Clientes esperando autorización de crédito por Gerencia.",
+                    "accion_label": "Revisar créditos",
+                    "accion_ruta": "/clientes",
+                }
+            )
+
+        flota = []
+        for veh in Vehiculo.objects.filter(activo=True).select_related("vendedor").order_by("codigo"):
+            est = estado_unico_vehiculo(veh)
+            flota.append(
+                {
+                    "id": veh.id,
+                    "codigo": veh.codigo,
+                    "nombre": veh.nombre,
+                    "vendedor": _user_display_name(veh.vendedor) if veh.vendedor_id else "Sin asignar",
+                    "estado_codigo": est["codigo"],
+                    "estado_etiqueta": est["etiqueta"],
+                    "estado_color": est["color"],
+                    "ruta_autorizada": est["ruta_autorizada"],
+                }
+            )
+
         return Response(
             {
                 "timestamp": now.isoformat(),
+                "alertas_operativas": alertas_operativas,
+                "flota": flota,
                 "usuarios_en_linea": usuarios_en_linea,
                 "cajas": cajas,
                 "bodega": bodega_info,

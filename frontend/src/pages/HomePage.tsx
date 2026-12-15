@@ -4,6 +4,7 @@ import { Link } from "react-router-dom"
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { CompanyBoard, fechaCorta, type Reporte } from "../components/CompanyBoard.tsx"
+import { LiveOperationsPage } from "./LiveOperationsPage.tsx"
 
 type AlertaSencilloGlobal = {
   turno_id: number
@@ -28,7 +29,8 @@ export function HomePage() {
   const { user, can } = useAuth()
   const seesCompany = can("reportes.finanzas") || can("reportes.operacion") || can("contabilidad.libros")
   const roleCode = user?.role?.code || ""
-  const isGerenciaOrContabilidad = roleCode === "admin" || roleCode === "gerencia" || roleCode === "contador"
+  const isGerenciaMain = Boolean(user?.is_admin || roleCode === "admin" || roleCode === "gerencia")
+  const isGerenciaOrContabilidad = isGerenciaMain || roleCode === "contador"
   const [reporte, setReporte] = useState<Reporte | null>(null)
   const [nuevos, setNuevos] = useState(0)
   const [alertasCaja, setAlertasCaja] = useState<AlertaSencilloGlobal[]>([])
@@ -80,6 +82,10 @@ export function HomePage() {
       cancel = true
     }
   }, [isGerenciaOrContabilidad])
+
+  if (isGerenciaMain) {
+    return <LiveOperationsPage />
+  }
 
   const libro = reporte?.libro
 

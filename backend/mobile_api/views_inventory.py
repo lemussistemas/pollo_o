@@ -30,9 +30,13 @@ from .views_auth import _assigned_vehicle, _require_mobile_access
 
 
 def _serialize_transfer(carga):
+    from productos.views import ensure_niveles_precio
+
+    niveles = ensure_niveles_precio()
     lineas = []
     for line in carga.lineas.select_related("producto__categoria").all():
         despachado, vendido, disponible = en_camion(line)
+        piso = line.producto.calcular_precio_piso(niveles)
         lineas.append(
             {
                 "carga_linea_id": line.id,
@@ -49,7 +53,8 @@ def _serialize_transfer(carga):
                 "vendido": f"{vendido:.3f}",
                 "disponible": f"{disponible:.3f}",
                 "precio_vigente": f"{line.producto.precio_base:.2f}",
-                "precio_minimo": f"{line.producto.precio_piso:.2f}",
+                "precio_minimo": f"{piso:.2f}",
+                "precios_niveles": line.producto.calcular_niveles_protegidos(niveles),
             }
         )
     return {
@@ -118,31 +123,28 @@ class MobileVehicleInventoryView(APIView):
             .first()
             or carga_qs.order_by("-id").first()
         )
+        from productos.views import ensure_niveles_precio
+
+        niveles = ensure_niveles_precio()
         stock_rows = (
             Existencia.objects.filter(cantidad__gt=0, producto__activo=True)
-            .values(
-                "producto_id",
-                "producto__codigo",
-                "producto__nombre",
-                "producto__unidad",
-                "producto__precio_base",
-                "producto__precio_minimo",
-            )
+            .values("producto_id")
             .annotate(disponible=Sum("cantidad"))
-            .order_by("producto__nombre")
         )
+        disp_map = {row["producto_id"]: row["disponible"] for row in stock_rows}
+        prods = Producto.objects.filter(id__in=disp_map.keys()).order_by("nombre")
         bodega_disponible = [
             {
-                "producto_id": row["producto_id"],
-                "codigo": row["producto__codigo"],
-                "descripcion": row["producto__nombre"],
-                "unidad": row["producto__unidad"],
-                "unidad_medida": "LB" if row["producto__unidad"] == "libra" else "UN",
-                "precio_vigente": f"{row['producto__precio_base']:.2f}",
-                "precio_minimo": f"{(row['producto__precio_minimo'] if row['producto__precio_minimo'] and row['producto__precio_minimo'] > 0 else row['producto__precio_base']):.2f}",
-                "disponible_bodega": f"{row['disponible']:.3f}",
+                "producto_id": prod.id,
+                "codigo": prod.codigo,
+                "descripcion": prod.nombre,
+                "unidad": prod.unidad,
+                "unidad_medida": "LB" if prod.unidad == "libra" else "UN",
+                "precio_vigente": f"{prod.precio_base:.2f}",
+                "precio_minimo": f"{prod.calcular_precio_piso(niveles):.2f}",
+                "disponible_bodega": f"{disp_map[prod.id]:.3f}",
             }
-            for row in stock_rows
+            for prod in prods
         ]
         return Response(
             {

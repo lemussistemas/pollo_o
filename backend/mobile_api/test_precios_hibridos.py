@@ -382,3 +382,93 @@ class EsquemaPreciosHibridoTests(TestCase):
         self.assertIn(str(self.cliente_a.id), agrupado)
         self.assertNotIn(str(self.cliente_b.id), agrupado)
         self.assertEqual(agrupado[str(self.cliente_a.id)][str(self.prod_con_min.id)], "90.00")
+
+    def test_estrategia_proteccion_costo_categoria_5_siempre_gana(self):
+        # Caso 1: Producto de margen ajustado (ej. Menudos: venta L 22.00, costo L 18.00, margen mín 5%)
+        # Con -18% ciego sería L 18.04 (0.2% ganancia); con protección, piso = 18 * 1.05 = L 18.90
+        prod_ajustado = Producto.objects.create(
+            codigo="P-300",
+            nombre="Menudos Margen Ajustado",
+            categoria=self.cat,
+            categoria_confirmada=True,
+            unidad="libra",
+            tipo_impuesto="exento",
+            costo_ultimo=Decimal("18.0000"),
+            costo_promedio=Decimal("18.0000"),
+            precio_base=Decimal("22.00"),
+            margen_minimo_porcentaje=Decimal("5.00"),
+            precio_minimo=None,
+            activo=True,
+        )
+        # Caso 2: Producto de buen margen (ej. Choripollo: venta L 40.00, costo L 25.40)
+        # Con -18% Cat 5 = L 32.80 > 25.40 * 1.05 (26.67), habilita negociación real [32.80, 40.00]
+        prod_holgado = Producto.objects.create(
+            codigo="P-400",
+            nombre="Choripollo Buen Margen",
+            categoria=self.cat,
+            categoria_confirmada=True,
+            unidad="libra",
+            tipo_impuesto="exento",
+            costo_ultimo=Decimal("25.4000"),
+            costo_promedio=Decimal("25.4000"),
+            precio_base=Decimal("40.00"),
+            margen_minimo_porcentaje=Decimal("5.00"),
+            precio_minimo=None,
+            activo=True,
+        )
+        for p in (prod_ajustado, prod_holgado):
+            mov = Movimiento.objects.create(
+                tipo=TipoMovimiento.INGRESO,
+                producto=p,
+                cantidad=Decimal("20.000"),
+                costo_unitario=p.costo_ultimo,
+                nota="Ingreso test estrategia costo",
+                creado_por=self.gerencia,
+            )
+            aplicar_movimiento(mov)
+
+        mobile = self._mobile_client("vendedor")
+        res = mobile.get("/api/mobile/v1/products/")
+        self.assertEqual(res.status_code, 200, res.content)
+        by_id = {p["id"]: p for p in res.data["results"]}
+
+        # Menudos: precio_minimo protegido = 18.90 (Cat 5 nunca baja de costo + 5%)
+        m = by_id[prod_ajustado.id]
+        self.assertEqual(m["precio_minimo"], "18.90")
+        cat5_m = next(n for n in m["precios_niveles"] if n["nivel"] == 5)
+        self.assertEqual(cat5_m["precio"], "18.90")
+        self.assertEqual(cat5_m["ganancia_unitaria"], "0.90")
+        self.assertTrue(cat5_m["protegido_por_costo"])
+        # Todas las categorías 1..5 estrictamente decrecientes y todas ganando > 0
+        precios_m = [Decimal(n["precio"]) for n in m["precios_niveles"]]
+        self.assertEqual(precios_m[0], Decimal("22.00"))
+        self.assertEqual(precios_m[-1], Decimal("18.90"))
+        self.assertTrue(all(precios_m[i] > precios_m[i + 1] for i in range(len(precios_m) - 1)))
+        self.assertTrue(all(Decimal(n["ganancia_unitaria"]) >= Decimal("0.90") for n in m["precios_niveles"]))
+
+        # Choripollo: vendedor ahora SÍ tiene margen para negociar hasta L 32.80 (-18%)
+        c = by_id[prod_holgado.id]
+        self.assertEqual(c["precio_minimo"], "32.80")
+        self.assertEqual(c["descuento_maximo_porcentaje"], "18.00")
+        cat5_c = next(n for n in c["precios_niveles"] if n["nivel"] == 5)
+        self.assertEqual(cat5_c["precio"], "32.80")
+        self.assertEqual(cat5_c["ganancia_unitaria"], "7.40")
+
+        # Gerencia NO puede guardar un precio_minimo manual debajo del piso de rentabilidad
+        ger = self._auth_client("gerencia")
+        bad_min = ger.patch(
+            f"/api/productos/{prod_ajustado.id}/",
+            {"precio_minimo": "18.20"},
+            format="json",
+        )
+        self.assertEqual(bad_min.status_code, 400, bad_min.content)
+        # Gerencia SÍ puede editar costo_ultimo y margen_minimo_porcentaje
+        ok_edit = ger.patch(
+            f"/api/productos/{prod_ajustado.id}/",
+            {"costo_ultimo": "19.00", "margen_minimo_porcentaje": "10.00"},
+            format="json",
+        )
+        self.assertEqual(ok_edit.status_code, 200, ok_edit.content)
+        self.assertEqual(ok_edit.data["costo_referencia"], "19.00")
+        self.assertEqual(ok_edit.data["piso_rentabilidad"], "20.90")
+        self.assertEqual(ok_edit.data["precio_piso"], "20.90")

@@ -1,6 +1,8 @@
+import uuid
 from datetime import date
 from decimal import Decimal
 
+from django.db import IntegrityError
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status
@@ -411,8 +413,23 @@ class FacturaListCreateView(APIView):
     def post(self, request):
         if not request.user.has_access("facturacion.pdv", "operate"):
             raise PermissionDenied("No tienes permiso para esta acción.")
+        raw_client_uuid = request.data.get("client_uuid")
+        client_uuid = None
+        if raw_client_uuid not in (None, ""):
+            try:
+                client_uuid = uuid.UUID(str(raw_client_uuid))
+            except (ValueError, TypeError, AttributeError) as exc:
+                raise ValidationError({"client_uuid": "UUID de cliente inválido."}) from exc
+        is_offline_sync = bool(request.data.get("is_offline_sync", False))
         punto = get_object_or_404(PuntoVenta, pk=request.data.get("punto_id"))
         cliente = get_object_or_404(Cliente, pk=request.data.get("cliente_id"))
+        if client_uuid is not None:
+            existing = Factura.objects.filter(client_uuid=client_uuid).first()
+            if existing is not None:
+                return Response(
+                    _dia(punto.id, cliente.id) | {"factura_id": existing.id, "idempotent": True},
+                    status=status.HTTP_200_OK,
+                )
         crudas = request.data.get("lineas")
         pagos = request.data.get("pagos") or []
         if not isinstance(crudas, list) or not isinstance(pagos, list):
@@ -470,7 +487,18 @@ class FacturaListCreateView(APIView):
                 lleva_cai=bool(request.data.get("lleva_cai", False)),
                 desglose_entrada=request.data.get("desglose_entrada"),
                 desglose_salida=request.data.get("desglose_salida"),
+                client_uuid=client_uuid,
+                is_offline_sync=is_offline_sync,
             )
+        except IntegrityError as exc:
+            if client_uuid is not None:
+                existing = Factura.objects.filter(client_uuid=client_uuid).first()
+                if existing is not None:
+                    return Response(
+                        _dia(punto.id, cliente.id) | {"factura_id": existing.id, "idempotent": True},
+                        status=status.HTTP_200_OK,
+                    )
+            raise ValidationError({"detail": "Conflicto de integridad al registrar la factura."}) from exc
         except FacturaError as exc:
             raise ValidationError({"detail": exc.message}) from exc
         return Response(_dia(punto.id, cliente.id) | {"factura_id": factura.id}, status=status.HTTP_201_CREATED)

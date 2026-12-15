@@ -1,4 +1,6 @@
-from django.db import transaction
+import uuid
+
+from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.utils import timezone
 from rest_framework import generics, status
@@ -241,6 +243,18 @@ class MovimientoListCreateView(generics.ListCreateAPIView):
         return MovimientoSerializer
 
     def create(self, request, *args, **kwargs):
+        raw_client_uuid = request.data.get("client_uuid")
+        client_uuid = None
+        if raw_client_uuid not in (None, ""):
+            try:
+                client_uuid = uuid.UUID(str(raw_client_uuid))
+            except (ValueError, TypeError, AttributeError) as exc:
+                raise ValidationError({"client_uuid": "UUID de cliente inválido."}) from exc
+        if client_uuid is not None:
+            existing = Movimiento.objects.select_related("producto", "creado_por").filter(client_uuid=client_uuid).first()
+            if existing is not None:
+                return Response(MovimientoSerializer(existing).data, status=status.HTTP_200_OK)
+
         write = MovimientoWriteSerializer(data=request.data)
         write.is_valid(raise_exception=True)
         tipo = write.validated_data["tipo"]
@@ -254,17 +268,18 @@ class MovimientoListCreateView(generics.ListCreateAPIView):
             exigir_bodega_abierta("registrar ingresos o salidas en bodega")
         except StockError as exc:
             raise ValidationError({"detail": exc.message}) from exc
-        with transaction.atomic():
-            from django.utils import timezone
-            from libros.accounting import PeriodoCerradoError, registrar_trazabilidad, verificar_periodo_abierto
-            from libros.motor_contable import contabilizar_merma
+        try:
+            with transaction.atomic():
+                from django.utils import timezone
+                from libros.accounting import PeriodoCerradoError, registrar_trazabilidad, verificar_periodo_abierto
+                from libros.motor_contable import contabilizar_merma
 
-            try:
-                verificar_periodo_abierto(timezone.localdate(), request.user, "bodega", tipo, "movimiento_bodega")
-            except PeriodoCerradoError as exc:
-                raise ValidationError({"detail": exc.message}) from exc
+                try:
+                    verificar_periodo_abierto(timezone.localdate(), request.user, "bodega", tipo, "movimiento_bodega")
+                except PeriodoCerradoError as exc:
+                    raise ValidationError({"detail": exc.message}) from exc
 
-            movimiento = write.save(creado_por=request.user)
+                movimiento = write.save(creado_por=request.user, client_uuid=client_uuid)
             try:
                 existencia_res = aplicar_movimiento(movimiento)
             except StockError as exc:
@@ -301,6 +316,12 @@ class MovimientoListCreateView(generics.ListCreateAPIView):
                 monto=movimiento.costo_total,
                 origen="WEB",
             )
+        except IntegrityError as exc:
+            if client_uuid is not None:
+                existing = Movimiento.objects.select_related("producto", "creado_por").filter(client_uuid=client_uuid).first()
+                if existing is not None:
+                    return Response(MovimientoSerializer(existing).data, status=status.HTTP_200_OK)
+            raise ValidationError({"detail": "Conflicto de integridad al registrar el movimiento."}) from exc
         movimiento = Movimiento.objects.select_related("producto", "creado_por").get(pk=movimiento.pk)
         return Response(MovimientoSerializer(movimiento).data, status=status.HTTP_201_CREATED)
 

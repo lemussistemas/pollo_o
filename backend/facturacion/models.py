@@ -78,6 +78,7 @@ class TipoPrecioLinea(models.TextChoices):
 class Factura(models.Model):
     codigo = models.CharField("código", max_length=20, unique=True, blank=True)
     mobile_uuid = models.UUIDField("UUID móvil", null=True, blank=True, unique=True)
+    client_uuid = models.UUIDField("UUID cliente", null=True, blank=True, unique=True, db_index=True)
     origen = models.CharField("origen", max_length=16, choices=OrigenFactura.choices, default=OrigenFactura.WEB)
     estado_sincronizacion = models.CharField(
         "estado de sincronización",
@@ -481,6 +482,7 @@ class UmbralDenominacion(models.Model):
 
 
 class MovimientoCaja(models.Model):
+    client_uuid = models.UUIDField("UUID cliente", null=True, blank=True, unique=True, db_index=True)
     turno = models.ForeignKey(TurnoCaja, related_name="movimientos", on_delete=models.CASCADE)
     tipo = models.CharField(
         "tipo",

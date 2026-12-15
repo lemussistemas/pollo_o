@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react"
-import { Navigate } from "react-router-dom"
+import { Link, Navigate } from "react-router-dom"
 
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
@@ -58,8 +58,30 @@ type VendedorVivo = {
   estado_ruta: string
 }
 
+type AlertaOperativa = {
+  id: string
+  severidad: "critica" | "advertencia" | "info" | string
+  titulo: string
+  afecta: string
+  accion_label: string
+  accion_ruta: string
+}
+
+type FlotaViva = {
+  id: number
+  codigo: string
+  nombre: string
+  vendedor: string
+  estado_codigo: string
+  estado_etiqueta: string
+  estado_color: string
+  ruta_autorizada: string
+}
+
 type OperacionVivoPayload = {
   timestamp: string
+  alertas_operativas?: AlertaOperativa[]
+  flota?: FlotaViva[]
   usuarios_en_linea: UsuarioEnLinea[]
   cajas: CajaVivo[]
   bodega: BodegaVivo
@@ -241,21 +263,32 @@ export function LiveOperationsPage() {
   }
 
   const onlineList = operacion?.usuarios_en_linea ?? []
+  const alertas = operacion?.alertas_operativas ?? []
+  const criticas = alertas.filter((a) => a.severidad === "critica")
+  const cajasAbiertas = (operacion?.cajas ?? []).filter((c) => c.estado === "ABIERTA").length
+  const cajasTotal = (operacion?.cajas ?? []).length
+  const flota = operacion?.flota ?? []
 
   return (
     <div className="page">
       <header className="page-head">
         <div>
-          <p className="eyebrow">Gerencia · Monitoreo en tiempo real</p>
-          <h1>Operación en Vivo y Bitácora</h1>
+          <p className="eyebrow">Panel Principal de Gerencia · Monitoreo en tiempo real</p>
+          <h1>Centro de Control Operativo</h1>
           <p className="lede">
-            Estado operativo de cajas, bodega, vendedores en ruta y registro de eventos cada 12 segundos.
+            Estado en vivo de bodega, cajas, flota, vendedores y bloqueos que afectan la operación (actualización cada 12 segundos).
           </p>
         </div>
         <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+          <Link to="/cierre-dia" className="button button-quiet">
+            Cierre del Día
+          </Link>
+          <Link to="/reportes" className="button button-quiet">
+            Reportes
+          </Link>
           {lastUpdated ? (
             <span className="perm-help" style={{ margin: 0 }}>
-              Actualizado: {formatTime(lastUpdated)}
+              {formatTime(lastUpdated)}
             </span>
           ) : null}
           <button
@@ -271,20 +304,267 @@ export function LiveOperationsPage() {
 
       {error ? <p className="error-banner">{error}</p> : null}
 
+      {/* CENTRO DE ALERTAS Y BLOQUEOS OPERATIVOS */}
+      <section className="panel stack" style={{ gap: "0.75rem", marginBottom: "1rem" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem" }}>
+          <div>
+            <h2 style={{ margin: 0, fontSize: "1.05rem" }}>
+              Estado operativo y avisos de acción ({alertas.length})
+            </h2>
+            <p className="perm-help" style={{ margin: "0.15rem 0 0" }}>
+              Detecta de inmediato qué área está cerrada o pendiente y qué procesos están bloqueados.
+            </p>
+          </div>
+          {alertas.length === 0 ? (
+            <StatusBadge label="Operación al día · Sin bloqueos" tone="green" />
+          ) : (
+            <StatusBadge
+              label={criticas.length > 0 ? `${criticas.length} bloqueo(s) crítico(s)` : `${alertas.length} pendiente(s)`}
+              tone="amber"
+            />
+          )}
+        </div>
+
+        {alertas.length === 0 ? (
+          <div
+            style={{
+              padding: "0.75rem 1rem",
+              borderRadius: 8,
+              background: "rgba(22, 163, 74, 0.08)",
+              border: "1px solid rgba(22, 163, 74, 0.3)",
+              color: "#166534",
+              fontSize: "0.9rem",
+            }}
+          >
+            Todas las áreas operativas están habilitadas: Bodega y Cajas activas, sin retornos ni aprobaciones bloqueadas.
+          </div>
+        ) : (
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(290px, 1fr))",
+              gap: "0.75rem",
+            }}
+          >
+            {alertas.map((al) => {
+              const isCrit = al.severidad === "critica"
+              const isWarn = al.severidad === "advertencia"
+              const bg = isCrit ? "rgba(220, 38, 38, 0.07)" : isWarn ? "rgba(217, 119, 6, 0.09)" : "rgba(37, 99, 235, 0.07)"
+              const border = isCrit ? "rgba(220, 38, 38, 0.35)" : isWarn ? "rgba(217, 119, 6, 0.38)" : "rgba(37, 99, 235, 0.3)"
+              const titleColor = isCrit ? "#991b1b" : isWarn ? "#92400e" : "#1e40af"
+              return (
+                <div
+                  key={al.id}
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    justifyContent: "space-between",
+                    gap: "0.6rem",
+                    padding: "0.8rem 0.9rem",
+                    borderRadius: 8,
+                    background: bg,
+                    border: `1px solid ${border}`,
+                  }}
+                >
+                  <div>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem", marginBottom: "0.25rem" }}>
+                      <strong style={{ color: titleColor, fontSize: "0.95rem" }}>{al.titulo}</strong>
+                      <span
+                        className="badge-pill"
+                        style={{
+                          background: "#fff",
+                          color: titleColor,
+                          border: `1px solid ${border}`,
+                          fontSize: "0.7rem",
+                        }}
+                      >
+                        {isCrit ? "BLOQUEA OPERACIÓN" : isWarn ? "ATENCIÓN" : "PENDIENTE"}
+                      </span>
+                    </div>
+                    <p style={{ margin: 0, fontSize: "0.84rem", color: "#334155", lineHeight: 1.35 }}>
+                      {al.afecta}
+                    </p>
+                  </div>
+                  <div>
+                    <Link
+                      to={al.accion_ruta}
+                      className={isCrit ? "button" : "button button-quiet"}
+                      style={{ fontSize: "0.82rem", padding: "0.35rem 0.7rem" }}
+                    >
+                      {al.accion_label} →
+                    </Link>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* BLOQUES PRINCIPALES: BODEGA, CAJAS, FLOTA Y USUARIOS */}
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
+          gridTemplateColumns: "repeat(auto-fit, minmax(290px, 1fr))",
           gap: "1rem",
           marginBottom: "1rem",
         }}
       >
-        {/* Usuarios en línea */}
-        <section className="panel stack" style={{ gap: "0.6rem" }}>
+        {/* Bodega */}
+        <section className="panel stack" style={{ gap: "0.65rem" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <h2 style={{ margin: 0, fontSize: "1rem" }}>
-              Usuarios en línea ahora ({onlineList.length})
-            </h2>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: "0.45rem" }}>
+              <Dot online={Boolean(operacion?.bodega?.conectado)} />
+              <h2 style={{ margin: 0, fontSize: "1rem" }}>Bodega Principal</h2>
+            </span>
+            <StatusBadge
+              label={operacion?.bodega?.estado === "ABIERTA" ? "Bodega Abierta" : "Bodega Cerrada"}
+              tone={operacion?.bodega?.estado === "ABIERTA" ? "green" : "amber"}
+            />
+          </div>
+          {operacion?.bodega?.jornada ? (
+            <p className="perm-help" style={{ margin: 0, fontSize: "0.82rem" }}>
+              Jornada {operacion.bodega.jornada.fecha} · {operacion.bodega.estado === "ABIERTA" ? "Abierta" : "Cerrada"} por{" "}
+              {operacion.bodega.jornada.abierta_por || "Bodega"} ({formatTime(operacion.bodega.jornada.abierta_en)})
+            </p>
+          ) : (
+            <p className="perm-help" style={{ margin: 0, fontSize: "0.82rem", color: "#b45309" }}>
+              Sin jornada abierta hoy: bloquea ingresos, despachos a camiones y retornos.
+            </p>
+          )}
+          <div className="stack" style={{ gap: "0.35rem" }}>
+            {(operacion?.bodega?.usuarios ?? []).map((bu) => (
+              <div key={bu.id} style={{ display: "flex", justifyContent: "space-between", fontSize: "0.85rem" }}>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
+                  <Dot online={bu.conectado} />
+                  <span>{bu.nombre}</span>
+                </span>
+                <span className="perm-help" style={{ margin: 0 }}>
+                  {bu.last_seen_at ? formatTime(bu.last_seen_at) : "Sin conexión"}
+                </span>
+              </div>
+            ))}
+          </div>
+          <div style={{ marginTop: "auto", paddingTop: "0.25rem" }}>
+            <Link to="/bodega" className="button button-quiet" style={{ fontSize: "0.82rem" }}>
+              Ir a Bodega →
+            </Link>
+          </div>
+        </section>
+
+        {/* Cajas */}
+        <section className="panel stack" style={{ gap: "0.65rem" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <h2 style={{ margin: 0, fontSize: "1rem" }}>Cajas ({cajasAbiertas}/{cajasTotal} abiertas)</h2>
+            <StatusBadge
+              label={cajasAbiertas > 0 ? `${cajasAbiertas} activa(s)` : "Todas cerradas"}
+              tone={cajasAbiertas > 0 ? "green" : "amber"}
+            />
+          </div>
+          {(operacion?.cajas ?? []).length === 0 ? (
+            <p className="perm-help" style={{ margin: 0 }}>Sin puntos de venta configurados.</p>
+          ) : (
+            <div className="stack" style={{ gap: "0.45rem" }}>
+              {(operacion?.cajas ?? []).map((c) => (
+                <div
+                  key={c.punto_id}
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "0.5rem",
+                  }}
+                >
+                  <div>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem", fontSize: "0.88rem" }}>
+                      <Dot online={c.conectado} />
+                      <strong>{c.punto_nombre}</strong>
+                    </span>
+                    {c.estado === "ABIERTA" && c.abierta_desde ? (
+                      <p className="perm-help" style={{ margin: "0.05rem 0 0", fontSize: "0.76rem" }}>
+                        {c.usuario_nombre || "Cajero"} · desde {formatTime(c.abierta_desde)}
+                      </p>
+                    ) : null}
+                  </div>
+                  <StatusBadge
+                    label={c.estado === "ABIERTA" ? "Abierta" : "Cerrada"}
+                    tone={c.estado === "ABIERTA" ? "green" : "gray"}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+          <div style={{ marginTop: "auto", paddingTop: "0.25rem" }}>
+            <Link to="/caja" className="button button-quiet" style={{ fontSize: "0.82rem" }}>
+              Ir a Caja y CxC →
+            </Link>
+          </div>
+        </section>
+
+        {/* Flota y Vendedores */}
+        <section className="panel stack" style={{ gap: "0.65rem" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <h2 style={{ margin: 0, fontSize: "1rem" }}>Flota y Vendedores en Ruta</h2>
+            <Link to="/despacho" className="button button-quiet" style={{ fontSize: "0.78rem", padding: "0.2rem 0.5rem" }}>
+              Despacho
+            </Link>
+          </div>
+          {flota.length > 0 ? (
+            <div className="stack" style={{ gap: "0.45rem" }}>
+              {flota.map((f) => {
+                const tone: "green" | "amber" | "blue" | "gray" =
+                  f.estado_color === "green"
+                    ? "green"
+                    : f.estado_color === "blue"
+                      ? "blue"
+                      : f.estado_color === "amber" || f.estado_color === "purple"
+                        ? "amber"
+                        : "gray"
+                return (
+                  <div
+                    key={f.id}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: "0.5rem",
+                    }}
+                  >
+                    <div>
+                      <strong style={{ fontSize: "0.88rem" }}>{f.nombre}</strong>
+                      <div className="perm-help" style={{ margin: 0, fontSize: "0.76rem" }}>
+                        {f.vendedor}
+                      </div>
+                    </div>
+                    <StatusBadge label={f.estado_etiqueta} tone={tone} />
+                  </div>
+                )
+              })}
+            </div>
+          ) : (
+            <div className="stack" style={{ gap: "0.45rem" }}>
+              {(operacion?.vendedores ?? []).map((v) => (
+                <div key={v.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+                  <div>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
+                      <Dot online={v.conectado} />
+                      <strong>{v.nombre}</strong>
+                    </span>
+                    <p className="perm-help" style={{ margin: "0.1rem 0 0", fontSize: "0.76rem" }}>
+                      {v.vehiculo ? `${v.vehiculo} · ` : ""}Sync: {v.ultima_sincronizacion ? formatTime(v.ultima_sincronizacion) : "—"}
+                    </p>
+                  </div>
+                  <StatusBadge label={v.estado_ruta} tone={routeTone(v.estado_ruta)} />
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Usuarios en línea */}
+        <section className="panel stack" style={{ gap: "0.65rem" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <h2 style={{ margin: 0, fontSize: "1rem" }}>Usuarios en línea ({onlineList.length})</h2>
             <Dot online={onlineList.length > 0} />
           </div>
           {onlineList.length === 0 ? (
@@ -299,7 +579,7 @@ export function LiveOperationsPage() {
                     justifyContent: "space-between",
                     alignItems: "center",
                     gap: "0.5rem",
-                    fontSize: "0.88rem",
+                    fontSize: "0.86rem",
                   }}
                 >
                   <span style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
@@ -308,118 +588,6 @@ export function LiveOperationsPage() {
                     <span className="perm-help" style={{ margin: 0 }}>({u.rol_nombre})</span>
                   </span>
                   <span className="perm-help" style={{ margin: 0 }}>{u.estado_operativo}</span>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        {/* Cajas */}
-        <section className="panel stack" style={{ gap: "0.6rem" }}>
-          <h2 style={{ margin: 0, fontSize: "1rem" }}>Cajas</h2>
-          {(operacion?.cajas ?? []).length === 0 ? (
-            <p className="perm-help" style={{ margin: 0 }}>Sin puntos de venta configurados.</p>
-          ) : (
-            <div className="stack" style={{ gap: "0.5rem" }}>
-              {(operacion?.cajas ?? []).map((c) => (
-                <div
-                  key={c.punto_id}
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    gap: "0.5rem",
-                    flexWrap: "wrap",
-                  }}
-                >
-                  <div>
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
-                      <Dot online={c.conectado} />
-                      <strong>{c.punto_nombre}</strong>
-                    </span>
-                    {c.estado === "ABIERTA" && c.abierta_desde ? (
-                      <p className="perm-help" style={{ margin: "0.1rem 0 0 0", fontSize: "0.78rem" }}>
-                        {c.usuario_nombre || "Cajero"} · desde {formatTime(c.abierta_desde)}
-                      </p>
-                    ) : null}
-                  </div>
-                  <StatusBadge
-                    label={c.estado === "ABIERTA" ? "Caja Abierta" : "Caja Cerrada"}
-                    tone={c.estado === "ABIERTA" ? "green" : "gray"}
-                  />
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        {/* Bodega */}
-        <section className="panel stack" style={{ gap: "0.6rem" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: "0.45rem" }}>
-              <Dot online={Boolean(operacion?.bodega?.conectado)} />
-              <h2 style={{ margin: 0, fontSize: "1rem" }}>Bodega</h2>
-            </span>
-            <StatusBadge
-              label={operacion?.bodega?.estado === "ABIERTA" ? "Bodega Abierta" : "Bodega Cerrada"}
-              tone={operacion?.bodega?.estado === "ABIERTA" ? "green" : "gray"}
-            />
-          </div>
-          {operacion?.bodega?.jornada ? (
-            <p className="perm-help" style={{ margin: 0, fontSize: "0.82rem" }}>
-              Jornada {operacion.bodega.jornada.fecha} · Abierta por{" "}
-              {operacion.bodega.jornada.abierta_por || "Bodega"} ({formatTime(operacion.bodega.jornada.abierta_en)})
-            </p>
-          ) : (
-            <p className="perm-help" style={{ margin: 0, fontSize: "0.82rem" }}>
-              No hay jornada de bodega iniciada hoy.
-            </p>
-          )}
-          {(operacion?.bodega?.usuarios ?? []).map((bu) => (
-            <div
-              key={bu.id}
-              style={{ display: "flex", justifyContent: "space-between", fontSize: "0.86rem" }}
-            >
-              <span style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
-                <Dot online={bu.conectado} />
-                <span>{bu.nombre}</span>
-              </span>
-              <span className="perm-help" style={{ margin: 0 }}>
-                {bu.last_seen_at ? formatTime(bu.last_seen_at) : "Sin conexión"}
-              </span>
-            </div>
-          ))}
-        </section>
-
-        {/* Vendedores en Ruta */}
-        <section className="panel stack" style={{ gap: "0.6rem" }}>
-          <h2 style={{ margin: 0, fontSize: "1rem" }}>Vendedores en Ruta</h2>
-          {(operacion?.vendedores ?? []).length === 0 ? (
-            <p className="perm-help" style={{ margin: 0 }}>Sin vendedores activos.</p>
-          ) : (
-            <div className="stack" style={{ gap: "0.5rem" }}>
-              {(operacion?.vendedores ?? []).map((v) => (
-                <div
-                  key={v.id}
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    gap: "0.5rem",
-                    flexWrap: "wrap",
-                  }}
-                >
-                  <div>
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
-                      <Dot online={v.conectado} />
-                      <strong>{v.nombre}</strong>
-                    </span>
-                    <p className="perm-help" style={{ margin: "0.1rem 0 0 0", fontSize: "0.78rem" }}>
-                      {v.vehiculo ? `${v.vehiculo} · ` : ""}Sync:{" "}
-                      {v.ultima_sincronizacion ? formatTime(v.ultima_sincronizacion) : "—"}
-                    </p>
-                  </div>
-                  <StatusBadge label={v.estado_ruta} tone={routeTone(v.estado_ruta)} />
                 </div>
               ))}
             </div>
