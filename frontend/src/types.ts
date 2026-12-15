@@ -400,6 +400,7 @@ export type LoginResponse = {
   access: string
   refresh: string
   user: User
+  replaced_previous_session?: boolean
 }
 
 const RANK: Record<AccessLevel, number> = {

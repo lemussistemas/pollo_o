@@ -2,6 +2,7 @@ import json
 import re
 import urllib.error
 import urllib.request
+import uuid
 
 from django.contrib.auth import authenticate
 from django.core.cache import cache
@@ -72,22 +73,25 @@ class LoginView(APIView):
                 {"detail": "Este usuario no tiene rol. Pide a gerencia que le asigne uno."},
                 status=status.HTTP_403_FORBIDDEN,
             )
-        if has_active_session(user.pk):
+        user = User.objects.with_access().get(pk=user.pk)
+        session_id = str(uuid.uuid4())
+        refresh = RefreshToken.for_user(user)
+        refresh["session_id"] = session_id
+        replaced = register_active_session(
+            user.pk,
+            session_id,
+            str(refresh.get("jti") or ""),
+            refresh.get("exp"),
+        )
+        if replaced:
             registrar_auditoria(
                 usuario=user,
                 modulo="AUTH",
-                accion="LOGIN_BLOQUEADO_SESION_ACTIVA",
-                detalle=f"Intento de doble inicio de sesión bloqueado para '{user.username}' desde IP {ip or 'desconocida'}.",
+                accion="LOGIN_REEMPLAZA_SESION",
+                detalle=f"Inicio de sesión web ({user.username}) reemplazó una sesión anterior desde IP {ip or 'desconocida'}.",
                 referencia=user.username,
                 origen="WEB",
             )
-            return Response(
-                {"detail": "Ya hay una sesión abierta con este usuario. Cierra la sesión anterior antes de iniciar una nueva."},
-                status=status.HTTP_409_CONFLICT,
-            )
-        user = User.objects.with_access().get(pk=user.pk)
-        refresh = RefreshToken.for_user(user)
-        register_active_session(user.pk, str(refresh.get("jti") or ""), refresh.get("exp"))
         registrar_auditoria(
             usuario=user,
             modulo="AUTH",
@@ -101,6 +105,7 @@ class LoginView(APIView):
                 "access": str(refresh.access_token),
                 "refresh": str(refresh),
                 "user": UserSerializer(user).data,
+                "replaced_previous_session": replaced,
             }
         )
 

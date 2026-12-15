@@ -1,7 +1,7 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import type { FormEvent } from "react"
 
-import { ApiError } from "../api.ts"
+import { ApiError, SESSION_REPLACED_NOTICE_KEY } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 
 const PILLARS = [
@@ -47,7 +47,20 @@ export function LoginPage() {
   const [password, setPassword] = useState("")
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState("")
+  const [sessionNotice, setSessionNotice] = useState("")
   const [pending, setPending] = useState(false)
+
+  useEffect(() => {
+    try {
+      const msg = sessionStorage.getItem(SESSION_REPLACED_NOTICE_KEY)
+      if (msg) {
+        setSessionNotice(msg)
+        sessionStorage.removeItem(SESSION_REPLACED_NOTICE_KEY)
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [])
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -191,6 +204,12 @@ export function LoginPage() {
                 </button>
               </div>
             </div>
+
+            {sessionNotice ? (
+              <div className="login-error-alert" role="alert">
+                {sessionNotice}
+              </div>
+            ) : null}
 
             {error ? (
               <div className="login-error-alert" role="alert">

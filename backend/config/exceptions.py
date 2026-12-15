@@ -84,4 +84,6 @@ def custom_exception_handler(exc, context):
         )
 
     response.data = _translate_payload(response.data)
+    if isinstance(response.data, dict) and hasattr(exc, "get_codes") and exc.get_codes() == "SESSION_REPLACED":
+        response.data["code"] = "SESSION_REPLACED"
     return response

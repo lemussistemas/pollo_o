@@ -106,6 +106,9 @@ let refreshPromise: Promise<string | null> | null = null
 
 const NETWORK_ERROR_MSG = "Sin conexión con el servidor. Revisa tu internet e intenta de nuevo."
 const SESSION_EXPIRED_MSG = "Tu sesión venció. Inicia sesión nuevamente."
+export const SESSION_REPLACED_NOTICE_KEY = "pollo_session_replaced_notice"
+const SESSION_REPLACED_MSG =
+  "Tu sesión se cerró automáticamente porque alguien inició sesión en esta cuenta. Si no fuiste tú, avisa al administrador para que revise el acceso y decida si cambiar la contraseña."
 
 function isAuthExcludedPath(path: string): boolean {
   const lower = path.toLowerCase()
@@ -169,6 +172,36 @@ export async function api<T>(path: string, init: RequestInit = {}, _retry = fals
   }
 
   if (response.status === 401 && !_retry && !isAuthExcludedPath(path)) {
+    let raw401Text = ""
+    let data401: unknown = null
+    try {
+      raw401Text = await response.clone().text()
+      data401 = raw401Text ? (JSON.parse(raw401Text) as unknown) : null
+    } catch {
+      data401 = null
+    }
+    const isSessionReplaced =
+      typeof data401 === "object" &&
+      data401 !== null &&
+      "code" in data401 &&
+      (data401 as { code?: unknown }).code === "SESSION_REPLACED"
+
+    if (isSessionReplaced) {
+      clearSession()
+      if (typeof window !== "undefined") {
+        try {
+          sessionStorage.setItem(SESSION_REPLACED_NOTICE_KEY, SESSION_REPLACED_MSG)
+        } catch {
+          // ignore storage errors
+        }
+        window.dispatchEvent(new Event("pollo:unauthorized"))
+        if (window.location.pathname !== "/login") {
+          window.location.assign("/login")
+        }
+      }
+      throw new ApiError(401, SESSION_REPLACED_MSG)
+    }
+
     refreshPromise ??= refreshAccess().finally(() => {
       refreshPromise = null
     })

@@ -15,7 +15,30 @@ class SesionesUsuariosTests(TestCase):
     def tearDown(self):
         cache.clear()
 
-    def test_mismo_usuario_no_puede_iniciar_sesion_dos_veces_sin_cerrar(self):
+    def test_ciclo_login_logout_login_no_reporta_sesion_reemplazada(self):
+        cli = APIClient()
+        res1 = cli.post(
+            "/api/auth/login/",
+            {"username": "facturacion", "password": DEMO_PASSWORD},
+            format="json",
+        )
+        self.assertEqual(res1.status_code, 200, res1.data)
+        self.assertFalse(res1.data["replaced_previous_session"])
+
+        cli.credentials(HTTP_AUTHORIZATION=f"Bearer {res1.data['access']}")
+        res_out = cli.post("/api/auth/logout/", {"refresh": res1.data["refresh"]}, format="json")
+        self.assertEqual(res_out.status_code, 200)
+
+        cli2 = APIClient()
+        res2 = cli2.post(
+            "/api/auth/login/",
+            {"username": "facturacion", "password": DEMO_PASSWORD},
+            format="json",
+        )
+        self.assertEqual(res2.status_code, 200, res2.data)
+        self.assertFalse(res2.data["replaced_previous_session"])
+
+    def test_segundo_login_sin_logout_reemplaza_sesion_y_devuelve_401_session_replaced(self):
         cli1 = APIClient()
         res1 = cli1.post(
             "/api/auth/login/",
@@ -23,38 +46,37 @@ class SesionesUsuariosTests(TestCase):
             format="json",
         )
         self.assertEqual(res1.status_code, 200, res1.data)
+        self.assertFalse(res1.data["replaced_previous_session"])
         access1 = res1.data["access"]
-        refresh1 = res1.data["refresh"]
 
-        # Segundo intento con el mismo usuario mientras la sesión 1 sigue abierta
+        # Segundo login sin haber cerrado la sesión 1
         cli2 = APIClient()
         res2 = cli2.post(
             "/api/auth/login/",
             {"username": "facturacion", "password": DEMO_PASSWORD},
             format="json",
         )
-        self.assertEqual(res2.status_code, 409, res2.data)
-        self.assertIn("ya hay una sesión abierta", res2.data["detail"].lower())
+        self.assertEqual(res2.status_code, 200, res2.data)
+        self.assertTrue(res2.data["replaced_previous_session"])
 
         # Queda registrado en auditoría
         self.assertTrue(
             AuditLog.objects.filter(
-                accion="LOGIN_BLOQUEADO_SESION_ACTIVA",
+                accion="LOGIN_REEMPLAZA_SESION",
                 referencia="facturacion",
             ).exists()
         )
 
-        # Al cerrar la sesión 1, ya puede iniciar sesión nuevamente
+        # La sesión vieja recibe 401 con code="SESSION_REPLACED"
         cli1.credentials(HTTP_AUTHORIZATION=f"Bearer {access1}")
-        res_out = cli1.post("/api/auth/logout/", {"refresh": refresh1}, format="json")
-        self.assertEqual(res_out.status_code, 200)
+        res_old = cli1.get("/api/auth/me/")
+        self.assertEqual(res_old.status_code, 401, res_old.data)
+        self.assertEqual(res_old.data.get("code"), "SESSION_REPLACED")
 
-        res3 = cli2.post(
-            "/api/auth/login/",
-            {"username": "facturacion", "password": DEMO_PASSWORD},
-            format="json",
-        )
-        self.assertEqual(res3.status_code, 200, res3.data)
+        # La sesión nueva sigue funcionando
+        cli2.credentials(HTTP_AUTHORIZATION=f"Bearer {res2.data['access']}")
+        res_new = cli2.get("/api/auth/me/")
+        self.assertEqual(res_new.status_code, 200, res_new.data)
 
     def test_usuarios_distintos_pueden_tener_sesiones_simultaneas(self):
         usuarios = ["admin", "gerencia", "contador", "facturacion", "caja_pulperias", "inventario", "vendedor", "chequeo"]

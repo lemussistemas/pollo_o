@@ -41,13 +41,55 @@ def invalidate_user_tokens(user_id: int) -> None:
     clear_active_session(user_id)
 
 
-def register_active_session(user_id: int, jti: str, exp_ts: int | float | None = None) -> None:
+SESSION_REPLACED_MESSAGE = (
+    "Tu sesión se cerró automáticamente porque se inició sesión en esta cuenta desde otro dispositivo. "
+    "Si no fuiste tú, avisa al administrador para que evalúe cambiar la contraseña."
+)
+
+
+def register_active_session(
+    user_id: int,
+    session_id: str,
+    jti: str = "",
+    exp_ts: int | float | None = None,
+) -> bool:
+    previous = cache.get(f"active_session:{user_id}")
+    replaced = False
+    if isinstance(previous, dict):
+        prev_jti = previous.get("jti")
+        prev_sid = previous.get("session_id")
+        if not (prev_jti and is_token_blacklisted(prev_jti)):
+            replaced = True
+            if prev_sid and prev_sid != session_id:
+                cache.set(f"replaced_session:{prev_sid}", 1, timeout=_revocation_ttl_default())
+
     ttl = _revocation_ttl_default()
     if exp_ts is not None:
         remaining = int(float(exp_ts) - time.time())
         if remaining > 0:
             ttl = remaining
-    cache.set(f"active_session:{user_id}", {"jti": jti, "exp": exp_ts}, timeout=ttl)
+    cache.set(
+        f"active_session:{user_id}",
+        {"session_id": session_id, "jti": jti, "exp": exp_ts},
+        timeout=ttl,
+    )
+    return replaced
+
+
+def is_session_replaced(session_id: str | None) -> bool:
+    if not session_id:
+        return False
+    return bool(cache.get(f"replaced_session:{session_id}"))
+
+
+def is_active_session_mismatch(user_id: int, session_id: str | None) -> bool:
+    if not session_id:
+        return False
+    data = cache.get(f"active_session:{user_id}")
+    if not isinstance(data, dict):
+        return False
+    active_sid = data.get("session_id")
+    return bool(active_sid and active_sid != session_id)
 
 
 def has_active_session(user_id: int) -> bool:
@@ -130,6 +172,9 @@ class PolloJWTAuthentication(JWTAuthentication):
 
     def get_user(self, validated_token):
         user = super().get_user(validated_token)
+        session_id = validated_token.get("session_id")
+        if is_session_replaced(session_id) or is_active_session_mismatch(user.pk, session_id):
+            raise AuthenticationFailed(SESSION_REPLACED_MESSAGE, code="SESSION_REPLACED")
         if is_token_blacklisted(validated_token.get("jti")):
             raise AuthenticationFailed("Tu sesión fue cerrada. Inicia sesión nuevamente.", code="token_revoked")
         if _is_user_token_revoked(user.pk, validated_token.get("iat")):
@@ -155,5 +200,8 @@ def issue_access_from_refresh(raw_refresh: str) -> str:
         raise AuthenticationFailed("Tu usuario está inactivo o no existe. Inicia sesión nuevamente.", code="user_inactive")
     if _is_user_token_revoked(user.pk, refresh.get("iat")):
         raise AuthenticationFailed("Tu sesión fue revocada. Inicia sesión nuevamente.", code="token_revoked")
+    session_id = refresh.get("session_id")
+    if is_session_replaced(session_id) or is_active_session_mismatch(user.pk, session_id):
+        raise AuthenticationFailed(SESSION_REPLACED_MESSAGE, code="SESSION_REPLACED")
 
     return str(refresh.access_token)
