@@ -1,5 +1,7 @@
+from datetime import timedelta
 import json
 import re
+import secrets
 import urllib.error
 import urllib.request
 import uuid
@@ -9,6 +11,7 @@ from django.core.cache import cache
 from django.db import transaction
 from django.db.models import Count, ProtectedError, Q
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework import generics, status
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated
@@ -22,9 +25,11 @@ from .authentication import (
     LoginFailedRateThrottle,
     blacklist_token_jti,
     clear_active_session,
+    get_active_session_id,
     has_active_session,
     invalidate_user_tokens,
     issue_access_from_refresh,
+    mark_session_replaced,
     register_active_session,
 )
 from .catalog import NOMBRE, POLITICA_DEVOLUCION, PUNTOS, VEHICULOS, flujo_for
@@ -36,6 +41,8 @@ from .models import (
     Role,
     RoleCode,
     RolePermission,
+    SessionTakeoverRequest,
+    SessionTakeoverStatus,
     User,
     UserPermission,
 )
@@ -73,25 +80,36 @@ class LoginView(APIView):
                 {"detail": "Este usuario no tiene rol. Pide a gerencia que le asigne uno."},
                 status=status.HTTP_403_FORBIDDEN,
             )
+        if has_active_session(user.pk):
+            old_sid = get_active_session_id(user.pk) or ""
+            takeover = SessionTakeoverRequest.objects.create(
+                user=user,
+                old_session=old_sid,
+                status=SessionTakeoverStatus.PENDING,
+                challenge_token=secrets.token_urlsafe(32),
+                ip_address=ip or "",
+                expires_at=timezone.now() + timedelta(seconds=8),
+            )
+            return Response(
+                {
+                    "status": "TAKEOVER_PENDING",
+                    "request_id": str(takeover.id),
+                    "challenge_token": takeover.challenge_token,
+                    "expires_in": 8,
+                },
+                status=status.HTTP_202_ACCEPTED,
+            )
+
         user = User.objects.with_access().get(pk=user.pk)
         session_id = str(uuid.uuid4())
         refresh = RefreshToken.for_user(user)
         refresh["session_id"] = session_id
-        replaced = register_active_session(
+        register_active_session(
             user.pk,
             session_id,
             str(refresh.get("jti") or ""),
             refresh.get("exp"),
         )
-        if replaced:
-            registrar_auditoria(
-                usuario=user,
-                modulo="AUTH",
-                accion="LOGIN_REEMPLAZA_SESION",
-                detalle=f"Inicio de sesión web ({user.username}) reemplazó una sesión anterior desde IP {ip or 'desconocida'}.",
-                referencia=user.username,
-                origen="WEB",
-            )
         registrar_auditoria(
             usuario=user,
             modulo="AUTH",
@@ -105,9 +123,178 @@ class LoginView(APIView):
                 "access": str(refresh.access_token),
                 "refresh": str(refresh),
                 "user": UserSerializer(user).data,
-                "replaced_previous_session": replaced,
+                "replaced_previous_session": False,
             }
         )
+
+
+class SessionStatusView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        now = timezone.now()
+        req = (
+            SessionTakeoverRequest.objects.filter(
+                user=request.user,
+                status=SessionTakeoverStatus.PENDING,
+                expires_at__gt=now,
+            )
+            .order_by("-created_at")
+            .first()
+        )
+        if req is None:
+            return Response({"pending": False, "request_id": None, "remaining_seconds": 0})
+        remaining = max(1, int((req.expires_at - now).total_seconds() + 0.999))
+        return Response(
+            {
+                "pending": True,
+                "request_id": str(req.id),
+                "remaining_seconds": remaining,
+                "ip_address": req.ip_address,
+            }
+        )
+
+
+class TakeoverRespondView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        action = str(request.data.get("action") or "").strip().upper()
+        if action not in {"KEEP_OLD", "USE_NEW"}:
+            return Response(
+                {"detail": "Acción inválida. Usa KEEP_OLD o USE_NEW."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        with transaction.atomic():
+            req = (
+                SessionTakeoverRequest.objects.select_for_update()
+                .filter(pk=pk, user=request.user)
+                .first()
+            )
+            if req is None:
+                return Response(
+                    {"detail": "Solicitud de sesión no encontrada."},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+
+            if action == "KEEP_OLD":
+                req.status = SessionTakeoverStatus.REJECTED
+                req.save(update_fields=["status"])
+                registrar_auditoria(
+                    usuario=request.user,
+                    modulo="AUTH",
+                    accion="ALERTA_SEGURIDAD_ACCESO_RECHAZADO",
+                    detalle=(
+                        f"Intento de acceso rechazado en la cuenta {request.user.username} "
+                        f"desde {req.ip_address or 'IP desconocida'}. El usuario reportó que no era él."
+                    ),
+                    referencia=request.user.username,
+                    origen="WEB",
+                )
+                return Response(
+                    {
+                        "status": "REJECTED",
+                        "detail": "Sesión mantenida y alerta enviada al administrador.",
+                    }
+                )
+
+            req.status = SessionTakeoverStatus.APPROVED
+            req.save(update_fields=["status"])
+            mark_session_replaced(req.old_session)
+            clear_active_session(request.user.pk)
+            return Response(
+                {
+                    "status": "APPROVED",
+                    "detail": "Sesión anterior cerrada.",
+                }
+            )
+
+
+class TakeoverLoginStatusView(APIView):
+    permission_classes = []
+    authentication_classes = []
+
+    def post(self, request):
+        request_id = str(request.data.get("request_id") or "").strip()
+        challenge_token = str(request.data.get("challenge_token") or "").strip()
+        if not request_id or not challenge_token:
+            return Response(
+                {"detail": "Faltan request_id o challenge_token."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        with transaction.atomic():
+            req = (
+                SessionTakeoverRequest.objects.select_for_update()
+                .filter(pk=request_id, challenge_token=challenge_token)
+                .first()
+            )
+            if req is None:
+                return Response(
+                    {"detail": "Solicitud no encontrada o token inválido."},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+
+            if req.status == SessionTakeoverStatus.REJECTED:
+                return Response(
+                    {
+                        "detail": "La sesión activa rechazó este inicio de sesión y reportó el intento al administrador."
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            now = timezone.now()
+            if req.status == SessionTakeoverStatus.APPROVED or now >= req.expires_at:
+                if req.status == SessionTakeoverStatus.PENDING:
+                    req.status = SessionTakeoverStatus.APPROVED
+                    req.save(update_fields=["status"])
+
+                mark_session_replaced(req.old_session)
+                user = User.objects.with_access().get(pk=req.user_id)
+                session_id = str(uuid.uuid4())
+                refresh = RefreshToken.for_user(user)
+                refresh["session_id"] = session_id
+                register_active_session(
+                    user.pk,
+                    session_id,
+                    str(refresh.get("jti") or ""),
+                    refresh.get("exp"),
+                )
+                registrar_auditoria(
+                    usuario=user,
+                    modulo="AUTH",
+                    accion="LOGIN_REEMPLAZA_SESION",
+                    detalle=f"Inicio de sesión web ({user.username}) reemplazó una sesión anterior desde IP {req.ip_address or 'desconocida'}.",
+                    referencia=user.username,
+                    origen="WEB",
+                )
+                registrar_auditoria(
+                    usuario=user,
+                    modulo="AUTH",
+                    accion="LOGIN",
+                    detalle=f"Inicio de sesión web ({user.username}) desde IP {req.ip_address or 'desconocida'}.",
+                    referencia=user.username,
+                    origen="WEB",
+                )
+                return Response(
+                    {
+                        "access": str(refresh.access_token),
+                        "refresh": str(refresh),
+                        "user": UserSerializer(user).data,
+                        "replaced_previous_session": True,
+                    },
+                    status=status.HTTP_200_OK,
+                )
+
+            remaining = max(1, int((req.expires_at - now).total_seconds() + 0.999))
+            return Response(
+                {
+                    "status": "TAKEOVER_PENDING",
+                    "remaining_seconds": remaining,
+                },
+                status=status.HTTP_202_ACCEPTED,
+            )
 
 
 class ActiveUserTokenRefreshView(APIView):

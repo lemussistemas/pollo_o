@@ -403,6 +403,13 @@ export type LoginResponse = {
   replaced_previous_session?: boolean
 }
 
+export type TakeoverPendingResponse = {
+  status: "TAKEOVER_PENDING"
+  request_id: string
+  challenge_token: string
+  expires_in: number
+}
+
 const RANK: Record<AccessLevel, number> = {
   none: 0,
   view: 1,

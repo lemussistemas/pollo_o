@@ -103,6 +103,20 @@ def has_active_session(user_id: int) -> bool:
     return True
 
 
+def get_active_session_id(user_id: int) -> str | None:
+    if not has_active_session(user_id):
+        return None
+    data = cache.get(f"active_session:{user_id}")
+    if isinstance(data, dict):
+        return data.get("session_id")
+    return None
+
+
+def mark_session_replaced(session_id: str | None) -> None:
+    if session_id:
+        cache.set(f"replaced_session:{session_id}", 1, timeout=_revocation_ttl_default())
+
+
 def clear_active_session(user_id: int) -> None:
     cache.delete(f"active_session:{user_id}")
 

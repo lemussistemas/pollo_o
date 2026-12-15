@@ -1,9 +1,12 @@
+from datetime import timedelta
+
 from django.core.cache import cache
 from django.core.management import call_command
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.test import APIClient
 
-from accounts.models import AuditLog, User
+from accounts.models import AuditLog, SessionTakeoverRequest, User
 from accounts.seed import DEMO_PASSWORD
 
 
@@ -38,7 +41,7 @@ class SesionesUsuariosTests(TestCase):
         self.assertEqual(res2.status_code, 200, res2.data)
         self.assertFalse(res2.data["replaced_previous_session"])
 
-    def test_segundo_login_sin_logout_reemplaza_sesion_y_devuelve_401_session_replaced(self):
+    def test_takeover_keep_old_rechaza_nuevo_login_y_crea_alerta(self):
         cli1 = APIClient()
         res1 = cli1.post(
             "/api/auth/login/",
@@ -46,37 +49,122 @@ class SesionesUsuariosTests(TestCase):
             format="json",
         )
         self.assertEqual(res1.status_code, 200, res1.data)
-        self.assertFalse(res1.data["replaced_previous_session"])
-        access1 = res1.data["access"]
+        cli1.credentials(HTTP_AUTHORIZATION=f"Bearer {res1.data['access']}")
 
-        # Segundo login sin haber cerrado la sesión 1
         cli2 = APIClient()
         res2 = cli2.post(
             "/api/auth/login/",
             {"username": "facturacion", "password": DEMO_PASSWORD},
             format="json",
         )
-        self.assertEqual(res2.status_code, 200, res2.data)
-        self.assertTrue(res2.data["replaced_previous_session"])
+        self.assertEqual(res2.status_code, 202, res2.data)
+        self.assertEqual(res2.data["status"], "TAKEOVER_PENDING")
+        req_id = res2.data["request_id"]
+        challenge = res2.data["challenge_token"]
 
-        # Queda registrado en auditoría
+        # Sesión vieja ve solicitud pendiente
+        status_old = cli1.get("/api/auth/session-status/")
+        self.assertEqual(status_old.status_code, 200)
+        self.assertTrue(status_old.data["pending"])
+        self.assertEqual(status_old.data["request_id"], req_id)
+
+        # Sesión vieja elige KEEP_OLD
+        resp = cli1.post(f"/api/auth/takeover/{req_id}/respond/", {"action": "KEEP_OLD"}, format="json")
+        self.assertEqual(resp.status_code, 200)
+
+        # Sesión nueva recibe 403 Forbidden
+        poll_new = cli2.post(
+            "/api/auth/login/takeover-status/",
+            {"request_id": req_id, "challenge_token": challenge},
+            format="json",
+        )
+        self.assertEqual(poll_new.status_code, 403, poll_new.data)
+
+        # Sesión vieja sigue funcionando
+        self.assertEqual(cli1.get("/api/auth/me/").status_code, 200)
+
+        # Se creó alerta de seguridad para el administrador
         self.assertTrue(
             AuditLog.objects.filter(
-                accion="LOGIN_REEMPLAZA_SESION",
+                accion="ALERTA_SEGURIDAD_ACCESO_RECHAZADO",
                 referencia="facturacion",
             ).exists()
         )
 
-        # La sesión vieja recibe 401 con code="SESSION_REPLACED"
-        cli1.credentials(HTTP_AUTHORIZATION=f"Bearer {access1}")
+    def test_takeover_use_new_aprueba_nuevo_login_y_cierra_viejo(self):
+        cli1 = APIClient()
+        res1 = cli1.post(
+            "/api/auth/login/",
+            {"username": "facturacion", "password": DEMO_PASSWORD},
+            format="json",
+        )
+        self.assertEqual(res1.status_code, 200, res1.data)
+        cli1.credentials(HTTP_AUTHORIZATION=f"Bearer {res1.data['access']}")
+
+        cli2 = APIClient()
+        res2 = cli2.post(
+            "/api/auth/login/",
+            {"username": "facturacion", "password": DEMO_PASSWORD},
+            format="json",
+        )
+        self.assertEqual(res2.status_code, 202, res2.data)
+        req_id = res2.data["request_id"]
+        challenge = res2.data["challenge_token"]
+
+        # Sesión vieja elige USE_NEW
+        resp = cli1.post(f"/api/auth/takeover/{req_id}/respond/", {"action": "USE_NEW"}, format="json")
+        self.assertEqual(resp.status_code, 200)
+
+        # Sesión nueva obtiene JWTs
+        poll_new = cli2.post(
+            "/api/auth/login/takeover-status/",
+            {"request_id": req_id, "challenge_token": challenge},
+            format="json",
+        )
+        self.assertEqual(poll_new.status_code, 200, poll_new.data)
+        self.assertIn("access", poll_new.data)
+
+        # Sesión vieja recibe 401 SESSION_REPLACED
         res_old = cli1.get("/api/auth/me/")
-        self.assertEqual(res_old.status_code, 401, res_old.data)
+        self.assertEqual(res_old.status_code, 401)
         self.assertEqual(res_old.data.get("code"), "SESSION_REPLACED")
 
-        # La sesión nueva sigue funcionando
-        cli2.credentials(HTTP_AUTHORIZATION=f"Bearer {res2.data['access']}")
-        res_new = cli2.get("/api/auth/me/")
-        self.assertEqual(res_new.status_code, 200, res_new.data)
+    def test_takeover_expira_8_segundos_aprueba_nuevo_e_invalida_viejo(self):
+        cli1 = APIClient()
+        res1 = cli1.post(
+            "/api/auth/login/",
+            {"username": "facturacion", "password": DEMO_PASSWORD},
+            format="json",
+        )
+        self.assertEqual(res1.status_code, 200, res1.data)
+        cli1.credentials(HTTP_AUTHORIZATION=f"Bearer {res1.data['access']}")
+
+        cli2 = APIClient()
+        res2 = cli2.post(
+            "/api/auth/login/",
+            {"username": "facturacion", "password": DEMO_PASSWORD},
+            format="json",
+        )
+        self.assertEqual(res2.status_code, 202, res2.data)
+        req_id = res2.data["request_id"]
+        challenge = res2.data["challenge_token"]
+
+        # Simular que ya vencieron los 8 segundos sin respuesta
+        SessionTakeoverRequest.objects.filter(pk=req_id).update(
+            expires_at=timezone.now() - timedelta(seconds=1)
+        )
+
+        poll_new = cli2.post(
+            "/api/auth/login/takeover-status/",
+            {"request_id": req_id, "challenge_token": challenge},
+            format="json",
+        )
+        self.assertEqual(poll_new.status_code, 200, poll_new.data)
+        self.assertIn("access", poll_new.data)
+
+        res_old = cli1.get("/api/auth/me/")
+        self.assertEqual(res_old.status_code, 401)
+        self.assertEqual(res_old.data.get("code"), "SESSION_REPLACED")
 
     def test_usuarios_distintos_pueden_tener_sesiones_simultaneas(self):
         usuarios = ["admin", "gerencia", "contador", "facturacion", "caja_pulperias", "inventario", "vendedor", "chequeo"]

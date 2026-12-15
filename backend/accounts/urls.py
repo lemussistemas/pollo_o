@@ -10,7 +10,10 @@ from .views import (
     MeView,
     RoleListView,
     RolePermissionsUpdateView,
+    SessionStatusView,
     SistemaView,
+    TakeoverLoginStatusView,
+    TakeoverRespondView,
     UserDetailView,
     UserListCreateView,
     UserPermissionsUpdateView,
@@ -18,6 +21,9 @@ from .views import (
 
 urlpatterns = [
     path("auth/login/", LoginView.as_view()),
+    path("auth/login/takeover-status/", TakeoverLoginStatusView.as_view()),
+    path("auth/session-status/", SessionStatusView.as_view()),
+    path("auth/takeover/<uuid:pk>/respond/", TakeoverRespondView.as_view()),
     path("auth/refresh/", ActiveUserTokenRefreshView.as_view()),
     path("auth/logout/", LogoutView.as_view()),
     path("auth/me/", MeView.as_view()),

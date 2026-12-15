@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react"
 import type { FormEvent } from "react"
 
-import { ApiError, SESSION_REPLACED_NOTICE_KEY } from "../api.ts"
+import { ApiError, SESSION_REPLACED_NOTICE_KEY, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import type { LoginResponse, TakeoverPendingResponse } from "../types.ts"
 
 const PILLARS = [
   {
@@ -42,13 +43,18 @@ const PILLARS = [
 ]
 
 export function LoginPage() {
-  const { login } = useAuth()
+  const { login, completeTakeoverLogin } = useAuth()
   const [username, setUsername] = useState("")
   const [password, setPassword] = useState("")
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState("")
   const [sessionNotice, setSessionNotice] = useState("")
   const [pending, setPending] = useState(false)
+  const [takeoverWait, setTakeoverWait] = useState<{
+    requestId: string
+    challengeToken: string
+    remainingSeconds: number
+  } | null>(null)
 
   useEffect(() => {
     try {
@@ -62,12 +68,79 @@ export function LoginPage() {
     }
   }, [])
 
+  const takeoverRequestId = takeoverWait?.requestId ?? null
+  const takeoverChallengeToken = takeoverWait?.challengeToken ?? null
+
+  useEffect(() => {
+    if (!takeoverRequestId) return
+    const tick = window.setInterval(() => {
+      setTakeoverWait((prev) =>
+        prev ? { ...prev, remainingSeconds: Math.max(0, prev.remainingSeconds - 1) } : null,
+      )
+    }, 1000)
+    return () => window.clearInterval(tick)
+  }, [takeoverRequestId])
+
+  useEffect(() => {
+    if (!takeoverRequestId || !takeoverChallengeToken) return
+    let cancelled = false
+    const startedAt = Date.now()
+    const poll = async () => {
+      if (Date.now() - startedAt >= 15000) {
+        if (!cancelled) {
+          setTakeoverWait(null)
+          setError("Tiempo de espera agotado. Intenta iniciar sesión nuevamente.")
+        }
+        return
+      }
+      try {
+        const res = await api<LoginResponse | { status: "TAKEOVER_PENDING"; remaining_seconds: number }>(
+          "/api/auth/login/takeover-status/",
+          {
+            method: "POST",
+            body: JSON.stringify({
+              request_id: takeoverRequestId,
+              challenge_token: takeoverChallengeToken,
+            }),
+          },
+        )
+        if (cancelled) return
+        if ("access" in res && res.access) {
+          setTakeoverWait(null)
+          await completeTakeoverLogin(res)
+        } else if ("remaining_seconds" in res) {
+          setTakeoverWait((prev) =>
+            prev ? { ...prev, remainingSeconds: res.remaining_seconds } : null,
+          )
+        }
+      } catch (err) {
+        if (cancelled) return
+        setTakeoverWait(null)
+        setError(err instanceof ApiError ? err.message : "No se pudo completar el inicio de sesión.")
+      }
+    }
+    const interval = window.setInterval(() => {
+      void poll()
+    }, 1500)
+    return () => {
+      cancelled = true
+      window.clearInterval(interval)
+    }
+  }, [takeoverRequestId, takeoverChallengeToken, completeTakeoverLogin])
+
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setError("")
     setPending(true)
     try {
-      await login(username, password)
+      const pendingTakeover: TakeoverPendingResponse | null = await login(username, password)
+      if (pendingTakeover) {
+        setTakeoverWait({
+          requestId: pendingTakeover.request_id,
+          challengeToken: pendingTakeover.challenge_token,
+          remainingSeconds: pendingTakeover.expires_in,
+        })
+      }
     } catch (cause) {
       setError(cause instanceof ApiError ? cause.message : "No se pudo iniciar sesión.")
     } finally {
@@ -217,7 +290,13 @@ export function LoginPage() {
               </div>
             ) : null}
 
-            <button className="login-submit-btn" type="submit" disabled={pending}>
+            {takeoverWait ? (
+              <div className="notice" role="status" style={{ marginBottom: "0.75rem" }}>
+                Esta cuenta tiene una sesión abierta. Esperando confirmación ({takeoverWait.remainingSeconds}s)...
+              </div>
+            ) : null}
+
+            <button className="login-submit-btn" type="submit" disabled={pending || Boolean(takeoverWait)}>
               {pending ? (
                 <>
                   <span className="login-spinner" aria-hidden="true" />

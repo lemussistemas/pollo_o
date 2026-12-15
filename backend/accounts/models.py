@@ -1,3 +1,5 @@
+import uuid
+
 from django.contrib.auth.models import AbstractUser, UserManager as DjangoUserManager
 from django.db import models
 
@@ -251,3 +253,41 @@ class AuditLog(models.Model):
 
     def __str__(self):
         return f"[{self.modulo}] {self.accion} ({self.origen})"
+
+
+class SessionTakeoverStatus(models.TextChoices):
+    PENDING = "PENDING", "Pendiente"
+    APPROVED = "APPROVED", "Aprobada"
+    REJECTED = "REJECTED", "Rechazada"
+
+
+class SessionTakeoverRequest(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        User,
+        verbose_name="usuario",
+        on_delete=models.CASCADE,
+        related_name="takeover_requests",
+    )
+    old_session = models.CharField("sesión anterior", max_length=64, blank=True)
+    status = models.CharField(
+        "estado",
+        max_length=16,
+        choices=SessionTakeoverStatus.choices,
+        default=SessionTakeoverStatus.PENDING,
+    )
+    challenge_token = models.CharField("token de reto", max_length=128)
+    ip_address = models.CharField("dirección IP", max_length=64, blank=True)
+    created_at = models.DateTimeField("creado en", auto_now_add=True)
+    expires_at = models.DateTimeField("expira en")
+
+    class Meta:
+        verbose_name = "solicitud de reemplazo de sesión"
+        verbose_name_plural = "solicitudes de reemplazo de sesión"
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["user", "status"], name="takeover_user_status_idx"),
+        ]
+
+    def __str__(self):
+        return f"Takeover {self.user.username} ({self.status})"
