@@ -119,6 +119,7 @@ INSTALLED_APPS = [
     "facturacion",
     "rrhh",
     "activos_fijos",
+    "presupuestos",
 ]
 
 MIDDLEWARE = [

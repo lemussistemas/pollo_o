@@ -492,3 +492,196 @@ export function fetchReporteCostosMantenimiento(params: {
     `/distribucion/mantenimiento/reporte-costos/${qs ? `?${qs}` : ""}`
   )
 }
+
+export interface CuentaContablePresupuestoOpt {
+  id: number
+  codigo: string
+  nombre: string
+  tipo: string
+  naturaleza: string
+}
+
+export interface PresupuestoLineaItem {
+  id: number
+  cuenta_contable: number
+  cuenta_codigo: string
+  cuenta_nombre: string
+  cuenta_tipo: string
+  mes: number
+  monto_presupuestado: string
+  notas: string
+}
+
+export interface PresupuestoAnualItem {
+  id: number
+  anio: number
+  nombre: string
+  version: number
+  estado: "borrador" | "aprobado" | "cerrado"
+  estado_label: string
+  notas: string
+  version_origen: number | null
+  creado_por_nombre: string
+  aprobado_por_nombre: string
+  aprobado_en: string | null
+  creado_en: string
+  actualizado_en: string
+  lineas?: PresupuestoLineaItem[]
+}
+
+export interface PresupuestosListResponse {
+  presupuestos: PresupuestoAnualItem[]
+  cuentas_contables: CuentaContablePresupuestoOpt[]
+}
+
+export interface ComparativoMesItem {
+  mes: number
+  mes_nombre: string
+  presupuestado: string
+  real: string
+  variacion_monto: string
+  variacion_porcentaje: string
+}
+
+export interface ComparativoCuentaItem {
+  cuenta_id: number
+  cuenta_codigo: string
+  cuenta_nombre: string
+  tipo: string
+  naturaleza: string
+  presupuestado: string
+  real: string
+  variacion_monto: string
+  variacion_porcentaje: string
+  semaforo: "verde" | "amarillo" | "rojo"
+  meses: ComparativoMesItem[]
+}
+
+export interface PresupuestoComparativoResponse {
+  presupuesto: {
+    id: number
+    anio: number
+    nombre: string
+    version: number
+    estado: string
+  }
+  filtros: {
+    mes_desde: number
+    mes_hasta: number
+    tipo_cuenta: string | null
+  }
+  totales: {
+    presupuestado: string
+    real: string
+    variacion_monto: string
+    variacion_porcentaje: string
+    ejecucion_porcentaje: string
+  }
+  por_mes: ComparativoMesItem[]
+  por_cuenta: ComparativoCuentaItem[]
+}
+
+export interface FlujoCajaProyectadoResponse {
+  anio: number
+  mes: number
+  mes_nombre: string
+  presupuesto: {
+    id: number
+    anio: number
+    nombre: string
+    version: number
+    estado: string
+  } | null
+  totales: {
+    entradas_cxc_total: string
+    salidas_cxp_programadas_total: string
+    gastos_presupuestados_total: string
+    flujo_neto_proyectado: string
+  }
+  cxc_detalle: Array<{
+    factura_id: number
+    codigo: string
+    cliente_nombre: string
+    fecha: string
+    fecha_vencimiento: string
+    saldo_pendiente: string
+  }>
+  cxp_detalle: Array<{
+    programacion_id: number
+    codigo: string
+    fecha_programada: string
+    estado: string
+    estado_label: string
+    forma_pago: string
+    monto_total: string
+    nota: string
+  }>
+  gastos_detalle: Array<{
+    cuenta_id: number
+    cuenta_codigo: string
+    cuenta_nombre: string
+    tipo: string
+    monto_presupuestado: string
+  }>
+}
+
+export function fetchPresupuestos(anio?: number) {
+  const qs = anio ? `?anio=${anio}` : ""
+  return api<PresupuestosListResponse>(`/presupuestos/${qs}`)
+}
+
+export function fetchPresupuestoDetalle(id: number) {
+  return api<PresupuestoAnualItem>(`/presupuestos/${id}/`)
+}
+
+export function crearPresupuesto(payload: { anio: number; nombre: string; notas?: string }) {
+  return api<PresupuestoAnualItem>("/presupuestos/", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export function actualizarPresupuesto(
+  id: number,
+  payload: Partial<{ nombre: string; notas: string; estado: "borrador" | "aprobado" | "cerrado" }>
+) {
+  return api<PresupuestoAnualItem>(`/presupuestos/${id}/`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  })
+}
+
+export function guardarLineasPresupuesto(
+  id: number,
+  lineas: Array<{ cuenta_contable: number; mes: number; monto_presupuestado: string; notas?: string }>
+) {
+  return api<PresupuestoAnualItem>(`/presupuestos/${id}/lineas/`, {
+    method: "POST",
+    body: JSON.stringify({ lineas }),
+  })
+}
+
+export function clonarPresupuestoVersion(id: number, nombre?: string) {
+  return api<PresupuestoAnualItem>(`/presupuestos/${id}/clonar/`, {
+    method: "POST",
+    body: JSON.stringify(nombre ? { nombre } : {}),
+  })
+}
+
+export function fetchComparativoPresupuesto(
+  id: number,
+  params?: { mes_desde?: number; mes_hasta?: number; tipo_cuenta?: string }
+) {
+  const sp = new URLSearchParams()
+  if (params?.mes_desde) sp.set("mes_desde", String(params.mes_desde))
+  if (params?.mes_hasta) sp.set("mes_hasta", String(params.mes_hasta))
+  if (params?.tipo_cuenta) sp.set("tipo_cuenta", params.tipo_cuenta)
+  const qs = sp.toString()
+  return api<PresupuestoComparativoResponse>(`/presupuestos/${id}/comparativo/${qs ? `?${qs}` : ""}`)
+}
+
+export function fetchFlujoCajaProyectado(params: { anio: number; mes: number; presupuesto_id?: number }) {
+  const sp = new URLSearchParams({ anio: String(params.anio), mes: String(params.mes) })
+  if (params.presupuesto_id) sp.set("presupuesto_id", String(params.presupuesto_id))
+  return api<FlujoCajaProyectadoResponse>(`/presupuestos/flujo-proyectado/?${sp.toString()}`)
+}

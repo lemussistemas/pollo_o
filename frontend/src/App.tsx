@@ -34,6 +34,9 @@ const ActivosFijosPage = lazy(() =>
 const MantenimientoFlotaPage = lazy(() =>
   import("./pages/MantenimientoFlotaPage.tsx").then((m) => ({ default: m.MantenimientoFlotaPage })),
 )
+const PresupuestosPage = lazy(() =>
+  import("./pages/PresupuestosPage.tsx").then((m) => ({ default: m.PresupuestosPage })),
+)
 
 function RequireAuth() {
   const { user, ready } = useAuth()
@@ -102,6 +105,14 @@ export function App() {
             element={
               <Suspense fallback={<p className="boot">Cargando Mantenimiento de Flota…</p>}>
                 <MantenimientoFlotaPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="/presupuestos"
+            element={
+              <Suspense fallback={<p className="boot">Cargando Presupuestos…</p>}>
+                <PresupuestosPage />
               </Suspense>
             }
           />

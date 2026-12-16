@@ -377,6 +377,12 @@ export function Shell() {
                   <span className="nav-text">Activos Fijos</span>
                 </NavLink>
               ) : null}
+              {seesBooks || isGerencia ? (
+                <NavLink to="/presupuestos" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
+                  <NavIcon>{ICONS.books}</NavIcon>
+                  <span className="nav-text">Presupuestos</span>
+                </NavLink>
+              ) : null}
               {seesReports ? (
                 <NavLink to="/reportes" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
                   <NavIcon>{ICONS.reports}</NavIcon>
