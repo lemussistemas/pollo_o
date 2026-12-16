@@ -1,5 +1,9 @@
 from django.urls import path
 
+from .gastos_ruta_views import (
+    GastoDirectoRutaDetailView,
+    GastoDirectoRutaListCreateView,
+)
 from .liquidacion_views import (
     CargaLiquidarView,
     GerenciaPendientesView,
@@ -86,4 +90,6 @@ urlpatterns = [
     path("distribucion/mantenimiento/ordenes/", OrdenMantenimientoListCreateView.as_view(), name="distribucion-mantenimiento-ordenes"),
     path("distribucion/mantenimiento/ordenes/<int:pk>/", OrdenMantenimientoDetailView.as_view(), name="distribucion-mantenimiento-orden-detail"),
     path("distribucion/mantenimiento/reporte-costos/", ReporteCostosMantenimientoView.as_view(), name="distribucion-mantenimiento-reporte-costos"),
+    path("distribucion/gastos-ruta/", GastoDirectoRutaListCreateView.as_view(), name="distribucion-gastos-ruta"),
+    path("distribucion/gastos-ruta/<int:pk>/", GastoDirectoRutaDetailView.as_view(), name="distribucion-gasto-ruta-detail"),
 ]

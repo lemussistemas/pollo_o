@@ -685,3 +685,237 @@ export function fetchFlujoCajaProyectado(params: { anio: number; mes: number; pr
   if (params.presupuesto_id) sp.set("presupuesto_id", String(params.presupuesto_id))
   return api<FlujoCajaProyectadoResponse>(`/presupuestos/flujo-proyectado/?${sp.toString()}`)
 }
+
+// --- Módulo 18: Rentabilidad y Costos de Operación ---
+
+export type RentabilidadFiltrosParams = {
+  desde?: string
+  hasta?: string
+  mes?: string
+  zona?: string
+  bodega?: string
+  vendedor?: string
+  ruta?: string
+  punto?: string
+}
+
+export type RentabilidadKpis = {
+  facturas_count: number
+  ventas_netas: string
+  costo_ventas: string
+  descuentos_cedidos: string
+  descuentos_precio_especial: string
+  margen_bruto: string
+  margen_bruto_porcentaje: string
+  gastos_directos_ruta: string
+  margen_operativo: string
+  margen_operativo_porcentaje: string
+  costo_mermas: string
+  porcentaje_utilidad_perdida_merma: string
+  utilidad_bruta_post_mermas: string
+}
+
+export type RentabilidadProductoRow = {
+  producto_id: number
+  codigo: string
+  nombre: string
+  categoria: string
+  unidad: string
+  unidades_vendidas: string
+  ventas_netas: string
+  costo_ventas: string
+  descuentos_cedidos: string
+  margen_bruto: string
+  margen_porcentaje: string
+  lineas_count: number
+}
+
+export type RentabilidadClienteRow = {
+  cliente_id: number
+  codigo: string
+  nombre: string
+  zona: string
+  ruta: string
+  categoria_precio: number
+  facturas_count: number
+  venta_lista: string
+  descuento_precio_especial: string
+  descuento_manual: string
+  descuentos_cedidos: string
+  ventas_netas: string
+  costo_ventas: string
+  margen_bruto: string
+  margen_porcentaje: string
+}
+
+export type RentabilidadRutaRow = {
+  ruta_codigo: string
+  ruta_nombre: string
+  vendedor_id: number | null
+  vendedor_nombre: string
+  facturas_count: number
+  unidades_vendidas: string
+  ventas_netas: string
+  costo_ventas: string
+  descuentos_cedidos: string
+  margen_bruto: string
+  margen_bruto_porcentaje: string
+  gastos_directos: string
+  gastos_count: number
+  margen_operativo: string
+  margen_operativo_porcentaje: string
+}
+
+export type RentabilidadPuntoVentaRow = {
+  punto_id: number
+  codigo: string
+  nombre: string
+  turnos_caja_count: number
+  facturas_count: number
+  unidades_vendidas: string
+  ventas_netas: string
+  costo_ventas: string
+  descuentos_cedidos: string
+  margen_bruto: string
+  margen_porcentaje: string
+}
+
+export type RentabilidadMermaProductoRow = {
+  producto_id: number
+  codigo: string
+  nombre: string
+  unidad: string
+  cantidad_merma: string
+  costo_merma: string
+  margen_bruto_producto: string
+  pct_utilidad_producto_perdida: string
+  pct_utilidad_total_perdida: string
+  pct_del_total_merma: string
+  movimientos_count: number
+}
+
+export type RentabilidadMermaBodegaRow = {
+  ubicacion_id: number
+  ubicacion_nombre: string
+  ubicacion_tipo: string
+  cantidad_merma: string
+  costo_merma: string
+  pct_utilidad_total_perdida: string
+  pct_del_total_merma: string
+  movimientos_count: number
+}
+
+export type RentabilidadMermaMovimiento = {
+  fecha: string
+  documento: string
+  origen: string
+  producto_codigo: string
+  producto_nombre: string
+  unidad: string
+  ubicacion_nombre: string
+  cantidad: string
+  costo_total: string
+  nota: string
+}
+
+export type RentabilidadImpactoMermas = {
+  resumen: {
+    utilidad_bruta_total: string
+    costo_total_mermas: string
+    cantidad_total_mermas: string
+    porcentaje_utilidad_perdida: string
+    utilidad_bruta_post_mermas: string
+    movimientos_count: number
+  }
+  por_producto: RentabilidadMermaProductoRow[]
+  por_bodega: RentabilidadMermaBodegaRow[]
+  movimientos: RentabilidadMermaMovimiento[]
+}
+
+export type GastoDirectoRutaItem = {
+  id: number
+  fecha: string
+  tipo: string
+  tipo_label: string
+  monto: string
+  ruta_codigo: string
+  vehiculo_id: number | null
+  vehiculo_nombre: string
+  vendedor_id: number | null
+  vendedor_nombre: string
+  carga_id: number | null
+  comprobante_ref: string
+  observaciones: string
+}
+
+export type RentabilidadCatalogos = {
+  zonas: Array<{ codigo: string; nombre: string }>
+  bodegas: Array<{ id: number; codigo: string; nombre: string; tipo: string }>
+  vendedores: Array<{ id: number; nombre: string; username: string }>
+  rutas: Array<{ id: number; codigo: string; nombre: string }>
+  vehiculos: Array<{ id: number; codigo: string; nombre: string; ruta_predeterminada: string; vendedor_id: number | null }>
+  cargas_recientes: Array<{ id: number; fecha: string; vehiculo_id: number; vehiculo_nombre: string; ruta_autorizada: string }>
+}
+
+export type RentabilidadResumenResponse = {
+  filtros_aplicados: {
+    desde: string
+    hasta: string
+    mes: string
+    zona: string
+    bodega: number | null
+    vendedor: number | null
+    ruta: string
+    punto: number | null
+  }
+  kpis: RentabilidadKpis
+  por_producto: RentabilidadProductoRow[]
+  por_cliente: RentabilidadClienteRow[]
+  por_ruta: RentabilidadRutaRow[]
+  por_punto_venta: RentabilidadPuntoVentaRow[]
+  impacto_mermas: RentabilidadImpactoMermas
+  gastos_directos_detalle: GastoDirectoRutaItem[]
+  catalogos: RentabilidadCatalogos
+}
+
+function buildRentabilidadQuery(params?: RentabilidadFiltrosParams): string {
+  if (!params) return ""
+  const sp = new URLSearchParams()
+  if (params.desde) sp.set("desde", params.desde)
+  if (params.hasta) sp.set("hasta", params.hasta)
+  if (params.mes) sp.set("mes", params.mes)
+  if (params.zona) sp.set("zona", params.zona)
+  if (params.bodega) sp.set("bodega", params.bodega)
+  if (params.vendedor) sp.set("vendedor", params.vendedor)
+  if (params.ruta) sp.set("ruta", params.ruta)
+  if (params.punto) sp.set("punto", params.punto)
+  const qs = sp.toString()
+  return qs ? `?${qs}` : ""
+}
+
+export function fetchRentabilidadResumen(params?: RentabilidadFiltrosParams) {
+  return api<RentabilidadResumenResponse>(`/rentabilidad/resumen/${buildRentabilidadQuery(params)}`)
+}
+
+export function crearGastoDirectoRuta(payload: {
+  carga?: number | null
+  vehiculo?: number | null
+  ruta_codigo?: string
+  vendedor?: number | null
+  fecha: string
+  tipo: string
+  monto: string
+  comprobante_ref?: string
+  observaciones?: string
+}) {
+  return api<GastoDirectoRutaItem>("/distribucion/gastos-ruta/", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export function eliminarGastoDirectoRuta(id: number) {
+  return api<void>(`/distribucion/gastos-ruta/${id}/`, {
+    method: "DELETE",
+  })
+}

@@ -775,3 +775,94 @@ class OrdenMantenimiento(models.Model):
 
     def __str__(self):
         return f"OM-{self.id or 'nuevo'} · {self.vehiculo} ({self.get_estado_display()})"
+
+
+class TipoGastoRuta(models.TextChoices):
+    COMBUSTIBLE = "combustible", "Combustible"
+    VIATICOS = "viaticos", "Viáticos"
+    PEAJE = "peaje", "Peaje"
+    HIELO = "hielo", "Hielo"
+    REPARACION_MENOR = "reparacion_menor", "Reparación menor"
+    OTRO = "otro", "Otro"
+
+
+class GastoDirectoRuta(models.Model):
+    carga = models.ForeignKey(
+        Carga,
+        verbose_name="carga / jornada",
+        related_name="gastos_directos",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    vehiculo = models.ForeignKey(
+        Vehiculo,
+        verbose_name="vehículo",
+        related_name="gastos_directos",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+    )
+    ruta = models.ForeignKey(
+        Ruta,
+        verbose_name="ruta",
+        related_name="gastos_directos",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    ruta_codigo = models.CharField("código de ruta", max_length=32, blank=True, default="", db_index=True)
+    vendedor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        verbose_name="vendedor",
+        related_name="gastos_directos_ruta",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    fecha = models.DateField("fecha", default=timezone.localdate, db_index=True)
+    tipo = models.CharField(
+        "tipo de gasto",
+        max_length=24,
+        choices=TipoGastoRuta.choices,
+        default=TipoGastoRuta.COMBUSTIBLE,
+    )
+    monto = models.DecimalField("monto", max_digits=14, decimal_places=2)
+    comprobante_ref = models.CharField("comprobante / referencia", max_length=80, blank=True, default="")
+    observaciones = models.TextField("observaciones", blank=True, default="")
+    registrado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        verbose_name="registrado por",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="gastos_ruta_registrados",
+    )
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+
+    class Meta:
+        ordering = ["-fecha", "-id"]
+        verbose_name = "gasto directo de ruta"
+        verbose_name_plural = "gastos directos de ruta"
+
+    def save(self, *args, **kwargs):
+        if self.carga_id and not self.vehiculo_id:
+            self.vehiculo = self.carga.vehiculo
+        if self.vehiculo_id and not self.vendedor_id and self.vehiculo.vendedor_id:
+            self.vendedor_id = self.vehiculo.vendedor_id
+        if not (self.ruta_codigo or "").strip():
+            resolved = ""
+            if self.ruta_id and self.ruta.codigo:
+                resolved = self.ruta.codigo
+            elif self.carga_id and self.carga.ruta_autorizada:
+                resolved = self.carga.ruta_autorizada
+            elif self.vehiculo_id and self.vehiculo.ruta_predeterminada:
+                resolved = self.vehiculo.ruta_predeterminada
+            self.ruta_codigo = (resolved or "").strip().lower()
+        else:
+            self.ruta_codigo = self.ruta_codigo.strip().lower()
+        self.comprobante_ref = (self.comprobante_ref or "").strip()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.fecha} · {self.get_tipo_display()} · L {self.monto:.2f}"

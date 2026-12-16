@@ -27,6 +27,14 @@ from .kardex_views import (
     KardexValorizadoExcelView,
     KardexValorizadoListView,
 )
+from .rentabilidad_views import (
+    RentabilidadImpactoMermasView,
+    RentabilidadPorClienteView,
+    RentabilidadPorProductoView,
+    RentabilidadPorPuntoVentaView,
+    RentabilidadPorRutaView,
+    RentabilidadResumenView,
+)
 from .views import (
     CierreListView,
     DocumentoExcelView,
@@ -68,4 +76,10 @@ urlpatterns = [
     path("contabilidad/balance-general/", BalanceGeneralView.as_view(), name="contabilidad-balance-general"),
     path("contabilidad/libro-ventas-sar/", LibroVentasSarView.as_view(), name="contabilidad-libro-ventas-sar"),
     path("contabilidad/libro-compras-sar/", LibroComprasSarView.as_view(), name="contabilidad-libro-compras-sar"),
+    path("rentabilidad/resumen/", RentabilidadResumenView.as_view(), name="rentabilidad-resumen"),
+    path("rentabilidad/por-producto/", RentabilidadPorProductoView.as_view(), name="rentabilidad-por-producto"),
+    path("rentabilidad/por-cliente/", RentabilidadPorClienteView.as_view(), name="rentabilidad-por-cliente"),
+    path("rentabilidad/por-ruta/", RentabilidadPorRutaView.as_view(), name="rentabilidad-por-ruta"),
+    path("rentabilidad/por-punto-venta/", RentabilidadPorPuntoVentaView.as_view(), name="rentabilidad-por-punto-venta"),
+    path("rentabilidad/impacto-mermas/", RentabilidadImpactoMermasView.as_view(), name="rentabilidad-impacto-mermas"),
 ]

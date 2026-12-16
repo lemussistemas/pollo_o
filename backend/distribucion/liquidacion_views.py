@@ -68,6 +68,20 @@ class CargaLiquidarView(APIView):
         )
         ef_esp, tr_esp, num_fac = _resumen_monetario_carga(carga)
         liq = getattr(carga, "liquidacion", None)
+        gastos_qs = carga.gastos_directos.select_related("registrado_por").order_by("id")
+        gastos_total = sum((g.monto for g in gastos_qs), Decimal("0.00"))
+        gastos_list = [
+            {
+                "id": g.id,
+                "fecha": g.fecha.isoformat(),
+                "tipo": g.tipo,
+                "tipo_label": g.get_tipo_display(),
+                "monto": f"{g.monto:.2f}",
+                "comprobante_ref": g.comprobante_ref,
+                "observaciones": g.observaciones,
+            }
+            for g in gastos_qs
+        ]
         return Response(
             {
                 "carga_id": carga.id,
@@ -78,6 +92,8 @@ class CargaLiquidarView(APIView):
                 "efectivo_esperado": f"{ef_esp:.2f}",
                 "transferencias_esperadas": f"{tr_esp:.2f}",
                 "total_esperado": f"{(ef_esp + tr_esp):.2f}",
+                "gastos_directos_total": f"{gastos_total:.2f}",
+                "gastos_directos": gastos_list,
                 "liquidacion": (
                     {
                         "id": liq.id,

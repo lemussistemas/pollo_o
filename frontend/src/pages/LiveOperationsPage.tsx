@@ -335,6 +335,9 @@ export function LiveOperationsPage() {
               {formatTime(lastUpdated)}
             </span>
           ) : null}
+          <Link to="/rentabilidad" className="button button-quiet">
+            Rentabilidad y Costos
+          </Link>
           <button
             type="button"
             className="button"

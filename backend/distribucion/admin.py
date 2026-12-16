@@ -5,6 +5,7 @@ from .models import (
     CargaLinea,
     Despacho,
     DespachoLinea,
+    GastoDirectoRuta,
     OrdenMantenimiento,
     PlanMantenimientoPreventivo,
     RegistroKilometraje,
@@ -68,3 +69,10 @@ class PlanMantenimientoPreventivoAdmin(admin.ModelAdmin):
 class OrdenMantenimientoAdmin(admin.ModelAdmin):
     list_display = ("id", "vehiculo", "tipo", "estado", "fecha_ingreso", "costo_total")
     list_filter = ("estado", "tipo", "vehiculo")
+
+
+@admin.register(GastoDirectoRuta)
+class GastoDirectoRutaAdmin(admin.ModelAdmin):
+    list_display = ("fecha", "tipo", "monto", "vehiculo", "ruta_codigo", "vendedor", "carga", "comprobante_ref")
+    list_filter = ("tipo", "vehiculo", "ruta_codigo")
+    search_fields = ("comprobante_ref", "observaciones", "ruta_codigo")
