@@ -8,10 +8,25 @@ from rest_framework.test import APIClient
 
 from accounts.models import Role, RoleCode
 
-from .models import ConfiguracionRRHH, Empleado, EstadoVacacion, Vacacion
+from .models import (
+    ConfiguracionRRHH,
+    Empleado,
+    EstadoPlanilla,
+    EstadoVacacion,
+    NovedadPlanilla,
+    Planilla,
+    TipoNovedad,
+    Vacacion,
+)
 from .services import (
     calcular_antiguedad,
     calcular_cesantia_referencial,
+    calcular_ihss,
+    calcular_infop,
+    calcular_isr_mensual,
+    calcular_monto_horas_extra,
+    calcular_prestacion_anual,
+    calcular_rap,
     dias_vacaciones_segun_antiguedad,
 )
 from .views import obtener_dashboard_rrhh
@@ -298,3 +313,202 @@ class RrhhApiPermissionsTests(TestCase):
         )
         self.assertEqual(res_cfg.status_code, status.HTTP_200_OK)
         self.assertEqual(ConfiguracionRRHH.get_solo().tope_cesantia_meses, Decimal("15.00"))
+
+
+class PlanillaHondurasCalculosTests(TestCase):
+    def setUp(self):
+        self.config = ConfiguracionRRHH.get_solo()
+
+    def test_horas_extra_diurna_mixta_nocturna_y_personalizada(self):
+        # Sueldo 24,000 / 240h = L 100/hora
+        sueldo = Decimal("24000.00")
+        self.assertEqual(
+            calcular_monto_horas_extra(sueldo, TipoNovedad.HORAS_EXTRA_DIURNA, Decimal("4.00"), self.config),
+            Decimal("500.00"),  # 4 * 100 * 1.25
+        )
+        self.assertEqual(
+            calcular_monto_horas_extra(sueldo, TipoNovedad.HORAS_EXTRA_MIXTA, Decimal("4.00"), self.config),
+            Decimal("600.00"),  # 4 * 100 * 1.50
+        )
+        self.assertEqual(
+            calcular_monto_horas_extra(sueldo, TipoNovedad.HORAS_EXTRA_NOCTURNA, Decimal("4.00"), self.config),
+            Decimal("700.00"),  # 4 * 100 * 1.75
+        )
+
+    def test_ihss_rap_infop_con_techo_y_excedente(self):
+        # Sueldo 10,000 (debajo de techo IHSS 11,903.13)
+        ihss_bajo = calcular_ihss(Decimal("10000.00"), self.config)
+        self.assertEqual(ihss_bajo["laboral"], Decimal("500.00"))
+        self.assertEqual(ihss_bajo["patronal"], Decimal("850.00"))
+
+        # Sueldo 20,000 (aplica techo IHSS 11,903.13)
+        ihss_alto = calcular_ihss(Decimal("20000.00"), self.config)
+        self.assertEqual(ihss_alto["base_mensual"], Decimal("11903.13"))
+        self.assertEqual(ihss_alto["laboral"], Decimal("595.16"))
+        self.assertEqual(ihss_alto["patronal"], Decimal("1011.77"))
+
+        # RAP sobre sueldo total (default)
+        rap_total = calcular_rap(Decimal("20000.00"), self.config)
+        self.assertEqual(rap_total["laboral"], Decimal("300.00"))
+        self.assertEqual(rap_total["patronal"], Decimal("300.00"))
+
+        # RAP sobre excedente IHSS
+        self.config.rap_aplicar_sobre_excedente_ihss = True
+        self.config.save()
+        rap_exc = calcular_rap(Decimal("20000.00"), self.config)
+        # Excedente = 20000 - 11903.13 = 8096.87 * 1.5% = 121.45
+        self.assertEqual(rap_exc["laboral"], Decimal("121.45"))
+
+        # INFOP 1%
+        self.assertEqual(calcular_infop(Decimal("20000.00"), self.config), Decimal("200.00"))
+
+    def test_isr_tabla_progresiva_exento_y_gravado(self):
+        # Sueldo 15,000/mes -> 180,000/año -> exento
+        isr_exento = calcular_isr_mensual(Decimal("15000.00"), Decimal("595.16"), Decimal("225.00"), self.config)
+        self.assertEqual(isr_exento["isr_mensual"], Decimal("0.00"))
+
+        # Sueldo 35,000/mes -> 420,000/año - (40,000 + (595.16+525)*12=13,441.92) = 366,558.08
+        # Tramo 15%: (327219.99 - 214577.62) * 0.15 = 16896.3555
+        # Tramo 20%: (366558.08 - 327219.99) * 0.20 = 7867.618
+        # Total anual ~ 24763.97 -> mensual ~ 2063.66
+        isr_gravado = calcular_isr_mensual(Decimal("35000.00"), Decimal("595.16"), Decimal("525.00"), self.config)
+        self.assertGreater(isr_gravado["isr_mensual"], Decimal("2000.00"))
+
+    def test_aguinaldo_y_decimocuarto_completo_y_proporcional(self):
+        # Ingreso 2024-01-01 -> 100% en 2026
+        ag_comp = calcular_prestacion_anual(Decimal("18000.00"), date(2024, 1, 1), "aguinaldo", 2026)
+        self.assertTrue(ag_comp["completo"])
+        self.assertEqual(ag_comp["dias_trabajados"], 360)
+        self.assertEqual(ag_comp["monto"], Decimal("18000.00"))
+
+        # Ingreso 2026-07-01 -> 184 días al 2026-12-31
+        ag_prop = calcular_prestacion_anual(Decimal("18000.00"), date(2026, 7, 1), "aguinaldo", 2026)
+        self.assertFalse(ag_prop["completo"])
+        self.assertEqual(ag_prop["dias_trabajados"], 184)
+        self.assertEqual(ag_prop["monto"], Decimal("9200.00"))
+
+        # 14vo mes 2026 (01-Jul-2025 a 30-Jun-2026), ingreso 2026-01-01 -> 181 días
+        catorce_prop = calcular_prestacion_anual(Decimal("12000.00"), date(2026, 1, 1), "decimocuarto", 2026)
+        self.assertFalse(catorce_prop["completo"])
+        self.assertEqual(catorce_prop["dias_trabajados"], 181)
+        self.assertEqual(catorce_prop["monto"], Decimal("6033.33"))
+
+
+class PlanillaFlujoContableApiTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.role_gerencia, _ = Role.objects.get_or_create(
+            code=RoleCode.GERENCIA,
+            defaults={"name": "Gerencia"},
+        )
+        self.gerente_1 = User.objects.create_user(
+            username="gerente_1",
+            password="Password123!",
+            role=self.role_gerencia,
+        )
+        self.gerente_2 = User.objects.create_user(
+            username="gerente_2",
+            password="Password123!",
+            role=self.role_gerencia,
+        )
+        self.emp = Empleado.objects.create(
+            nombre_completo="Roberto Castro",
+            identidad="1804-1989-00777",
+            puesto="Supervisor",
+            sueldo_base=Decimal("24000.00"),
+            fecha_ingreso=date(2023, 1, 15),
+            activo=True,
+        )
+
+    def test_novedades_generar_planilla_anti_autoaprobacion_y_contabilizacion(self):
+        self.client.force_authenticate(user=self.gerente_1)
+
+        # 1. Registrar horas extra diurna (4h -> L 500.00) y préstamo (L 1,000.00)
+        res_he = self.client.post(
+            "/api/rrhh/novedades/",
+            {
+                "empleado": self.emp.id,
+                "fecha": "2026-12-10",
+                "tipo": "horas_extra_diurna",
+                "cantidad_horas": "4.00",
+                "observaciones": "Inventario nocturno",
+            },
+            format="json",
+        )
+        self.assertEqual(res_he.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Decimal(res_he.data["monto"]), Decimal("500.00"))
+
+        res_pres = self.client.post(
+            "/api/rrhh/novedades/",
+            {
+                "empleado": self.emp.id,
+                "fecha": "2026-12-12",
+                "tipo": "deduccion_prestamo",
+                "monto": "1000.00",
+                "observaciones": "Cuota préstamo",
+            },
+            format="json",
+        )
+        self.assertEqual(res_pres.status_code, status.HTTP_201_CREATED)
+
+        # 2. Vista previa quincenal
+        res_prev = self.client.post(
+            "/api/rrhh/planillas/preview/",
+            {"tipo": "quincenal", "fecha_inicio": "2026-12-01", "fecha_fin": "2026-12-15"},
+            format="json",
+        )
+        self.assertEqual(res_prev.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_prev.data["empleados_count"], 1)
+        det = res_prev.data["detalles"][0]
+        self.assertEqual(Decimal(det["sueldo_periodo"]), Decimal("12000.00"))
+        self.assertEqual(Decimal(det["horas_extra_monto"]), Decimal("500.00"))
+        self.assertEqual(Decimal(det["deduccion_prestamos"]), Decimal("1000.00"))
+
+        # 3. Generar planilla borrador
+        res_gen = self.client.post(
+            "/api/rrhh/planillas/generar/",
+            {
+                "tipo": "quincenal",
+                "fecha_inicio": "2026-12-01",
+                "fecha_fin": "2026-12-15",
+                "descripcion": "1ra Quincena Dic 2026",
+            },
+            format="json",
+        )
+        self.assertEqual(res_gen.status_code, status.HTTP_201_CREATED)
+        planilla_id = res_gen.data["id"]
+
+        # Novedad ya enlazada no se puede editar
+        res_edit_nov = self.client.patch(
+            f"/api/rrhh/novedades/{res_he.data['id']}/",
+            {"cantidad_horas": "5.00"},
+            format="json",
+        )
+        self.assertEqual(res_edit_nov.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 4. Anti auto-aprobación: gerente_1 no puede aprobar su propia planilla
+        res_auto = self.client.post(f"/api/rrhh/planillas/{planilla_id}/aprobar/", {}, format="json")
+        self.assertEqual(res_auto.status_code, status.HTTP_403_FORBIDDEN)
+
+        # 5. gerente_2 aprueba y contabiliza
+        self.client.force_authenticate(user=self.gerente_2)
+        res_apr = self.client.post(f"/api/rrhh/planillas/{planilla_id}/aprobar/", {}, format="json")
+        self.assertEqual(res_apr.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_apr.data["estado"], EstadoPlanilla.APROBADA)
+        self.assertIsNotNone(res_apr.data["partida_contable"])
+
+        planilla = Planilla.objects.select_related("partida_contable").get(pk=planilla_id)
+        partida = planilla.partida_contable
+        self.assertGreater(partida.total_debe, Decimal("0.00"))
+        self.assertEqual(partida.total_debe, partida.total_haber)
+        self.assertEqual(partida.origen_modulo, "rrhh")
+
+        # 6. Marcar como pagada
+        res_pag = self.client.post(f"/api/rrhh/planillas/{planilla_id}/pagar/", {}, format="json")
+        self.assertEqual(res_pag.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_pag.data["estado"], EstadoPlanilla.PAGADA)
+
+        # 7. Preview 13vo mes
+        res_13 = self.client.get("/api/rrhh/prestaciones/preview/?tipo=aguinaldo&anio=2026")
+        self.assertEqual(res_13.status_code, status.HTTP_200_OK)
+        self.assertEqual(Decimal(res_13.data["total_monto"]), Decimal("24000.00"))

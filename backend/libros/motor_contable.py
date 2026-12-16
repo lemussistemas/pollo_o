@@ -42,6 +42,7 @@ CATALOGO_BASE_HONDURAS = [
     ("1102.06", "Otros Bancos", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, True, "1102", 4),
     ("1103", "Cuentas por Cobrar", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, False, "11", 3),
     ("1103.01", "Cuentas por Cobrar Clientes", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, True, "1103", 4),
+    ("1103.02", "Préstamos y Anticipos a Empleados", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, True, "1103", 4),
     ("1104", "Inventarios", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, False, "11", 3),
     ("1104.01", "Inventario de Mercadería", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, True, "1104", 4),
     ("1105", "Impuestos por Acreditar", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, False, "11", 3),
@@ -54,6 +55,11 @@ CATALOGO_BASE_HONDURAS = [
     ("2102.01", "ISV Débito Fiscal por Pagar", TipoCuenta.PASIVO, NaturalezaCuenta.ACREEDORA, True, "2102", 4),
     ("2102.02", "Retenciones ISR por Pagar (SAR)", TipoCuenta.PASIVO, NaturalezaCuenta.ACREEDORA, True, "2102", 4),
     ("2102.03", "Retenciones ISV por Pagar (SAR)", TipoCuenta.PASIVO, NaturalezaCuenta.ACREEDORA, True, "2102", 4),
+    ("2103", "Obligaciones Laborales por Pagar", TipoCuenta.PASIVO, NaturalezaCuenta.ACREEDORA, False, "21", 3),
+    ("2103.01", "Sueldos y Salarios por Pagar", TipoCuenta.PASIVO, NaturalezaCuenta.ACREEDORA, True, "2103", 4),
+    ("2103.02", "IHSS por Pagar (Laboral y Patronal)", TipoCuenta.PASIVO, NaturalezaCuenta.ACREEDORA, True, "2103", 4),
+    ("2103.03", "RAP por Pagar (Laboral y Patronal)", TipoCuenta.PASIVO, NaturalezaCuenta.ACREEDORA, True, "2103", 4),
+    ("2103.04", "INFOP por Pagar", TipoCuenta.PASIVO, NaturalezaCuenta.ACREEDORA, True, "2103", 4),
     ("3", "PATRIMONIO", TipoCuenta.PATRIMONIO, NaturalezaCuenta.ACREEDORA, False, None, 1),
     ("31", "Capital y Resultados", TipoCuenta.PATRIMONIO, NaturalezaCuenta.ACREEDORA, False, "3", 2),
     ("3101.01", "Capital Social", TipoCuenta.PATRIMONIO, NaturalezaCuenta.ACREEDORA, True, "31", 3),
@@ -81,6 +87,12 @@ CATALOGO_BASE_HONDURAS = [
     ("6102.05", "Viáticos y Alimentación", TipoCuenta.GASTOS, NaturalezaCuenta.DEUDORA, True, "61", 3),
     ("6102.06", "Mantenimiento y Reparaciones", TipoCuenta.GASTOS, NaturalezaCuenta.DEUDORA, True, "61", 3),
     ("6102.07", "Servicios Básicos", TipoCuenta.GASTOS, NaturalezaCuenta.DEUDORA, True, "61", 3),
+    ("6103", "Gastos de Personal y Planilla", TipoCuenta.GASTOS, NaturalezaCuenta.DEUDORA, False, "61", 3),
+    ("6103.01", "Sueldos y Salarios", TipoCuenta.GASTOS, NaturalezaCuenta.DEUDORA, True, "6103", 4),
+    ("6103.02", "Horas Extra", TipoCuenta.GASTOS, NaturalezaCuenta.DEUDORA, True, "6103", 4),
+    ("6103.03", "Bonificaciones y Comisiones", TipoCuenta.GASTOS, NaturalezaCuenta.DEUDORA, True, "6103", 4),
+    ("6103.04", "Aportes Patronales (IHSS, RAP, INFOP)", TipoCuenta.GASTOS, NaturalezaCuenta.DEUDORA, True, "6103", 4),
+    ("6103.05", "Aguinaldo y Décimo Cuarto Mes", TipoCuenta.GASTOS, NaturalezaCuenta.DEUDORA, True, "6103", 4),
 ]
 
 
@@ -1181,5 +1193,163 @@ def contabilizar_reposicion_caja_chica(reposicion, egresos, usuario=None):
         origen_evento="reposicion_caja_chica",
         origen_objeto=reposicion,
         clave_unica=f"reposicion_caja_chica:{reposicion.pk}",
+        validar_periodo=False,
+    )
+
+
+def _cuenta_movimiento(codigo: str):
+    cuenta = CuentaContable.objects.filter(codigo=codigo, activo=True, es_movimiento=True).first()
+    if cuenta is None:
+        raise ValidationError({"cuenta": f"No se encontró la cuenta contable {codigo} en el catálogo."})
+    return cuenta
+
+
+def contabilizar_planilla(planilla, usuario=None):
+    """Genera la partida contable automática balanceada al aprobar una planilla de RRHH."""
+    seed_catalogo_y_reglas()
+
+    lineas = []
+    es_prestacion = planilla.tipo in ("aguinaldo", "decimocuarto")
+
+    if es_prestacion:
+        total_bruto = _d2(planilla.total_ingresos_brutos)
+        total_neto = _d2(planilla.total_neto_pagar)
+        if total_bruto > ZERO:
+            lineas.append(
+                {
+                    "cuenta": _cuenta_movimiento("6103.05"),
+                    "descripcion": f"{planilla.get_tipo_display()} · {planilla.codigo}",
+                    "debe": total_bruto,
+                    "haber": ZERO,
+                }
+            )
+        if total_neto > ZERO:
+            lineas.append(
+                {
+                    "cuenta": _cuenta_movimiento("2103.01"),
+                    "descripcion": f"Sueldos y prestaciones por pagar · {planilla.codigo}",
+                    "debe": ZERO,
+                    "haber": total_neto,
+                }
+            )
+    else:
+        sueldos_netos = max(ZERO, _d2(planilla.total_sueldo_base) - _d2(planilla.total_ausencias))
+        horas_extra = _d2(planilla.total_horas_extra)
+        bonos_com = _d2(planilla.total_bonos_comisiones)
+        aportes_pat = _d2(planilla.total_ihss_patronal) + _d2(planilla.total_rap_patronal) + _d2(planilla.total_infop_patronal)
+
+        if sueldos_netos > ZERO:
+            lineas.append(
+                {
+                    "cuenta": _cuenta_movimiento("6103.01"),
+                    "descripcion": f"Sueldos y salarios · {planilla.codigo}",
+                    "debe": sueldos_netos,
+                    "haber": ZERO,
+                }
+            )
+        if horas_extra > ZERO:
+            lineas.append(
+                {
+                    "cuenta": _cuenta_movimiento("6103.02"),
+                    "descripcion": f"Horas extra · {planilla.codigo}",
+                    "debe": horas_extra,
+                    "haber": ZERO,
+                }
+            )
+        if bonos_com > ZERO:
+            lineas.append(
+                {
+                    "cuenta": _cuenta_movimiento("6103.03"),
+                    "descripcion": f"Bonificaciones y comisiones · {planilla.codigo}",
+                    "debe": bonos_com,
+                    "haber": ZERO,
+                }
+            )
+        if aportes_pat > ZERO:
+            lineas.append(
+                {
+                    "cuenta": _cuenta_movimiento("6103.04"),
+                    "descripcion": f"Aportes patronales IHSS/RAP/INFOP · {planilla.codigo}",
+                    "debe": aportes_pat,
+                    "haber": ZERO,
+                }
+            )
+
+        neto_pagar = _d2(planilla.total_neto_pagar)
+        ihss_total = _d2(planilla.total_ihss_laboral) + _d2(planilla.total_ihss_patronal)
+        rap_total = _d2(planilla.total_rap_laboral) + _d2(planilla.total_rap_patronal)
+        isr_total = _d2(planilla.total_isr)
+        infop_total = _d2(planilla.total_infop_patronal)
+        prestamos_total = _d2(planilla.total_prestamos)
+
+        if neto_pagar > ZERO:
+            lineas.append(
+                {
+                    "cuenta": _cuenta_movimiento("2103.01"),
+                    "descripcion": f"Sueldos por pagar · {planilla.codigo}",
+                    "debe": ZERO,
+                    "haber": neto_pagar,
+                }
+            )
+        if ihss_total > ZERO:
+            lineas.append(
+                {
+                    "cuenta": _cuenta_movimiento("2103.02"),
+                    "descripcion": f"IHSS por pagar (laboral + patronal) · {planilla.codigo}",
+                    "debe": ZERO,
+                    "haber": ihss_total,
+                }
+            )
+        if rap_total > ZERO:
+            lineas.append(
+                {
+                    "cuenta": _cuenta_movimiento("2103.03"),
+                    "descripcion": f"RAP por pagar (laboral + patronal) · {planilla.codigo}",
+                    "debe": ZERO,
+                    "haber": rap_total,
+                }
+            )
+        if isr_total > ZERO:
+            lineas.append(
+                {
+                    "cuenta": _cuenta_movimiento("2102.02"),
+                    "descripcion": f"Retención ISR por pagar (SAR) · {planilla.codigo}",
+                    "debe": ZERO,
+                    "haber": isr_total,
+                }
+            )
+        if infop_total > ZERO:
+            lineas.append(
+                {
+                    "cuenta": _cuenta_movimiento("2103.04"),
+                    "descripcion": f"INFOP 1% patronal por pagar · {planilla.codigo}",
+                    "debe": ZERO,
+                    "haber": infop_total,
+                }
+            )
+        if prestamos_total > ZERO:
+            lineas.append(
+                {
+                    "cuenta": _cuenta_movimiento("1103.02"),
+                    "descripcion": f"Recuperación préstamos a empleados · {planilla.codigo}",
+                    "debe": ZERO,
+                    "haber": prestamos_total,
+                }
+            )
+
+    if not lineas:
+        return None
+
+    return crear_partida_contable(
+        fecha=planilla.fecha_fin or timezone.localdate(),
+        tipo=TipoPartida.AUTOMATICA,
+        concepto=f"Planilla {planilla.codigo} ({planilla.get_tipo_display()}) · {planilla.fecha_inicio} a {planilla.fecha_fin}",
+        lineas=lineas,
+        usuario=usuario or planilla.aprobado_por,
+        referencia=planilla.codigo,
+        origen_modulo="rrhh",
+        origen_evento="planilla_aprobada",
+        origen_objeto=planilla,
+        clave_unica=f"planilla:{planilla.pk}",
         validar_periodo=False,
     )

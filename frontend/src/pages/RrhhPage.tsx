@@ -5,6 +5,7 @@ import { Navigate } from "react-router-dom"
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { Modal } from "../components/Modal.tsx"
+import { downloadExcel, downloadPdf } from "../export.ts"
 import { formatMoneyBlur, sanitizeMoneyInput } from "../money.ts"
 
 type Antiguedad = {
@@ -83,6 +84,158 @@ type ConfiguracionRRHH = {
   dias_alerta_vacaciones_anticipada: number
   dias_alerta_vacaciones_urgente: number
   dias_recordatorio_aniversario: number
+  horas_mensuales_base: number
+  recargo_hora_extra_diurna: string
+  recargo_hora_extra_mixta: string
+  recargo_hora_extra_nocturna: string
+  ihss_techo_salarial: string
+  ihss_tasa_laboral: string
+  ihss_tasa_patronal: string
+  rap_tasa_laboral: string
+  rap_tasa_patronal: string
+  rap_techo_salarial: string
+  rap_aplicar_sobre_excedente_ihss: boolean
+  infop_tasa_patronal: string
+  isr_gastos_medicos_anual: string
+}
+
+type TipoNovedad =
+  | "horas_extra_diurna"
+  | "horas_extra_mixta"
+  | "horas_extra_nocturna"
+  | "comision"
+  | "bono"
+  | "deduccion_prestamo"
+  | "ausencia"
+
+type NovedadPlanilla = {
+  id: number
+  empleado: number
+  empleado_nombre: string
+  empleado_puesto: string
+  periodo: string
+  fecha: string
+  tipo: TipoNovedad
+  tipo_label: string
+  cantidad_horas: string
+  monto: string
+  observaciones: string
+  planilla: number | null
+  planilla_codigo: string
+}
+
+type TipoPlanilla = "quincenal" | "mensual" | "aguinaldo" | "decimocuarto"
+type EstadoPlanilla = "borrador" | "aprobada" | "pagada"
+
+type PlanillaDetalle = {
+  id?: number
+  empleado?: number
+  empleado_id?: number
+  empleado_nombre: string
+  empleado_identidad: string
+  empleado_puesto: string
+  dias_trabajados: number
+  sueldo_base_mensual: string
+  sueldo_periodo: string
+  horas_extra_diurna_horas: string
+  horas_extra_mixta_horas: string
+  horas_extra_nocturna_horas: string
+  horas_extra_monto: string
+  comisiones: string
+  bonos: string
+  total_ingresos: string
+  ihss_laboral: string
+  rap_laboral: string
+  isr_retenido: string
+  deduccion_prestamos: string
+  deduccion_ausencias: string
+  total_deducciones: string
+  neto_pagar: string
+  ihss_patronal: string
+  rap_patronal: string
+  infop_patronal: string
+  total_aportes_patronales: string
+  notas: string
+}
+
+type Planilla = {
+  id: number
+  codigo: string
+  tipo: TipoPlanilla
+  tipo_label: string
+  fecha_inicio: string
+  fecha_fin: string
+  descripcion: string
+  estado: EstadoPlanilla
+  estado_label: string
+  total_sueldo_base: string
+  total_horas_extra: string
+  total_bonos_comisiones: string
+  total_ingresos_brutos: string
+  total_ihss_laboral: string
+  total_rap_laboral: string
+  total_isr: string
+  total_prestamos: string
+  total_ausencias: string
+  total_deducciones: string
+  total_neto_pagar: string
+  total_ihss_patronal: string
+  total_rap_patronal: string
+  total_infop_patronal: string
+  total_aportes_patronales: string
+  creado_por_nombre: string
+  aprobado_por_nombre: string
+  pagado_por_nombre: string
+  partida_contable: number | null
+  partida_contable_numero: string
+  detalles_count: number
+  creado_en: string
+  detalles?: PlanillaDetalle[]
+}
+
+type PlanillaPreview = {
+  tipo: TipoPlanilla
+  fecha_inicio: string
+  fecha_fin: string
+  empleados_count: number
+  totales: {
+    total_sueldo_base: string
+    total_horas_extra: string
+    total_bonos_comisiones: string
+    total_ingresos_brutos: string
+    total_ihss_laboral: string
+    total_rap_laboral: string
+    total_isr: string
+    total_prestamos: string
+    total_ausencias: string
+    total_deducciones: string
+    total_neto_pagar: string
+    total_ihss_patronal: string
+    total_rap_patronal: string
+    total_infop_patronal: string
+    total_aportes_patronales: string
+  }
+  detalles: PlanillaDetalle[]
+}
+
+type PrestacionAnualPreview = {
+  tipo: "aguinaldo" | "decimocuarto"
+  anio: number
+  periodo_inicio: string
+  periodo_fin: string
+  fecha_corte: string
+  total_monto: string
+  empleados: {
+    empleado_id: number
+    nombre_completo: string
+    identidad: string
+    puesto: string
+    fecha_ingreso: string
+    sueldo_base: string
+    dias_trabajados: number
+    completo: boolean
+    monto: string
+  }[]
 }
 
 type DashboardRRHH = {
@@ -216,15 +369,132 @@ const MESES_ES = [
   "Diciembre",
 ]
 
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+}
+
+function imprimirReciboEmpleado(det: PlanillaDetalle, meta: { codigo: string; tipo_label: string; fecha_inicio: string; fecha_fin: string }) {
+  const popup = window.open("", "_blank")
+  if (!popup) return
+  popup.document.open()
+  popup.document.write(`<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <title>Recibo ${escapeHtml(meta.codigo)} - ${escapeHtml(det.empleado_nombre)}</title>
+  <style>
+    body { margin: 24px; color: #10284a; font-family: "Segoe UI", "Source Sans 3", sans-serif; font-size: 13px; }
+    header { border-bottom: 3px solid #10284a; padding-bottom: 10px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
+    .kicker { margin: 0; color: #c4121a; font-size: 11px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; }
+    h1 { margin: 4px 0 0; font-size: 19px; }
+    .meta { font-size: 12px; color: #475569; text-align: right; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; background: #f8fafc; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 6px; }
+    .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    table { width: 100%; border-collapse: collapse; }
+    th { background: #10284a; color: #fff; text-align: left; padding: 6px 8px; font-size: 12px; }
+    td { border-bottom: 1px solid #e2e8f0; padding: 6px 8px; }
+    .num { text-align: right; font-variant-numeric: tabular-nums; }
+    .total-row td { font-weight: 700; background: #f1f5f9; border-top: 2px solid #94a3b8; }
+    .neto-box { margin-top: 14px; padding: 12px 14px; border: 2px solid #10284a; border-radius: 6px; display: flex; justify-content: space-between; align-items: center; font-size: 16px; font-weight: 700; background: #eff6ff; }
+    .firmas { margin-top: 42px; display: grid; grid-template-columns: 1fr 1fr; gap: 40px; text-align: center; }
+    .firma-linea { border-top: 1px solid #334155; padding-top: 6px; font-size: 12px; color: #334155; }
+    @page { margin: 14mm; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <p class="kicker">Depósito Olanchito · Pollo Rey</p>
+      <h1>Comprobante de Pago de Planilla</h1>
+    </div>
+    <div class="meta">
+      <div><strong>Planilla:</strong> ${escapeHtml(meta.codigo)} (${escapeHtml(meta.tipo_label)})</div>
+      <div><strong>Período:</strong> ${escapeHtml(formatDate(meta.fecha_inicio))} al ${escapeHtml(formatDate(meta.fecha_fin))}</div>
+    </div>
+  </header>
+  <div class="grid">
+    <div><strong>Empleado:</strong> ${escapeHtml(det.empleado_nombre)}</div>
+    <div><strong>DNI / Identidad:</strong> ${escapeHtml(det.empleado_identidad)}</div>
+    <div><strong>Puesto:</strong> ${escapeHtml(det.empleado_puesto)}</div>
+    <div><strong>Días trabajados:</strong> ${det.dias_trabajados} · <strong>Sueldo base:</strong> ${escapeHtml(money(det.sueldo_base_mensual))}</div>
+  </div>
+  <div class="cols">
+    <table>
+      <thead><tr><th>Ingresos</th><th class="num">Monto</th></tr></thead>
+      <tbody>
+        <tr><td>Sueldo del período</td><td class="num">${escapeHtml(money(det.sueldo_periodo))}</td></tr>
+        <tr><td>Horas extra (D:${escapeHtml(det.horas_extra_diurna_horas)}h / M:${escapeHtml(det.horas_extra_mixta_horas)}h / N:${escapeHtml(det.horas_extra_nocturna_horas)}h)</td><td class="num">${escapeHtml(money(det.horas_extra_monto))}</td></tr>
+        <tr><td>Comisiones</td><td class="num">${escapeHtml(money(det.comisiones))}</td></tr>
+        <tr><td>Bonos</td><td class="num">${escapeHtml(money(det.bonos))}</td></tr>
+        <tr class="total-row"><td>Total Ingresos</td><td class="num">${escapeHtml(money(det.total_ingresos))}</td></tr>
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Deducciones</th><th class="num">Monto</th></tr></thead>
+      <tbody>
+        <tr><td>IHSS Laboral</td><td class="num">${escapeHtml(money(det.ihss_laboral))}</td></tr>
+        <tr><td>RAP Laboral</td><td class="num">${escapeHtml(money(det.rap_laboral))}</td></tr>
+        <tr><td>ISR Retenido</td><td class="num">${escapeHtml(money(det.isr_retenido))}</td></tr>
+        <tr><td>Préstamos / Anticipos</td><td class="num">${escapeHtml(money(det.deduccion_prestamos))}</td></tr>
+        <tr><td>Ausencias</td><td class="num">${escapeHtml(money(det.deduccion_ausencias))}</td></tr>
+        <tr class="total-row"><td>Total Deducciones</td><td class="num">${escapeHtml(money(det.total_deducciones))}</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="neto-box">
+    <span>NETO A RECIBIR</span>
+    <span>${escapeHtml(money(det.neto_pagar))}</span>
+  </div>
+  ${det.notas ? `<p style="margin-top:10px;color:#475569;font-size:12px;"><strong>Observaciones:</strong> ${escapeHtml(det.notas)}</p>` : ""}
+  <div class="firmas">
+    <div class="firma-linea">Recibí Conforme · ${escapeHtml(det.empleado_nombre)}</div>
+    <div class="firma-linea">Autorizado por · Gerencia / RRHH</div>
+  </div>
+</body>
+</html>`)
+  popup.document.close()
+  popup.setTimeout(() => popup.print(), 300)
+}
+
+type NovedadDraft = {
+  id: number | null
+  empleado: string
+  fecha: string
+  periodo: string
+  tipo: TipoNovedad
+  cantidad_horas: string
+  monto: string
+  observaciones: string
+}
+
+const EMPTY_NOVEDAD: NovedadDraft = {
+  id: null,
+  empleado: "",
+  fecha: new Date().toISOString().slice(0, 10),
+  periodo: new Date().toISOString().slice(0, 7),
+  tipo: "horas_extra_diurna",
+  cantidad_horas: "",
+  monto: "",
+  observaciones: "",
+}
+
 export function RrhhPage() {
   const { user } = useAuth()
   const roleCode = user?.role?.code || ""
   const isGerencia = Boolean(user?.is_admin || roleCode === "admin" || roleCode === "gerencia")
 
-  const [tab, setTab] = useState<"empleados" | "vacaciones" | "configuracion">("empleados")
+  const [tab, setTab] = useState<
+    "empleados" | "vacaciones" | "novedades" | "planillas" | "prestaciones" | "configuracion"
+  >("empleados")
   const [dashboard, setDashboard] = useState<DashboardRRHH | null>(null)
   const [empleados, setEmpleados] = useState<Empleado[]>([])
   const [vacaciones, setVacaciones] = useState<Vacacion[]>([])
+  const [novedades, setNovedades] = useState<NovedadPlanilla[]>([])
+  const [planillas, setPlanillas] = useState<Planilla[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
@@ -235,6 +505,9 @@ export function RrhhPage() {
   const [filtroActivo, setFiltroActivo] = useState<"todos" | "activos" | "inactivos">("activos")
   const [filtroVacEmpleado, setFiltroVacEmpleado] = useState("")
   const [filtroVacEstado, setFiltroVacEstado] = useState("")
+  const [filtroNovEmpleado, setFiltroNovEmpleado] = useState("")
+  const [filtroNovTipo, setFiltroNovTipo] = useState("")
+  const [filtroNovPendiente, setFiltroNovPendiente] = useState<"todos" | "pendientes" | "aplicadas">("todos")
 
   // Calendario de vacaciones
   const hoy = new Date()
@@ -249,30 +522,80 @@ export function RrhhPage() {
   const [vacModalOpen, setVacModalOpen] = useState(false)
   const [vacDraft, setVacDraft] = useState<VacacionDraft>(EMPTY_VACACION)
 
+  const [novModalOpen, setNovModalOpen] = useState(false)
+  const [novDraft, setNovDraft] = useState<NovedadDraft>(EMPTY_NOVEDAD)
+
+  // Generación de planilla
+  const firstOfMonth = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, "0")}-01`
+  const todayIso = hoy.toISOString().slice(0, 10)
+  const [plaTipo, setPlaTipo] = useState<"quincenal" | "mensual">("quincenal")
+  const [plaInicio, setPlaInicio] = useState(firstOfMonth)
+  const [plaFin, setPlaFin] = useState(todayIso)
+  const [plaDesc, setPlaDesc] = useState("")
+  const [plaPreview, setPlaPreview] = useState<PlanillaPreview | null>(null)
+  const [detailPlanilla, setDetailPlanilla] = useState<Planilla | null>(null)
+
+  // 13vo / 14vo mes
+  const [prestTipo, setPrestTipo] = useState<"aguinaldo" | "decimocuarto">("aguinaldo")
+  const [prestAnio, setPrestAnio] = useState(String(hoy.getFullYear()))
+  const [prestCorte, setPrestCorte] = useState(todayIso)
+  const [prestPreview, setPrestPreview] = useState<PrestacionAnualPreview | null>(null)
+
   // Config draft
   const [cfgDraft, setCfgDraft] = useState({
     tope_cesantia_meses: "25.00",
     dias_alerta_vacaciones_anticipada: "15",
     dias_alerta_vacaciones_urgente: "3",
     dias_recordatorio_aniversario: "15",
+    horas_mensuales_base: "240",
+    recargo_hora_extra_diurna: "25.00",
+    recargo_hora_extra_mixta: "50.00",
+    recargo_hora_extra_nocturna: "75.00",
+    ihss_techo_salarial: "11903.13",
+    ihss_tasa_laboral: "5.00",
+    ihss_tasa_patronal: "8.50",
+    rap_tasa_laboral: "1.50",
+    rap_tasa_patronal: "1.50",
+    rap_techo_salarial: "0.00",
+    rap_aplicar_sobre_excedente_ihss: false,
+    infop_tasa_patronal: "1.00",
+    isr_gastos_medicos_anual: "40000.00",
   })
 
   const loadAll = useCallback(async () => {
     setError("")
     try {
-      const [dashRes, empRes, vacRes] = await Promise.all([
+      const [dashRes, empRes, vacRes, novRes, plaRes] = await Promise.all([
         api<DashboardRRHH>("/api/rrhh/dashboard/"),
         api<Empleado[]>("/api/rrhh/empleados/"),
         api<Vacacion[]>("/api/rrhh/vacaciones/"),
+        api<NovedadPlanilla[]>("/api/rrhh/novedades/"),
+        api<Planilla[]>("/api/rrhh/planillas/"),
       ])
       setDashboard(dashRes)
       setEmpleados(empRes)
       setVacaciones(vacRes)
+      setNovedades(novRes)
+      setPlanillas(plaRes)
+      const cfg = dashRes.configuracion
       setCfgDraft({
-        tope_cesantia_meses: dashRes.configuracion.tope_cesantia_meses,
-        dias_alerta_vacaciones_anticipada: String(dashRes.configuracion.dias_alerta_vacaciones_anticipada),
-        dias_alerta_vacaciones_urgente: String(dashRes.configuracion.dias_alerta_vacaciones_urgente),
-        dias_recordatorio_aniversario: String(dashRes.configuracion.dias_recordatorio_aniversario),
+        tope_cesantia_meses: cfg.tope_cesantia_meses,
+        dias_alerta_vacaciones_anticipada: String(cfg.dias_alerta_vacaciones_anticipada),
+        dias_alerta_vacaciones_urgente: String(cfg.dias_alerta_vacaciones_urgente),
+        dias_recordatorio_aniversario: String(cfg.dias_recordatorio_aniversario),
+        horas_mensuales_base: String(cfg.horas_mensuales_base ?? 240),
+        recargo_hora_extra_diurna: cfg.recargo_hora_extra_diurna ?? "25.00",
+        recargo_hora_extra_mixta: cfg.recargo_hora_extra_mixta ?? "50.00",
+        recargo_hora_extra_nocturna: cfg.recargo_hora_extra_nocturna ?? "75.00",
+        ihss_techo_salarial: cfg.ihss_techo_salarial ?? "11903.13",
+        ihss_tasa_laboral: cfg.ihss_tasa_laboral ?? "5.00",
+        ihss_tasa_patronal: cfg.ihss_tasa_patronal ?? "8.50",
+        rap_tasa_laboral: cfg.rap_tasa_laboral ?? "1.50",
+        rap_tasa_patronal: cfg.rap_tasa_patronal ?? "1.50",
+        rap_techo_salarial: cfg.rap_techo_salarial ?? "0.00",
+        rap_aplicar_sobre_excedente_ihss: Boolean(cfg.rap_aplicar_sobre_excedente_ihss),
+        infop_tasa_patronal: cfg.infop_tasa_patronal ?? "1.00",
+        isr_gastos_medicos_anual: cfg.isr_gastos_medicos_anual ?? "40000.00",
       })
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "No se pudo cargar el módulo de RRHH.")
@@ -307,6 +630,16 @@ export function RrhhPage() {
       return true
     })
   }, [vacaciones, filtroVacEmpleado, filtroVacEstado])
+
+  const filteredNovedades = useMemo(() => {
+    return novedades.filter((n) => {
+      if (filtroNovEmpleado && String(n.empleado) !== filtroNovEmpleado) return false
+      if (filtroNovTipo && n.tipo !== filtroNovTipo) return false
+      if (filtroNovPendiente === "pendientes" && n.planilla !== null) return false
+      if (filtroNovPendiente === "aplicadas" && n.planilla === null) return false
+      return true
+    })
+  }, [novedades, filtroNovEmpleado, filtroNovTipo, filtroNovPendiente])
 
   // Días del mes para el calendario
   const calendarDays = useMemo(() => {
@@ -488,14 +821,296 @@ export function RrhhPage() {
           dias_alerta_vacaciones_anticipada: Number(cfgDraft.dias_alerta_vacaciones_anticipada) || 15,
           dias_alerta_vacaciones_urgente: Number(cfgDraft.dias_alerta_vacaciones_urgente) || 3,
           dias_recordatorio_aniversario: Number(cfgDraft.dias_recordatorio_aniversario) || 15,
+          horas_mensuales_base: Number(cfgDraft.horas_mensuales_base) || 240,
+          recargo_hora_extra_diurna: cfgDraft.recargo_hora_extra_diurna || "25.00",
+          recargo_hora_extra_mixta: cfgDraft.recargo_hora_extra_mixta || "50.00",
+          recargo_hora_extra_nocturna: cfgDraft.recargo_hora_extra_nocturna || "75.00",
+          ihss_techo_salarial: cfgDraft.ihss_techo_salarial || "11903.13",
+          ihss_tasa_laboral: cfgDraft.ihss_tasa_laboral || "5.00",
+          ihss_tasa_patronal: cfgDraft.ihss_tasa_patronal || "8.50",
+          rap_tasa_laboral: cfgDraft.rap_tasa_laboral || "1.50",
+          rap_tasa_patronal: cfgDraft.rap_tasa_patronal || "1.50",
+          rap_techo_salarial: cfgDraft.rap_techo_salarial || "0.00",
+          rap_aplicar_sobre_excedente_ihss: cfgDraft.rap_aplicar_sobre_excedente_ihss,
+          infop_tasa_patronal: cfgDraft.infop_tasa_patronal || "1.00",
+          isr_gastos_medicos_anual: cfgDraft.isr_gastos_medicos_anual || "40000.00",
         }),
       })
-      setNotice("Configuración de RRHH guardada.")
+      setNotice("Configuración de RRHH y Planillas Honduras guardada.")
       await loadAll()
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "No se pudo guardar la configuración.")
     } finally {
       setPending(false)
+    }
+  }
+
+  function openNewNovedad(empleadoId?: number) {
+    const defaultEmp = empleadoId ? String(empleadoId) : empleados.find((x) => x.activo)?.id ? String(empleados.find((x) => x.activo)!.id) : ""
+    setNovDraft({
+      ...EMPTY_NOVEDAD,
+      empleado: defaultEmp,
+    })
+    setError("")
+    setNovModalOpen(true)
+  }
+
+  function openEditNovedad(nov: NovedadPlanilla) {
+    setNovDraft({
+      id: nov.id,
+      empleado: String(nov.empleado),
+      fecha: nov.fecha,
+      periodo: nov.periodo,
+      tipo: nov.tipo,
+      cantidad_horas: nov.cantidad_horas,
+      monto: nov.monto,
+      observaciones: nov.observaciones,
+    })
+    setError("")
+    setNovModalOpen(true)
+  }
+
+  function estimarMontoNovedad(empId: string, tipo: TipoNovedad, horasStr: string): string {
+    const emp = empleados.find((e) => String(e.id) === empId)
+    const hrs = Number(horasStr || 0)
+    if (!emp || !Number.isFinite(hrs) || hrs <= 0) return ""
+    const sueldo = Number(emp.sueldo_base || 0)
+    const horasBase = Number(cfgDraft.horas_mensuales_base || 240) || 240
+    const valorHora = sueldo / horasBase
+    let factor = 1
+    if (tipo === "horas_extra_diurna") factor = 1 + Number(cfgDraft.recargo_hora_extra_diurna || 25) / 100
+    else if (tipo === "horas_extra_mixta") factor = 1 + Number(cfgDraft.recargo_hora_extra_mixta || 50) / 100
+    else if (tipo === "horas_extra_nocturna") factor = 1 + Number(cfgDraft.recargo_hora_extra_nocturna || 75) / 100
+    else if (tipo !== "ausencia") return ""
+    return (valorHora * factor * hrs).toFixed(2)
+  }
+
+  async function saveNovedad(e: FormEvent) {
+    e.preventDefault()
+    setPending(true)
+    setError("")
+    setNotice("")
+    try {
+      const payload = {
+        empleado: Number(novDraft.empleado),
+        fecha: novDraft.fecha,
+        periodo: novDraft.periodo || novDraft.fecha.slice(0, 7),
+        tipo: novDraft.tipo,
+        cantidad_horas: novDraft.cantidad_horas || "0.00",
+        monto: novDraft.monto || "0.00",
+        observaciones: novDraft.observaciones.trim(),
+      }
+      if (novDraft.id) {
+        await api(`/api/rrhh/novedades/${novDraft.id}/`, { method: "PATCH", body: JSON.stringify(payload) })
+        setNotice("Novedad de planilla actualizada.")
+      } else {
+        await api("/api/rrhh/novedades/", { method: "POST", body: JSON.stringify(payload) })
+        setNotice("Novedad registrada.")
+      }
+      setNovModalOpen(false)
+      await loadAll()
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "No se pudo guardar la novedad.")
+    } finally {
+      setPending(false)
+    }
+  }
+
+  async function deleteNovedad(nov: NovedadPlanilla) {
+    if (!window.confirm(`¿Eliminar esta novedad de ${nov.empleado_nombre}?`)) return
+    setPending(true)
+    setError("")
+    setNotice("")
+    try {
+      await api(`/api/rrhh/novedades/${nov.id}/`, { method: "DELETE" })
+      setNotice("Novedad eliminada.")
+      await loadAll()
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "No se pudo eliminar la novedad.")
+    } finally {
+      setPending(false)
+    }
+  }
+
+  async function previsualizarPlanilla() {
+    setPending(true)
+    setError("")
+    setNotice("")
+    try {
+      const res = await api<PlanillaPreview>("/api/rrhh/planillas/preview/", {
+        method: "POST",
+        body: JSON.stringify({
+          tipo: plaTipo,
+          fecha_inicio: plaInicio,
+          fecha_fin: plaFin,
+        }),
+      })
+      setPlaPreview(res)
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "No se pudo calcular la vista previa de planilla.")
+    } finally {
+      setPending(false)
+    }
+  }
+
+  async function generarPlanillaBorrador(tipoOverride?: TipoPlanilla, inicioOverride?: string, finOverride?: string, descOverride?: string) {
+    setPending(true)
+    setError("")
+    setNotice("")
+    try {
+      const created = await api<Planilla>("/api/rrhh/planillas/generar/", {
+        method: "POST",
+        body: JSON.stringify({
+          tipo: tipoOverride ?? plaTipo,
+          fecha_inicio: inicioOverride ?? plaInicio,
+          fecha_fin: finOverride ?? plaFin,
+          descripcion: descOverride ?? plaDesc,
+        }),
+      })
+      setNotice(`Planilla ${created.codigo} generada en estado Borrador.`)
+      setPlaPreview(null)
+      setDetailPlanilla(created)
+      if (tipoOverride) setTab("planillas")
+      await loadAll()
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "No se pudo generar la planilla.")
+    } finally {
+      setPending(false)
+    }
+  }
+
+  async function openPlanillaDetail(id: number) {
+    setPending(true)
+    setError("")
+    try {
+      const res = await api<Planilla>(`/api/rrhh/planillas/${id}/`)
+      setDetailPlanilla(res)
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "No se pudo cargar el detalle de la planilla.")
+    } finally {
+      setPending(false)
+    }
+  }
+
+  async function aprobarPlanilla(pla: Planilla) {
+    if (!window.confirm(`¿Aprobar y contabilizar la planilla ${pla.codigo}? Esta acción generará el asiento contable automático.`)) return
+    setPending(true)
+    setError("")
+    setNotice("")
+    try {
+      const res = await api<Planilla>(`/api/rrhh/planillas/${pla.id}/aprobar/`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      })
+      setNotice(`Planilla ${res.codigo} aprobada y contabilizada (${res.partida_contable_numero || "Partida generada"}).`)
+      if (detailPlanilla?.id === res.id) setDetailPlanilla(res)
+      await loadAll()
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "No se pudo aprobar la planilla.")
+    } finally {
+      setPending(false)
+    }
+  }
+
+  async function pagarPlanilla(pla: Planilla) {
+    if (!window.confirm(`¿Marcar la planilla ${pla.codigo} como Pagada?`)) return
+    setPending(true)
+    setError("")
+    setNotice("")
+    try {
+      const res = await api<Planilla>(`/api/rrhh/planillas/${pla.id}/pagar/`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      })
+      setNotice(`Planilla ${res.codigo} marcada como Pagada.`)
+      if (detailPlanilla?.id === res.id) setDetailPlanilla(res)
+      await loadAll()
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "No se pudo marcar como pagada.")
+    } finally {
+      setPending(false)
+    }
+  }
+
+  async function eliminarPlanilla(pla: Planilla) {
+    if (!window.confirm(`¿Eliminar el borrador de planilla ${pla.codigo}? Sus novedades quedarán pendientes nuevamente.`)) return
+    setPending(true)
+    setError("")
+    setNotice("")
+    try {
+      await api(`/api/rrhh/planillas/${pla.id}/`, { method: "DELETE" })
+      setNotice(`Borrador ${pla.codigo} eliminado.`)
+      if (detailPlanilla?.id === pla.id) setDetailPlanilla(null)
+      await loadAll()
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "No se pudo eliminar la planilla.")
+    } finally {
+      setPending(false)
+    }
+  }
+
+  async function cargarPrestacionesPreview() {
+    setPending(true)
+    setError("")
+    try {
+      const params = new URLSearchParams({
+        tipo: prestTipo,
+        anio: prestAnio,
+        fecha_corte: prestCorte,
+      })
+      const res = await api<PrestacionAnualPreview>(`/api/rrhh/prestaciones/preview/?${params.toString()}`)
+      setPrestPreview(res)
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "No se pudo calcular el 13vo / 14vo mes.")
+    } finally {
+      setPending(false)
+    }
+  }
+
+  function exportarPlanilla(pla: Planilla, formato: "excel" | "pdf") {
+    const detalles = pla.detalles ?? []
+    const filas: (string | number)[][] = [
+      [
+        "Empleado",
+        "DNI",
+        "Puesto",
+        "Días",
+        "Sueldo Período",
+        "Horas Extra",
+        "Comis./Bonos",
+        "Total Ingresos",
+        "IHSS Lab.",
+        "RAP Lab.",
+        "ISR",
+        "Préstamos",
+        "Ausencias",
+        "Total Ded.",
+        "Neto a Pagar",
+      ],
+      ...detalles.map((d) => [
+        d.empleado_nombre,
+        d.empleado_identidad,
+        d.empleado_puesto,
+        d.dias_trabajados,
+        Number(d.sueldo_periodo),
+        Number(d.horas_extra_monto),
+        Number(d.comisiones) + Number(d.bonos),
+        Number(d.total_ingresos),
+        Number(d.ihss_laboral),
+        Number(d.rap_laboral),
+        Number(d.isr_retenido),
+        Number(d.deduccion_prestamos),
+        Number(d.deduccion_ausencias),
+        Number(d.total_deducciones),
+        Number(d.neto_pagar),
+      ]),
+    ]
+    const hojas = [{ nombre: pla.codigo, filas, columnasMonto: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14] }]
+    const subtitulo = `${pla.tipo_label} · ${formatDate(pla.fecha_inicio)} al ${formatDate(pla.fecha_fin)} · Estado: ${pla.estado_label}`
+    if (formato === "excel") {
+      void downloadExcel(`Planilla_${pla.codigo}.xlsx`, hojas, { titulo: `Planilla ${pla.codigo}`, subtitulo })
+    } else {
+      downloadPdf(`Planilla_${pla.codigo}.pdf`, `Planilla ${pla.codigo}`, subtitulo, hojas)
     }
   }
 
@@ -535,6 +1150,9 @@ export function RrhhPage() {
           </p>
         </div>
         <div className="actions" style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+          <button type="button" className="button button-secondary" onClick={() => openNewNovedad()}>
+            + Registrar novedad / HE
+          </button>
           <button type="button" className="button button-secondary" onClick={() => openNewVacacion()}>
             + Programar vacaciones
           </button>
@@ -699,6 +1317,30 @@ export function RrhhPage() {
             </button>
             <button
               type="button"
+              className={tab === "novedades" ? "button" : "button button-secondary"}
+              onClick={() => setTab("novedades")}
+            >
+              Novedades / Horas Extra ({novedades.filter((n) => n.planilla === null).length})
+            </button>
+            <button
+              type="button"
+              className={tab === "planillas" ? "button" : "button button-secondary"}
+              onClick={() => setTab("planillas")}
+            >
+              Generar Planilla ({planillas.length})
+            </button>
+            <button
+              type="button"
+              className={tab === "prestaciones" ? "button" : "button button-secondary"}
+              onClick={() => {
+                setTab("prestaciones")
+                if (!prestPreview) void cargarPrestacionesPreview()
+              }}
+            >
+              13vo / 14vo Mes
+            </button>
+            <button
+              type="button"
               className={tab === "vacaciones" ? "button" : "button button-secondary"}
               onClick={() => setTab("vacaciones")}
             >
@@ -709,7 +1351,7 @@ export function RrhhPage() {
               className={tab === "configuracion" ? "button" : "button button-secondary"}
               onClick={() => setTab("configuracion")}
             >
-              Configuración Cesantía y Alertas
+              Configuración Honduras
             </button>
           </div>
 
@@ -1004,47 +1646,607 @@ export function RrhhPage() {
             </div>
           ) : null}
 
+          {tab === "novedades" ? (
+            <div className="panel" style={{ padding: "1rem" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", marginBottom: "1rem", flexWrap: "wrap" }}>
+                <div style={{ display: "flex", gap: "0.65rem", flexWrap: "wrap", flex: "1 1 320px" }}>
+                  <select value={filtroNovEmpleado} onChange={(e) => setFiltroNovEmpleado(e.target.value)}>
+                    <option value="">Todos los empleados</option>
+                    {empleados.map((emp) => (
+                      <option key={emp.id} value={String(emp.id)}>
+                        {emp.nombre_completo}
+                      </option>
+                    ))}
+                  </select>
+                  <select value={filtroNovTipo} onChange={(e) => setFiltroNovTipo(e.target.value)}>
+                    <option value="">Todos los tipos</option>
+                    <option value="horas_extra_diurna">Horas Extra Diurna (+{cfgDraft.recargo_hora_extra_diurna}%)</option>
+                    <option value="horas_extra_mixta">Horas Extra Mixta (+{cfgDraft.recargo_hora_extra_mixta}%)</option>
+                    <option value="horas_extra_nocturna">Horas Extra Nocturna (+{cfgDraft.recargo_hora_extra_nocturna}%)</option>
+                    <option value="comision">Comisión</option>
+                    <option value="bono">Bono</option>
+                    <option value="deduccion_prestamo">Deducción Préstamo</option>
+                    <option value="ausencia">Ausencia</option>
+                  </select>
+                  <select
+                    value={filtroNovPendiente}
+                    onChange={(e) => setFiltroNovPendiente(e.target.value as "todos" | "pendientes" | "aplicadas")}
+                  >
+                    <option value="todos">Todas</option>
+                    <option value="pendientes">Pendientes de planilla</option>
+                    <option value="aplicadas">Ya aplicadas</option>
+                  </select>
+                </div>
+                <button type="button" className="button" onClick={() => openNewNovedad()}>
+                  + Nueva novedad
+                </button>
+              </div>
+
+              <div className="table-wrap table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Fecha / Período</th>
+                      <th>Empleado</th>
+                      <th>Tipo</th>
+                      <th>Horas</th>
+                      <th>Monto</th>
+                      <th>Estado</th>
+                      <th>Observaciones</th>
+                      <th>Acciones</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredNovedades.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} style={{ textAlign: "center", padding: "1.5rem" }}>
+                          No hay novedades registradas con este filtro.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredNovedades.map((n) => (
+                        <tr key={n.id}>
+                          <td>
+                            <div>{formatDate(n.fecha)}</div>
+                            <div style={{ fontSize: "0.78rem", opacity: 0.75 }}>{n.periodo}</div>
+                          </td>
+                          <td>
+                            <strong>{n.empleado_nombre}</strong>
+                            <div style={{ fontSize: "0.8rem", opacity: 0.75 }}>{n.empleado_puesto}</div>
+                          </td>
+                          <td>
+                            <span
+                              className={`badge-pill ${
+                                n.tipo === "deduccion_prestamo" || n.tipo === "ausencia" ? "badge-warn" : "badge-info"
+                              }`}
+                            >
+                              {n.tipo_label}
+                            </span>
+                          </td>
+                          <td>{Number(n.cantidad_horas) > 0 ? `${n.cantidad_horas} h` : "—"}</td>
+                          <td>
+                            <strong>{money(n.monto)}</strong>
+                          </td>
+                          <td>
+                            {n.planilla ? (
+                              <span className="badge-pill badge-ok">En {n.planilla_codigo}</span>
+                            ) : (
+                              <span className="badge-pill badge-muted">Pendiente</span>
+                            )}
+                          </td>
+                          <td>{n.observaciones || "—"}</td>
+                          <td>
+                            {n.planilla === null ? (
+                              <div style={{ display: "flex", gap: "0.35rem" }}>
+                                <button type="button" className="button button-quiet" onClick={() => openEditNovedad(n)}>
+                                  Editar
+                                </button>
+                                <button type="button" className="button button-quiet" onClick={() => deleteNovedad(n)}>
+                                  Eliminar
+                                </button>
+                              </div>
+                            ) : (
+                              <span style={{ fontSize: "0.8rem", opacity: 0.65 }}>Bloqueada</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : null}
+
+          {tab === "planillas" ? (
+            <div style={{ display: "grid", gap: "1rem" }}>
+              {/* Generador de planilla */}
+              <div className="panel" style={{ padding: "1rem" }}>
+                <h2 style={{ marginTop: 0, marginBottom: "0.75rem", fontSize: "1.05rem" }}>
+                  Calcular y Generar Planilla (Honduras)
+                </h2>
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 170px), 1fr))",
+                    gap: "0.75rem",
+                    alignItems: "end",
+                  }}
+                >
+                  <label>
+                    Tipo de planilla
+                    <select value={plaTipo} onChange={(e) => setPlaTipo(e.target.value as "quincenal" | "mensual")}>
+                      <option value="quincenal">Quincenal (15 días)</option>
+                      <option value="mensual">Mensual (30 días)</option>
+                    </select>
+                  </label>
+                  <label>
+                    Fecha de inicio
+                    <input type="date" value={plaInicio} onChange={(e) => setPlaInicio(e.target.value)} />
+                  </label>
+                  <label>
+                    Fecha de fin
+                    <input type="date" value={plaFin} onChange={(e) => setPlaFin(e.target.value)} />
+                  </label>
+                  <label>
+                    Descripción / Referencia
+                    <input
+                      type="text"
+                      placeholder="Ej. 1ra Quincena Diciembre"
+                      value={plaDesc}
+                      onChange={(e) => setPlaDesc(e.target.value)}
+                    />
+                  </label>
+                </div>
+                <div style={{ display: "flex", gap: "0.6rem", marginTop: "0.9rem", flexWrap: "wrap" }}>
+                  <button type="button" className="button button-secondary" disabled={pending} onClick={previsualizarPlanilla}>
+                    {pending ? "Calculando…" : "Vista previa por empleado"}
+                  </button>
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={pending}
+                    onClick={() => void generarPlanillaBorrador()}
+                  >
+                    Generar borrador de planilla
+                  </button>
+                </div>
+
+                {plaPreview ? (
+                  <div style={{ marginTop: "1rem", borderTop: "1px solid rgba(148, 163, 184, 0.3)", paddingTop: "1rem" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem", marginBottom: "0.75rem" }}>
+                      <strong>
+                        Vista previa ({plaPreview.empleados_count} empleados) — Neto total:{" "}
+                        {money(plaPreview.totales.total_neto_pagar)}
+                      </strong>
+                      <span style={{ fontSize: "0.85rem", opacity: 0.8 }}>
+                        Aportes patronales (IHSS + RAP + INFOP): {money(plaPreview.totales.total_aportes_patronales)}
+                      </span>
+                    </div>
+                    <div className="table-wrap table-scroll">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Empleado</th>
+                            <th>Sueldo</th>
+                            <th>H. Extra</th>
+                            <th>Comis./Bonos</th>
+                            <th>Total Ing.</th>
+                            <th>IHSS Lab.</th>
+                            <th>RAP Lab.</th>
+                            <th>ISR</th>
+                            <th>Prést./Aus.</th>
+                            <th>Neto a Pagar</th>
+                            <th>Patronal</th>
+                            <th>Recibo</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {plaPreview.detalles.map((d) => (
+                            <tr key={d.empleado_id}>
+                              <td>
+                                <strong>{d.empleado_nombre}</strong>
+                                <div style={{ fontSize: "0.78rem", opacity: 0.75 }}>{d.empleado_puesto}</div>
+                              </td>
+                              <td>{money(d.sueldo_periodo)}</td>
+                              <td>{money(d.horas_extra_monto)}</td>
+                              <td>{money(Number(d.comisiones) + Number(d.bonos))}</td>
+                              <td><strong>{money(d.total_ingresos)}</strong></td>
+                              <td>{money(d.ihss_laboral)}</td>
+                              <td>{money(d.rap_laboral)}</td>
+                              <td>{money(d.isr_retenido)}</td>
+                              <td>{money(Number(d.deduccion_prestamos) + Number(d.deduccion_ausencias))}</td>
+                              <td><strong>{money(d.neto_pagar)}</strong></td>
+                              <td style={{ fontSize: "0.82rem" }}>{money(d.total_aportes_patronales)}</td>
+                              <td>
+                                <button
+                                  type="button"
+                                  className="button button-quiet"
+                                  onClick={() =>
+                                    imprimirReciboEmpleado(d, {
+                                      codigo: "VISTA-PREVIA",
+                                      tipo_label: plaPreview.tipo.toUpperCase(),
+                                      fecha_inicio: plaPreview.fecha_inicio,
+                                      fecha_fin: plaPreview.fecha_fin,
+                                    })
+                                  }
+                                >
+                                  Recibo PDF
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+
+              {/* Historial de planillas */}
+              <div className="panel" style={{ padding: "1rem" }}>
+                <h2 style={{ marginTop: 0, marginBottom: "0.75rem", fontSize: "1.05rem" }}>
+                  Planillas Registradas
+                </h2>
+                <div className="table-wrap table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Código</th>
+                        <th>Tipo / Período</th>
+                        <th>Bruto</th>
+                        <th>Deducciones</th>
+                        <th>Neto a Pagar</th>
+                        <th>Patronales</th>
+                        <th>Estado / Partida</th>
+                        <th>Acciones</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {planillas.length === 0 ? (
+                        <tr>
+                          <td colSpan={8} style={{ textAlign: "center", padding: "1.5rem" }}>
+                            Aún no se han generado planillas.
+                          </td>
+                        </tr>
+                      ) : (
+                        planillas.map((p) => (
+                          <tr key={p.id}>
+                            <td>
+                              <strong>{p.codigo}</strong>
+                              <div style={{ fontSize: "0.78rem", opacity: 0.75 }}>{p.detalles_count} emp.</div>
+                            </td>
+                            <td>
+                              <div>{p.tipo_label}</div>
+                              <div style={{ fontSize: "0.8rem", opacity: 0.75 }}>
+                                {formatDate(p.fecha_inicio)} – {formatDate(p.fecha_fin)}
+                              </div>
+                            </td>
+                            <td>{money(p.total_ingresos_brutos)}</td>
+                            <td>{money(p.total_deducciones)}</td>
+                            <td><strong>{money(p.total_neto_pagar)}</strong></td>
+                            <td>{money(p.total_aportes_patronales)}</td>
+                            <td>
+                              <span
+                                className={`badge-pill ${
+                                  p.estado === "pagada" ? "badge-ok" : p.estado === "aprobada" ? "badge-info" : "badge-warn"
+                                }`}
+                              >
+                                {p.estado_label}
+                              </span>
+                              {p.partida_contable_numero ? (
+                                <div style={{ fontSize: "0.78rem", opacity: 0.8, marginTop: "0.2rem" }}>
+                                  Asiento: {p.partida_contable_numero}
+                                </div>
+                              ) : null}
+                            </td>
+                            <td>
+                              <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }}>
+                                <button type="button" className="button button-quiet" onClick={() => void openPlanillaDetail(p.id)}>
+                                  Detalle / Recibos
+                                </button>
+                                {p.estado === "borrador" ? (
+                                  <>
+                                    <button type="button" className="button button-quiet" onClick={() => void aprobarPlanilla(p)}>
+                                      Aprobar y Contabilizar
+                                    </button>
+                                    <button type="button" className="button button-quiet" onClick={() => void eliminarPlanilla(p)}>
+                                      Eliminar
+                                    </button>
+                                  </>
+                                ) : null}
+                                {p.estado === "aprobada" ? (
+                                  <button type="button" className="button button-quiet" onClick={() => void pagarPlanilla(p)}>
+                                    Marcar Pagada
+                                  </button>
+                                ) : null}
+                              </div>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          {tab === "prestaciones" ? (
+            <div className="panel" style={{ padding: "1rem" }}>
+              <h2 style={{ marginTop: 0, marginBottom: "0.75rem", fontSize: "1.05rem" }}>
+                Cálculo de Aguinaldo (13vo Mes) y Décimo Cuarto Mes (14vo)
+              </h2>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 170px), 1fr))",
+                  gap: "0.75rem",
+                  alignItems: "end",
+                  marginBottom: "1rem",
+                }}
+              >
+                <label>
+                  Prestación
+                  <select
+                    value={prestTipo}
+                    onChange={(e) => setPrestTipo(e.target.value as "aguinaldo" | "decimocuarto")}
+                  >
+                    <option value="aguinaldo">Aguinaldo (13vo Mes · Ene–Dic)</option>
+                    <option value="decimocuarto">Décimo Cuarto Mes (14vo · Jul–Jun)</option>
+                  </select>
+                </label>
+                <label>
+                  Año
+                  <input type="number" min={2020} max={2100} value={prestAnio} onChange={(e) => setPrestAnio(e.target.value)} />
+                </label>
+                <label>
+                  Fecha de corte
+                  <input type="date" value={prestCorte} onChange={(e) => setPrestCorte(e.target.value)} />
+                </label>
+                <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+                  <button type="button" className="button button-secondary" disabled={pending} onClick={cargarPrestacionesPreview}>
+                    Calcular
+                  </button>
+                  {prestPreview ? (
+                    <button
+                      type="button"
+                      className="button"
+                      disabled={pending}
+                      onClick={() =>
+                        void generarPlanillaBorrador(
+                          prestPreview.tipo,
+                          prestPreview.periodo_inicio,
+                          prestPreview.fecha_corte,
+                          `${prestPreview.tipo === "aguinaldo" ? "Aguinaldo 13vo" : "14vo Mes"} ${prestPreview.anio}`
+                        )
+                      }
+                    >
+                      Generar Planilla
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+
+              {prestPreview ? (
+                <>
+                  <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "0.5rem", marginBottom: "0.75rem" }}>
+                    <span>
+                      Período legal: <strong>{formatDate(prestPreview.periodo_inicio)}</strong> al{" "}
+                      <strong>{formatDate(prestPreview.periodo_fin)}</strong> (corte {formatDate(prestPreview.fecha_corte)})
+                    </span>
+                    <strong style={{ fontSize: "1.1rem" }}>Total a pagar: {money(prestPreview.total_monto)}</strong>
+                  </div>
+                  <div className="table-wrap table-scroll">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Empleado</th>
+                          <th>Puesto</th>
+                          <th>Fecha ingreso</th>
+                          <th>Sueldo base</th>
+                          <th>Días / 360</th>
+                          <th>Proporción</th>
+                          <th>Monto a pagar</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {prestPreview.empleados.map((e) => (
+                          <tr key={e.empleado_id}>
+                            <td>
+                              <strong>{e.nombre_completo}</strong>
+                              <div style={{ fontSize: "0.78rem", opacity: 0.75 }}>{e.identidad}</div>
+                            </td>
+                            <td>{e.puesto}</td>
+                            <td>{formatDate(e.fecha_ingreso)}</td>
+                            <td>{money(e.sueldo_base)}</td>
+                            <td>{e.dias_trabajados} / 360</td>
+                            <td>
+                              <span className={`badge-pill ${e.completo ? "badge-ok" : "badge-info"}`}>
+                                {e.completo ? "100% Completo" : "Proporcional"}
+                              </span>
+                            </td>
+                            <td><strong>{money(e.monto)}</strong></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              ) : (
+                <p style={{ opacity: 0.75 }}>Presiona "Calcular" para ver el detalle proporcional por empleado.</p>
+              )}
+            </div>
+          ) : null}
+
           {tab === "configuracion" ? (
-            <div className="panel" style={{ padding: "1.25rem", maxWidth: "620px" }}>
-              <h2 style={{ marginTop: 0 }}>Parámetros de Cesantía y Alertas</h2>
-              <form onSubmit={saveConfiguracion} style={{ display: "grid", gap: "0.9rem" }}>
-                <label>
-                  Tope de auxilio de cesantía (meses/años, 0 = sin tope)
+            <div className="panel" style={{ padding: "1.25rem", maxWidth: "820px" }}>
+              <h2 style={{ marginTop: 0 }}>Parámetros Laborales, Planilla Honduras y Alertas</h2>
+              <form onSubmit={saveConfiguracion} style={{ display: "grid", gap: "1rem" }}>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "0.85rem" }}>
+                  <label>
+                    Tope de cesantía (meses, 0 = sin tope)
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={cfgDraft.tope_cesantia_meses}
+                      onChange={(e) => setCfgDraft({ ...cfgDraft, tope_cesantia_meses: sanitizeMoneyInput(e.target.value, 2) })}
+                      onBlur={() => setCfgDraft({ ...cfgDraft, tope_cesantia_meses: formatMoneyBlur(cfgDraft.tope_cesantia_meses, 2) || "0.00" })}
+                    />
+                  </label>
+                  <label>
+                    Alerta anticipada vacaciones (días)
+                    <input
+                      type="number"
+                      min={1}
+                      value={cfgDraft.dias_alerta_vacaciones_anticipada}
+                      onChange={(e) => setCfgDraft({ ...cfgDraft, dias_alerta_vacaciones_anticipada: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Alerta urgente vacaciones (días)
+                    <input
+                      type="number"
+                      min={1}
+                      value={cfgDraft.dias_alerta_vacaciones_urgente}
+                      onChange={(e) => setCfgDraft({ ...cfgDraft, dias_alerta_vacaciones_urgente: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Recordatorio aniversario (días)
+                    <input
+                      type="number"
+                      min={0}
+                      value={cfgDraft.dias_recordatorio_aniversario}
+                      onChange={(e) => setCfgDraft({ ...cfgDraft, dias_recordatorio_aniversario: e.target.value })}
+                    />
+                  </label>
+                </div>
+
+                <h3 style={{ margin: "0.25rem 0 0", fontSize: "0.98rem" }}>Horas Extra</h3>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 170px), 1fr))", gap: "0.85rem" }}>
+                  <label>
+                    Horas base mensuales
+                    <input
+                      type="number"
+                      min={1}
+                      value={cfgDraft.horas_mensuales_base}
+                      onChange={(e) => setCfgDraft({ ...cfgDraft, horas_mensuales_base: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Recargo HE Diurna (%)
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={cfgDraft.recargo_hora_extra_diurna}
+                      onChange={(e) => setCfgDraft({ ...cfgDraft, recargo_hora_extra_diurna: sanitizeMoneyInput(e.target.value, 2) })}
+                    />
+                  </label>
+                  <label>
+                    Recargo HE Mixta (%)
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={cfgDraft.recargo_hora_extra_mixta}
+                      onChange={(e) => setCfgDraft({ ...cfgDraft, recargo_hora_extra_mixta: sanitizeMoneyInput(e.target.value, 2) })}
+                    />
+                  </label>
+                  <label>
+                    Recargo HE Nocturna (%)
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={cfgDraft.recargo_hora_extra_nocturna}
+                      onChange={(e) => setCfgDraft({ ...cfgDraft, recargo_hora_extra_nocturna: sanitizeMoneyInput(e.target.value, 2) })}
+                    />
+                  </label>
+                </div>
+
+                <h3 style={{ margin: "0.25rem 0 0", fontSize: "0.98rem" }}>IHSS, RAP, INFOP e ISR</h3>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))", gap: "0.85rem" }}>
+                  <label>
+                    Techo salarial IHSS (L)
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={cfgDraft.ihss_techo_salarial}
+                      onChange={(e) => setCfgDraft({ ...cfgDraft, ihss_techo_salarial: sanitizeMoneyInput(e.target.value, 2) })}
+                    />
+                  </label>
+                  <label>
+                    IHSS Laboral (%)
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={cfgDraft.ihss_tasa_laboral}
+                      onChange={(e) => setCfgDraft({ ...cfgDraft, ihss_tasa_laboral: sanitizeMoneyInput(e.target.value, 2) })}
+                    />
+                  </label>
+                  <label>
+                    IHSS Patronal (%)
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={cfgDraft.ihss_tasa_patronal}
+                      onChange={(e) => setCfgDraft({ ...cfgDraft, ihss_tasa_patronal: sanitizeMoneyInput(e.target.value, 2) })}
+                    />
+                  </label>
+                  <label>
+                    RAP Laboral (%)
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={cfgDraft.rap_tasa_laboral}
+                      onChange={(e) => setCfgDraft({ ...cfgDraft, rap_tasa_laboral: sanitizeMoneyInput(e.target.value, 2) })}
+                    />
+                  </label>
+                  <label>
+                    RAP Patronal (%)
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={cfgDraft.rap_tasa_patronal}
+                      onChange={(e) => setCfgDraft({ ...cfgDraft, rap_tasa_patronal: sanitizeMoneyInput(e.target.value, 2) })}
+                    />
+                  </label>
+                  <label>
+                    Techo RAP (L, 0 = sin techo)
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={cfgDraft.rap_techo_salarial}
+                      onChange={(e) => setCfgDraft({ ...cfgDraft, rap_techo_salarial: sanitizeMoneyInput(e.target.value, 2) })}
+                    />
+                  </label>
+                  <label>
+                    INFOP Patronal (%)
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={cfgDraft.infop_tasa_patronal}
+                      onChange={(e) => setCfgDraft({ ...cfgDraft, infop_tasa_patronal: sanitizeMoneyInput(e.target.value, 2) })}
+                    />
+                  </label>
+                  <label>
+                    Gastos Médicos Anual ISR (L)
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={cfgDraft.isr_gastos_medicos_anual}
+                      onChange={(e) => setCfgDraft({ ...cfgDraft, isr_gastos_medicos_anual: sanitizeMoneyInput(e.target.value, 2) })}
+                    />
+                  </label>
+                </div>
+                <label style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
                   <input
-                    type="text"
-                    inputMode="decimal"
-                    value={cfgDraft.tope_cesantia_meses}
-                    onChange={(e) => setCfgDraft({ ...cfgDraft, tope_cesantia_meses: sanitizeMoneyInput(e.target.value, 2) })}
-                    onBlur={() => setCfgDraft({ ...cfgDraft, tope_cesantia_meses: formatMoneyBlur(cfgDraft.tope_cesantia_meses, 2) || "0.00" })}
+                    type="checkbox"
+                    checked={cfgDraft.rap_aplicar_sobre_excedente_ihss}
+                    onChange={(e) => setCfgDraft({ ...cfgDraft, rap_aplicar_sobre_excedente_ihss: e.target.checked })}
                   />
+                  Calcular RAP solo sobre el excedente del techo salarial del IHSS
                 </label>
-                <label>
-                  Alerta anticipada de vacaciones (días antes)
-                  <input
-                    type="number"
-                    min={1}
-                    value={cfgDraft.dias_alerta_vacaciones_anticipada}
-                    onChange={(e) => setCfgDraft({ ...cfgDraft, dias_alerta_vacaciones_anticipada: e.target.value })}
-                  />
-                </label>
-                <label>
-                  Alerta urgente de vacaciones (días antes)
-                  <input
-                    type="number"
-                    min={1}
-                    value={cfgDraft.dias_alerta_vacaciones_urgente}
-                    onChange={(e) => setCfgDraft({ ...cfgDraft, dias_alerta_vacaciones_urgente: e.target.value })}
-                  />
-                </label>
-                <label>
-                  Recordatorio de aniversario laboral (días antes)
-                  <input
-                    type="number"
-                    min={0}
-                    value={cfgDraft.dias_recordatorio_aniversario}
-                    onChange={(e) => setCfgDraft({ ...cfgDraft, dias_recordatorio_aniversario: e.target.value })}
-                  />
-                </label>
+
                 <div>
                   <button type="submit" className="button" disabled={pending}>
                     {pending ? "Guardando…" : "Guardar configuración"}
@@ -1302,6 +2504,215 @@ export function RrhhPage() {
             </button>
           </div>
         </form>
+      </Modal>
+
+      {/* Modal Registrar/Editar Novedad de Planilla */}
+      <Modal
+        open={novModalOpen}
+        onClose={() => setNovModalOpen(false)}
+        title={novDraft.id ? "Editar novedad de planilla" : "Registrar novedad / horas extra"}
+      >
+        <form onSubmit={saveNovedad} style={{ display: "grid", gap: "0.85rem" }}>
+          <label>
+            Empleado *
+            <select
+              required
+              value={novDraft.empleado}
+              onChange={(e) => {
+                const empId = e.target.value
+                const est = estimarMontoNovedad(empId, novDraft.tipo, novDraft.cantidad_horas)
+                setNovDraft({
+                  ...novDraft,
+                  empleado: empId,
+                  monto: est || novDraft.monto,
+                })
+              }}
+            >
+              <option value="">Seleccione un empleado…</option>
+              {empleados.filter((x) => x.activo).map((emp) => (
+                <option key={emp.id} value={String(emp.id)}>
+                  {emp.nombre_completo} ({money(emp.sueldo_base)})
+                </option>
+              ))}
+            </select>
+          </label>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 170px), 1fr))", gap: "0.75rem" }}>
+            <label>
+              Fecha *
+              <input
+                required
+                type="date"
+                value={novDraft.fecha}
+                onChange={(e) =>
+                  setNovDraft({
+                    ...novDraft,
+                    fecha: e.target.value,
+                    periodo: e.target.value ? e.target.value.slice(0, 7) : novDraft.periodo,
+                  })
+                }
+              />
+            </label>
+            <label>
+              Período (YYYY-MM)
+              <input
+                value={novDraft.periodo}
+                onChange={(e) => setNovDraft({ ...novDraft, periodo: e.target.value })}
+                placeholder="2026-12"
+              />
+            </label>
+          </div>
+          <label>
+            Tipo de novedad *
+            <select
+              value={novDraft.tipo}
+              onChange={(e) => {
+                const nextTipo = e.target.value as TipoNovedad
+                const est = estimarMontoNovedad(novDraft.empleado, nextTipo, novDraft.cantidad_horas)
+                setNovDraft({ ...novDraft, tipo: nextTipo, monto: est || "" })
+              }}
+            >
+              <option value="horas_extra_diurna">Horas Extra Diurna (+{cfgDraft.recargo_hora_extra_diurna}%)</option>
+              <option value="horas_extra_mixta">Horas Extra Mixta (+{cfgDraft.recargo_hora_extra_mixta}%)</option>
+              <option value="horas_extra_nocturna">Horas Extra Nocturna (+{cfgDraft.recargo_hora_extra_nocturna}%)</option>
+              <option value="comision">Comisión</option>
+              <option value="bono">Bono</option>
+              <option value="deduccion_prestamo">Deducción Préstamo</option>
+              <option value="ausencia">Ausencia</option>
+            </select>
+          </label>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 170px), 1fr))", gap: "0.75rem" }}>
+            <label>
+              Cantidad de horas
+              <input
+                type="text"
+                inputMode="decimal"
+                placeholder="0.00"
+                value={novDraft.cantidad_horas}
+                onChange={(e) => {
+                  const hrs = sanitizeMoneyInput(e.target.value, 2)
+                  const est = estimarMontoNovedad(novDraft.empleado, novDraft.tipo, hrs)
+                  setNovDraft({ ...novDraft, cantidad_horas: hrs, monto: est || novDraft.monto })
+                }}
+              />
+            </label>
+            <label>
+              Monto (L)
+              <input
+                type="text"
+                inputMode="decimal"
+                placeholder="Auto si horas > 0"
+                value={novDraft.monto}
+                onChange={(e) => setNovDraft({ ...novDraft, monto: sanitizeMoneyInput(e.target.value, 2) })}
+              />
+            </label>
+          </div>
+          <label>
+            Observaciones
+            <textarea
+              rows={2}
+              value={novDraft.observaciones}
+              onChange={(e) => setNovDraft({ ...novDraft, observaciones: e.target.value })}
+            />
+          </label>
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: "0.5rem" }}>
+            <button type="button" className="button button-secondary" onClick={() => setNovModalOpen(false)}>
+              Cancelar
+            </button>
+            <button type="submit" className="button" disabled={pending}>
+              {pending ? "Guardando…" : "Guardar"}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Detalle de Planilla y Recibos */}
+      <Modal
+        open={Boolean(detailPlanilla)}
+        onClose={() => setDetailPlanilla(null)}
+        title={detailPlanilla ? `Planilla ${detailPlanilla.codigo} · ${detailPlanilla.tipo_label}` : ""}
+      >
+        {detailPlanilla ? (
+          <div style={{ display: "grid", gap: "0.9rem" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem" }}>
+              <div>
+                <div>
+                  <strong>Período:</strong> {formatDate(detailPlanilla.fecha_inicio)} al {formatDate(detailPlanilla.fecha_fin)}
+                </div>
+                <div style={{ fontSize: "0.85rem", opacity: 0.8 }}>
+                  Estado: <strong>{detailPlanilla.estado_label}</strong>
+                  {detailPlanilla.partida_contable_numero ? ` · Partida ${detailPlanilla.partida_contable_numero}` : ""}
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+                <button type="button" className="button button-secondary" onClick={() => exportarPlanilla(detailPlanilla, "excel")}>
+                  Excel
+                </button>
+                <button type="button" className="button button-secondary" onClick={() => exportarPlanilla(detailPlanilla, "pdf")}>
+                  PDF General
+                </button>
+                {detailPlanilla.estado === "borrador" ? (
+                  <button type="button" className="button" disabled={pending} onClick={() => void aprobarPlanilla(detailPlanilla)}>
+                    Aprobar y Contabilizar
+                  </button>
+                ) : null}
+                {detailPlanilla.estado === "aprobada" ? (
+                  <button type="button" className="button" disabled={pending} onClick={() => void pagarPlanilla(detailPlanilla)}>
+                    Marcar Pagada
+                  </button>
+                ) : null}
+              </div>
+            </div>
+
+            <div className="table-wrap table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Empleado</th>
+                    <th>Ingresos</th>
+                    <th>IHSS/RAP/ISR</th>
+                    <th>Prést./Aus.</th>
+                    <th>Neto</th>
+                    <th>Patronal</th>
+                    <th>Recibo</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(detailPlanilla.detalles ?? []).map((d) => (
+                    <tr key={d.id ?? d.empleado_id}>
+                      <td>
+                        <strong>{d.empleado_nombre}</strong>
+                        <div style={{ fontSize: "0.78rem", opacity: 0.75 }}>{d.empleado_puesto}</div>
+                      </td>
+                      <td>{money(d.total_ingresos)}</td>
+                      <td>
+                        {money(Number(d.ihss_laboral) + Number(d.rap_laboral) + Number(d.isr_retenido))}
+                      </td>
+                      <td>{money(Number(d.deduccion_prestamos) + Number(d.deduccion_ausencias))}</td>
+                      <td><strong>{money(d.neto_pagar)}</strong></td>
+                      <td>{money(d.total_aportes_patronales)}</td>
+                      <td>
+                        <button
+                          type="button"
+                          className="button button-quiet"
+                          onClick={() =>
+                            imprimirReciboEmpleado(d, {
+                              codigo: detailPlanilla.codigo,
+                              tipo_label: detailPlanilla.tipo_label,
+                              fecha_inicio: detailPlanilla.fecha_inicio,
+                              fecha_fin: detailPlanilla.fecha_fin,
+                            })
+                          }
+                        >
+                          Recibo PDF
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : null}
       </Modal>
     </div>
   )
