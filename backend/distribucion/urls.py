@@ -38,6 +38,7 @@ from .views import (
     VehiculoRestablecerView,
 )
 from .views_workflow import (
+    CargaCerrarGerenciaView,
     CargaFinalizarRutaView,
     EncargoGerenciaEstadoView,
     EncargoGerenciaListCreateView,
@@ -65,6 +66,7 @@ urlpatterns = [
     path("distribucion/cargas/<int:carga_id>/mantener-abierto/", CargaMantenerAbiertoView.as_view(), name="carga-mantener-abierto"),
     path("distribucion/cargas/<int:carga_id>/decidir-salida/", CargaDecidirSalidaView.as_view(), name="carga-decidir-salida"),
     path("distribucion/cargas/<int:carga_id>/finalizar-ruta/", CargaFinalizarRutaView.as_view(), name="carga-finalizar-ruta"),
+    path("distribucion/cargas/<int:carga_id>/cerrar-gerencia/", CargaCerrarGerenciaView.as_view(), name="carga-cerrar-gerencia"),
     path("distribucion/cargas/<int:carga_id>/liquidar/", CargaLiquidarView.as_view(), name="carga-liquidar"),
     path("distribucion/liquidaciones/<int:pk>/decidir/", LiquidacionDecidirView.as_view(), name="liquidacion-decidir"),
     path("gerencia/pendientes/", GerenciaPendientesView.as_view(), name="gerencia-pendientes"),

@@ -441,7 +441,10 @@ def _resumen_carga(carga):
         estado_label = "Cierre automático · Pendiente confirmación de regreso y revisión de carga"
     elif carga.estado == "regreso_pendiente_chequeo":
         estado_operativo = "regreso_pendiente_chequeo"
-        estado_label = "Regreso declarado · Pendiente chequeo bodega"
+        if isinstance(carga.declaracion_regreso, dict) and carga.declaracion_regreso.get("cerrado_por_gerencia"):
+            estado_label = "Terminada por Gerencia · Pendiente chequeo recepción"
+        else:
+            estado_label = "Regreso declarado · Pendiente chequeo bodega"
     elif carga.chequeo_salida_aprobado or carga.estado == "en_ruta":
         estado_operativo = "en_ruta"
         estado_label = "En ruta"

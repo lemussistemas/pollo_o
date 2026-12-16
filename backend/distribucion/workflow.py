@@ -5,6 +5,7 @@ from django.db import transaction
 from django.db.models import Sum
 from django.utils import timezone
 
+from accounts.audit import registrar_auditoria
 from accounts.permissions import validar_no_auto_aprobacion
 from bodega.models import Existencia
 from bodega.services import StockError, existencias_bodega_fefo
@@ -18,6 +19,7 @@ from .models import (
     EstadoEncargo,
     EstadoSolicitudCarga,
     HistorialTransicion,
+    LiquidacionRuta,
     ModalidadJornada,
     MovimientoVehiculo,
     Retorno,
@@ -556,6 +558,84 @@ def finalizar_ruta_vendedor(
         origen=origen,
         operacion_uuid=str(parsed_uuid or ""),
         observaciones=obs or "Vendedor finalizó ruta; pendiente chequeo físico de bodega.",
+    )
+    return carga, True
+
+
+@transaction.atomic
+def cerrar_ruta_gerencia(
+    *,
+    carga,
+    usuario,
+    motivo="",
+    origen="web",
+):
+    """
+    Permite a Gerencia/Admin cerrar/terminar una ruta activa y enviarla
+    directamente al estado `regreso_pendiente_chequeo` para chequeo físico en recepción.
+    """
+    carga = Carga.objects.select_for_update().select_related("vehiculo").get(pk=carga.pk)
+
+    if (
+        Retorno.objects.filter(carga=carga).exists()
+        or LiquidacionRuta.objects.filter(carga=carga).exists()
+        or carga.estado in (EstadoCarga.CERRADA, EstadoCarga.PENDIENTE_AUTORIZACION_CIERRE)
+    ):
+        raise WorkflowError("Esta ruta ya fue liquidada o cerrada y no puede terminarse nuevamente.")
+    if carga.estado == EstadoCarga.CANCELADA:
+        raise WorkflowError("Esta ruta está anulada/cancelada y no puede terminarse.")
+    if carga.estado == EstadoCarga.REGRESO_PENDIENTE_CHEQUEO:
+        return carga, False
+    if carga.estado not in (EstadoCarga.EN_RUTA, EstadoCarga.CONFIRMADA):
+        raise WorkflowError(
+            f"Solo se pueden terminar rutas activas (estado actual: {carga.get_estado_display()})."
+        )
+
+    estado_anterior = carga.estado
+    ahora = timezone.now()
+    motivo_limpio = (motivo or "").strip()
+    nombre_gerente = usuario.get_full_name().strip() or usuario.username
+
+    carga.estado = EstadoCarga.REGRESO_PENDIENTE_CHEQUEO
+    carga.regreso_declarado_por = usuario
+    carga.regreso_declarado_en = ahora
+    carga.declaracion_regreso = {
+        "cerrado_por_gerencia": True,
+        "cerrado_por_id": usuario.id,
+        "cerrado_por_nombre": nombre_gerente,
+        "cerrado_en": ahora.isoformat(),
+        "observaciones": motivo_limpio
+        or "Ruta terminada por Gerencia; pendiente chequeo de carga en recepción.",
+    }
+    carga.save(
+        update_fields=[
+            "estado",
+            "regreso_declarado_por",
+            "regreso_declarado_en",
+            "declaracion_regreso",
+        ]
+    )
+
+    registrar_transicion(
+        entidad="carga",
+        entidad_id=carga.id,
+        estado_anterior=estado_anterior,
+        estado_nuevo=EstadoCarga.REGRESO_PENDIENTE_CHEQUEO,
+        usuario=usuario,
+        origen=origen,
+        observaciones=motivo_limpio
+        or f"Ruta terminada por Gerencia ({nombre_gerente}); pendiente chequeo de carga en recepción.",
+    )
+    registrar_auditoria(
+        usuario=usuario,
+        modulo="DISTRIBUCION",
+        accion="RUTA_CERRADA_GERENCIA",
+        detalle=(
+            f"Ruta/carga #{carga.id} ({carga.vehiculo.nombre}) terminada por Gerencia ({nombre_gerente}) el {ahora.isoformat()}."
+            + (f" Motivo: {motivo_limpio}" if motivo_limpio else "")
+        ),
+        referencia=f"CARGA-{carga.id}",
+        origen="WEB",
     )
     return carga, True
 

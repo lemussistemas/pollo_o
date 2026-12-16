@@ -30,6 +30,7 @@ from .models import (
 from .workflow import (
     WorkflowError,
     actualizar_estado_encargo,
+    cerrar_ruta_gerencia,
     chequear_y_despachar_solicitud,
     crear_encargo_gerencia,
     crear_solicitud_carga,
@@ -343,6 +344,42 @@ class CargaFinalizarRutaView(APIView):
                 "changed": changed,
                 "carga_id": carga.id,
                 "estado": carga.estado,
+                "regreso_declarado_en": carga.regreso_declarado_en.isoformat() if carga.regreso_declarado_en else None,
+            }
+        )
+
+
+class CargaCerrarGerenciaView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, carga_id):
+        role_code = getattr(getattr(request.user, "role", None), "code", "")
+        if not (request.user.is_superuser or role_code in ("admin", "gerencia")):
+            raise PermissionDenied("Solo Gerencia o Admin puede terminar una ruta y enviarla a recepción.")
+
+        carga = get_object_or_404(Carga.objects.select_related("vehiculo__vendedor"), pk=carga_id)
+        motivo = ""
+        if isinstance(request.data, dict):
+            motivo = request.data.get("motivo") or request.data.get("observaciones") or ""
+        try:
+            carga, changed = cerrar_ruta_gerencia(
+                carga=carga,
+                usuario=request.user,
+                motivo=motivo,
+                origen="web",
+            )
+        except (WorkflowError, StockError) as exc:
+            raise ValidationError({"detail": str(exc)}) from exc
+
+        return Response(
+            {
+                "status": "regreso_pendiente_chequeo",
+                "changed": changed,
+                "carga_id": carga.id,
+                "estado": carga.estado,
+                "cerrado_por_gerencia": True,
+                "cerrado_por_id": request.user.id,
+                "cerrado_por_nombre": _nombre_usuario(request.user),
                 "regreso_declarado_en": carga.regreso_declarado_en.isoformat() if carga.regreso_declarado_en else None,
             }
         )

@@ -67,7 +67,11 @@ type CargaResumen = {
   estado_operativo_label?: string
   regreso_declarado_en?: string | null
   regreso_declarado_por_nombre?: string
-  declaracion_regreso?: { observaciones?: string } | null
+  declaracion_regreso?: {
+    observaciones?: string
+    cerrado_por_gerencia?: boolean
+    cerrado_por_nombre?: string
+  } | null
   mantener_abierto_siguiente_dia?: boolean
   cierre_automatico?: boolean
   cierre_automatico_en?: string | null
@@ -213,6 +217,10 @@ export function DispatchPage() {
   const [rutaModalError, setRutaModalError] = useState("")
   const [rutaSaving, setRutaSaving] = useState(false)
 
+  // Cierre de ruta desde Gerencia (envío directo a chequeo en recepción)
+  const [closingCarga, setClosingCarga] = useState<CargaResumen | null>(null)
+  const [cierreMotivo, setCierreMotivo] = useState("")
+
   const loadRutas = useCallback(async () => {
     const data = await api<RutaCatalogo[]>("/api/distribucion/rutas/")
     setRutas(data)
@@ -287,6 +295,31 @@ export function DispatchPage() {
       await Promise.all([loadChequeos(), loadDespacho()])
     } catch (cause: unknown) {
       setError(cause instanceof ApiError ? cause.message : "No se pudo declarar la finalización de ruta.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function onConfirmCerrarGerencia() {
+    if (!closingCarga) return
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      await api(`/api/distribucion/cargas/${closingCarga.id}/cerrar-gerencia/`, {
+        method: "POST",
+        body: JSON.stringify({
+          motivo: cierreMotivo.trim(),
+        }),
+      })
+      setSuccess(
+        `Ruta terminada por Gerencia para ${closingCarga.vehiculo_nombre}. Ahora espera únicamente el chequeo físico de carga en recepción.`,
+      )
+      setClosingCarga(null)
+      setCierreMotivo("")
+      await Promise.all([loadChequeos(), loadDespacho()])
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo terminar la ruta desde Gerencia.")
     } finally {
       setSaving(false)
     }
@@ -846,6 +879,19 @@ export function DispatchPage() {
                         </td>
                         <td>
                           <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+                            {isGerencia ? (
+                              <button
+                                type="button"
+                                className="button"
+                                disabled={saving}
+                                onClick={() => {
+                                  setClosingCarga(c)
+                                  setCierreMotivo("")
+                                }}
+                              >
+                                Terminar Ruta (Enviar a Recepción)
+                              </button>
+                            ) : null}
                             <button
                               type="button"
                               className="button button-quiet"
@@ -907,6 +953,17 @@ export function DispatchPage() {
                         </td>
                         <td>
                           <div>{c.ruta_label}</div>
+                          {c.declaracion_regreso?.cerrado_por_gerencia ? (
+                            <span
+                              className="badge-pill badge-warn"
+                              style={{ marginTop: "0.2rem", display: "inline-block" }}
+                            >
+                              Terminada por Gerencia
+                              {c.regreso_declarado_por_nombre || c.declaracion_regreso?.cerrado_por_nombre
+                                ? ` · ${c.regreso_declarado_por_nombre || c.declaracion_regreso?.cerrado_por_nombre}`
+                                : ""}
+                            </span>
+                          ) : null}
                           {c.cierre_automatico ? (
                             <span className="badge-pill badge-warn" style={{ marginTop: "0.2rem", display: "inline-block" }}>
                               Cierre automático · Pendiente confirmación
@@ -1343,6 +1400,90 @@ export function DispatchPage() {
                     )}
                   </tbody>
                 </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {closingCarga ? (
+        <div className="modal-backdrop-blocking" role="dialog" aria-modal="true" aria-labelledby="cerrar-gerencia-title">
+          <div className="modal-window-blocking" style={{ maxWidth: 520, width: "92%" }}>
+            <div className="modal-header-blocking">
+              <div>
+                <p className="eyebrow">Cierre administrativo de ruta</p>
+                <h2 id="cerrar-gerencia-title">Terminar Ruta (Enviar a Recepción)</h2>
+              </div>
+              <button
+                type="button"
+                className="button button-quiet"
+                disabled={saving}
+                onClick={() => {
+                  setClosingCarga(null)
+                  setCierreMotivo("")
+                }}
+              >
+                Cancelar
+              </button>
+            </div>
+            <div className="modal-body-blocking stack">
+              <p className="perm-help">
+                Esta acción cerrará la ruta activa y la enviará directamente al área de recepción, donde quedará esperando
+                únicamente el chequeo físico de carga en bodega.
+              </p>
+              <div
+                style={{
+                  background: "var(--surface-2, #f8fafc)",
+                  border: "1px solid var(--border, #e2e8f0)",
+                  borderRadius: "8px",
+                  padding: "0.75rem 1rem",
+                  fontSize: "0.92rem",
+                }}
+              >
+                <div>
+                  <strong>Camión:</strong> {closingCarga.vehiculo_nombre}
+                </div>
+                <div>
+                  <strong>Ruta:</strong> {closingCarga.ruta_label || "Sin ruta"}
+                </div>
+                <div>
+                  <strong>Vendedor:</strong> {closingCarga.vendedor_nombre}
+                </div>
+                <div>
+                  <strong>Fecha:</strong> {fmtDate(closingCarga.fecha)}
+                </div>
+              </div>
+              <label className="stack" style={{ gap: "0.35rem" }}>
+                <span>Motivo u observaciones (opcional)</span>
+                <input
+                  type="text"
+                  placeholder="Ej. Cierre autorizado por Gerencia al finalizar jornada"
+                  maxLength={240}
+                  value={cierreMotivo}
+                  onChange={(e) => setCierreMotivo(e.target.value)}
+                  disabled={saving}
+                />
+              </label>
+              <div style={{ display: "flex", gap: "0.5rem", justifyContent: "flex-end", flexWrap: "wrap", marginTop: "0.5rem" }}>
+                <button
+                  type="button"
+                  className="button button-quiet"
+                  disabled={saving}
+                  onClick={() => {
+                    setClosingCarga(null)
+                    setCierreMotivo("")
+                  }}
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  className="button"
+                  disabled={saving}
+                  onClick={() => void onConfirmCerrarGerencia()}
+                >
+                  {saving ? "Procesando..." : "Confirmar y enviar a Recepción"}
+                </button>
               </div>
             </div>
           </div>
