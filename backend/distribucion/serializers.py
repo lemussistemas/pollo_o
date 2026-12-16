@@ -24,6 +24,10 @@ class VehiculoSerializer(serializers.ModelSerializer):
             "vendedor",
             "vendedor_nombre",
             "activo",
+            "kilometraje_actual",
+            "en_mantenimiento",
+            "motivo_mantenimiento",
+            "mantenimiento_desde",
         ]
 
     def get_vendedor_nombre(self, vehiculo):

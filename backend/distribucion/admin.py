@@ -1,6 +1,17 @@
 from django.contrib import admin
 
-from .models import Carga, CargaLinea, Despacho, DespachoLinea, Retorno, RetornoLinea, Vehiculo
+from .models import (
+    Carga,
+    CargaLinea,
+    Despacho,
+    DespachoLinea,
+    OrdenMantenimiento,
+    PlanMantenimientoPreventivo,
+    RegistroKilometraje,
+    Retorno,
+    RetornoLinea,
+    Vehiculo,
+)
 
 
 class CargaLineaInline(admin.TabularInline):
@@ -39,3 +50,21 @@ class RetornoAdmin(admin.ModelAdmin):
 class CargaAdmin(admin.ModelAdmin):
     list_display = ("fecha", "vehiculo", "creado_por")
     inlines = [CargaLineaInline]
+
+
+@admin.register(RegistroKilometraje)
+class RegistroKilometrajeAdmin(admin.ModelAdmin):
+    list_display = ("vehiculo", "fecha", "kilometraje", "origen", "registrado_por")
+    list_filter = ("origen", "vehiculo")
+
+
+@admin.register(PlanMantenimientoPreventivo)
+class PlanMantenimientoPreventivoAdmin(admin.ModelAdmin):
+    list_display = ("vehiculo", "nombre_servicio", "proximo_km", "proxima_fecha", "activo")
+    list_filter = ("activo", "vehiculo")
+
+
+@admin.register(OrdenMantenimiento)
+class OrdenMantenimientoAdmin(admin.ModelAdmin):
+    list_display = ("id", "vehiculo", "tipo", "estado", "fecha_ingreso", "costo_total")
+    list_filter = ("estado", "tipo", "vehiculo")

@@ -5,6 +5,16 @@ from .liquidacion_views import (
     GerenciaPendientesView,
     LiquidacionDecidirView,
 )
+from .mantenimiento_views import (
+    AlertasMantenimientoView,
+    MantenimientoResumenView,
+    OrdenMantenimientoDetailView,
+    OrdenMantenimientoListCreateView,
+    PlanMantenimientoDetailView,
+    PlanMantenimientoListCreateView,
+    RegistroKilometrajeListCreateView,
+    ReporteCostosMantenimientoView,
+)
 from .views import (
     AprobarChequeoSalidaView,
     CargaDecidirSalidaView,
@@ -68,4 +78,12 @@ urlpatterns = [
     path("distribucion/solicitudes-productos/<int:pk>/responder/", SolicitudProductoEspecialResponderView.as_view(), name="distribucion-solicitudes-productos-responder"),
     path("distribucion/despachos/", DespachoListCreateView.as_view(), name="despachos"),
     path("distribucion/retornos/", RetornoListCreateView.as_view(), name="retornos"),
+    path("distribucion/mantenimiento/resumen/", MantenimientoResumenView.as_view(), name="distribucion-mantenimiento-resumen"),
+    path("distribucion/mantenimiento/kilometraje/", RegistroKilometrajeListCreateView.as_view(), name="distribucion-mantenimiento-kilometraje"),
+    path("distribucion/mantenimiento/planes/", PlanMantenimientoListCreateView.as_view(), name="distribucion-mantenimiento-planes"),
+    path("distribucion/mantenimiento/planes/<int:pk>/", PlanMantenimientoDetailView.as_view(), name="distribucion-mantenimiento-plan-detail"),
+    path("distribucion/mantenimiento/alertas/", AlertasMantenimientoView.as_view(), name="distribucion-mantenimiento-alertas"),
+    path("distribucion/mantenimiento/ordenes/", OrdenMantenimientoListCreateView.as_view(), name="distribucion-mantenimiento-ordenes"),
+    path("distribucion/mantenimiento/ordenes/<int:pk>/", OrdenMantenimientoDetailView.as_view(), name="distribucion-mantenimiento-orden-detail"),
+    path("distribucion/mantenimiento/reporte-costos/", ReporteCostosMantenimientoView.as_view(), name="distribucion-mantenimiento-reporte-costos"),
 ]

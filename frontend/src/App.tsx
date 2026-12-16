@@ -31,6 +31,9 @@ const RrhhPage = lazy(() => import("./pages/RrhhPage.tsx").then((m) => ({ defaul
 const ActivosFijosPage = lazy(() =>
   import("./pages/ActivosFijosPage.tsx").then((m) => ({ default: m.ActivosFijosPage })),
 )
+const MantenimientoFlotaPage = lazy(() =>
+  import("./pages/MantenimientoFlotaPage.tsx").then((m) => ({ default: m.MantenimientoFlotaPage })),
+)
 
 function RequireAuth() {
   const { user, ready } = useAuth()
@@ -91,6 +94,14 @@ export function App() {
             element={
               <Suspense fallback={<p className="boot">Cargando Activos Fijos…</p>}>
                 <ActivosFijosPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="/mantenimiento-flota"
+            element={
+              <Suspense fallback={<p className="boot">Cargando Mantenimiento de Flota…</p>}>
+                <MantenimientoFlotaPage />
               </Suspense>
             }
           />

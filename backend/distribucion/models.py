@@ -1,5 +1,9 @@
+from datetime import timedelta
+from decimal import Decimal
+
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 from config.models_protection import TransactionalModelMixin
 
@@ -44,6 +48,7 @@ class Vehiculo(models.Model):
         related_name="vehiculos",
     )
     activo = models.BooleanField("activo", default=True)
+    kilometraje_actual = models.PositiveIntegerField("kilometraje actual", default=0)
     en_mantenimiento = models.BooleanField("en mantenimiento", default=False)
     motivo_mantenimiento = models.CharField("motivo de mantenimiento / taller", max_length=240, blank=True, default="")
     mantenimiento_desde = models.DateTimeField("en mantenimiento desde", null=True, blank=True)
@@ -608,3 +613,165 @@ class ConfiguracionRutaVendedor(models.Model):
 
     def __str__(self):
         return f"{self.vendedor} · zona={self.zona_codigo or 'todas'}"
+
+
+class OrigenKilometraje(models.TextChoices):
+    RUTA = "ruta", "Ruta"
+    MANUAL = "manual", "Manual"
+
+
+class RegistroKilometraje(models.Model):
+    vehiculo = models.ForeignKey(
+        Vehiculo,
+        verbose_name="vehículo",
+        related_name="registros_kilometraje",
+        on_delete=models.CASCADE,
+    )
+    fecha = models.DateField("fecha", default=timezone.localdate)
+    kilometraje = models.PositiveIntegerField("kilometraje")
+    origen = models.CharField(
+        "origen",
+        max_length=16,
+        choices=OrigenKilometraje.choices,
+        default=OrigenKilometraje.MANUAL,
+    )
+    observaciones = models.CharField("observaciones", max_length=240, blank=True, default="")
+    registrado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        verbose_name="registrado por",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="registros_kilometraje",
+    )
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+
+    class Meta:
+        ordering = ["-fecha", "-id"]
+        verbose_name = "registro de kilometraje"
+        verbose_name_plural = "registros de kilometraje"
+
+    def __str__(self):
+        return f"{self.vehiculo} · {self.kilometraje} km ({self.fecha})"
+
+
+class PlanMantenimientoPreventivo(models.Model):
+    vehiculo = models.ForeignKey(
+        Vehiculo,
+        verbose_name="vehículo",
+        related_name="planes_mantenimiento",
+        on_delete=models.CASCADE,
+    )
+    nombre_servicio = models.CharField("nombre del servicio", max_length=120)
+    cada_km = models.PositiveIntegerField("cada km", null=True, blank=True)
+    cada_dias = models.PositiveIntegerField("cada días", null=True, blank=True)
+    ultimo_km = models.PositiveIntegerField("último km", default=0)
+    ultima_fecha = models.DateField("última fecha", null=True, blank=True)
+    proximo_km = models.PositiveIntegerField("próximo km", null=True, blank=True)
+    proxima_fecha = models.DateField("próxima fecha", null=True, blank=True)
+    alerta_km_previo = models.PositiveIntegerField("alerta km previo", default=500)
+    alerta_dias_previo = models.PositiveIntegerField("alerta días previo", default=7)
+    activo = models.BooleanField("activo", default=True)
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+    actualizado_en = models.DateTimeField("actualizado en", auto_now=True)
+
+    class Meta:
+        ordering = ["vehiculo__codigo", "nombre_servicio"]
+        verbose_name = "plan de mantenimiento preventivo"
+        verbose_name_plural = "planes de mantenimiento preventivo"
+
+    def save(self, *args, **kwargs):
+        if self.cada_km and self.proximo_km is None:
+            self.proximo_km = (self.ultimo_km or 0) + self.cada_km
+        if self.cada_dias and self.proxima_fecha is None and self.ultima_fecha:
+            self.proxima_fecha = self.ultima_fecha + timedelta(days=self.cada_dias)
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.vehiculo} · {self.nombre_servicio}"
+
+
+class TipoOrdenMantenimiento(models.TextChoices):
+    PREVENTIVO = "preventivo", "Preventivo"
+    CORRECTIVO = "correctivo", "Correctivo"
+
+
+class EstadoOrdenMantenimiento(models.TextChoices):
+    ABIERTA = "abierta", "Abierta"
+    EN_PROCESO = "en_proceso", "En proceso"
+    COMPLETADA = "completada", "Completada"
+    CANCELADA = "cancelada", "Cancelada"
+
+
+class OrdenMantenimiento(models.Model):
+    vehiculo = models.ForeignKey(
+        Vehiculo,
+        verbose_name="vehículo",
+        related_name="ordenes_mantenimiento",
+        on_delete=models.PROTECT,
+    )
+    plan_preventivo = models.ForeignKey(
+        PlanMantenimientoPreventivo,
+        verbose_name="plan preventivo",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="ordenes",
+    )
+    tipo = models.CharField(
+        "tipo",
+        max_length=16,
+        choices=TipoOrdenMantenimiento.choices,
+        default=TipoOrdenMantenimiento.CORRECTIVO,
+    )
+    descripcion = models.TextField("descripción")
+    taller_proveedor = models.ForeignKey(
+        "libros.Proveedor",
+        verbose_name="taller / proveedor",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="ordenes_mantenimiento",
+    )
+    fecha_ingreso = models.DateField("fecha de ingreso", default=timezone.localdate)
+    fecha_salida = models.DateField("fecha de salida", null=True, blank=True)
+    kilometraje_ingreso = models.PositiveIntegerField("kilometraje de ingreso", default=0)
+    estado = models.CharField(
+        "estado",
+        max_length=16,
+        choices=EstadoOrdenMantenimiento.choices,
+        default=EstadoOrdenMantenimiento.ABIERTA,
+    )
+    costo_mano_obra = models.DecimalField("costo mano de obra", max_digits=14, decimal_places=2, default=0)
+    costo_repuestos = models.DecimalField("costo repuestos", max_digits=14, decimal_places=2, default=0)
+    costo_total = models.DecimalField("costo total", max_digits=14, decimal_places=2, default=0)
+    compra_vinculada = models.ForeignKey(
+        "bodega.Compra",
+        verbose_name="compra vinculada",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="ordenes_mantenimiento",
+    )
+    creado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        verbose_name="creado por",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="ordenes_mantenimiento_creadas",
+    )
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+    actualizado_en = models.DateTimeField("actualizado en", auto_now=True)
+
+    class Meta:
+        ordering = ["-fecha_ingreso", "-id"]
+        verbose_name = "orden de mantenimiento"
+        verbose_name_plural = "órdenes de mantenimiento"
+
+    def save(self, *args, **kwargs):
+        self.costo_total = Decimal(self.costo_mano_obra or 0) + Decimal(self.costo_repuestos or 0)
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"OM-{self.id or 'nuevo'} · {self.vehiculo} ({self.get_estado_display()})"

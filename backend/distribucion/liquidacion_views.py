@@ -561,4 +561,36 @@ class GerenciaPendientesView(APIView):
                 }
             )
 
+        # 9. Alertas de mantenimiento preventivo de flota
+        from .mantenimiento_views import evaluar_alerta_plan
+        from .models import PlanMantenimientoPreventivo
+
+        hoy = timezone.localdate()
+        for plan in (
+            PlanMantenimientoPreventivo.objects.filter(activo=True, vehiculo__activo=True)
+            .select_related("vehiculo")
+            .order_by("vehiculo__codigo", "nombre_servicio")
+        ):
+            alerta = evaluar_alerta_plan(plan, hoy=hoy)
+            if alerta["estado_alerta"] in ("vencido", "proximo"):
+                etiqueta = "VENCIDO" if alerta["estado_alerta"] == "vencido" else "PRÓXIMO"
+                items.append(
+                    {
+                        "tipo": "mantenimiento_preventivo",
+                        "id": plan.id,
+                        "vehiculo_id": plan.vehiculo_id,
+                        "vehiculo_codigo": plan.vehiculo.codigo,
+                        "vehiculo_nombre": plan.vehiculo.nombre,
+                        "estado_alerta": alerta["estado_alerta"],
+                        "es_propia": False,
+                        "titulo": f"Mantenimiento {etiqueta} · {plan.vehiculo.nombre} ({plan.nombre_servicio})",
+                        "solicitante": "Flota y Mantenimiento",
+                        "fecha": hoy.isoformat(),
+                        "creado_en": plan.actualizado_en.isoformat(),
+                        "resumen": alerta["motivo"],
+                        "km_restantes": alerta["km_restantes"],
+                        "dias_restantes": alerta["dias_restantes"],
+                    }
+                )
+
         return Response({"is_gerencia": True, "count": len(items), "items": items})

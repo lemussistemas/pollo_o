@@ -273,3 +273,222 @@ export function clearSession() {
   localStorage.removeItem(ACCESS_KEY)
   localStorage.removeItem(REFRESH_KEY)
 }
+
+export interface VehiculoMantenimientoResumen {
+  id: number
+  codigo: string
+  nombre: string
+  tipo: string
+  tipo_label: string
+  kilometraje_actual: number
+  en_mantenimiento: boolean
+  motivo_mantenimiento: string
+  mantenimiento_desde: string | null
+  ordenes_abiertas: number
+  alertas_count: number
+  tiene_vencidas: boolean
+}
+
+export interface PlanMantenimientoItem {
+  id: number
+  vehiculo: number
+  vehiculo_codigo: string
+  vehiculo_nombre: string
+  kilometraje_actual: number
+  nombre_servicio: string
+  cada_km: number | null
+  cada_dias: number | null
+  ultimo_km: number
+  ultima_fecha: string | null
+  proximo_km: number | null
+  proxima_fecha: string | null
+  alerta_km_previo: number
+  alerta_dias_previo: number
+  activo: boolean
+  estado_alerta: "vencido" | "proximo" | "al_dia"
+  km_restantes: number | null
+  dias_restantes: number | null
+  motivo: string
+}
+
+export interface OrdenMantenimientoItem {
+  id: number
+  codigo: string
+  vehiculo: number
+  vehiculo_codigo: string
+  vehiculo_nombre: string
+  vehiculo_en_mantenimiento: boolean
+  plan_preventivo: number | null
+  plan_nombre: string | null
+  tipo: "preventivo" | "correctivo"
+  tipo_label: string
+  descripcion: string
+  taller_proveedor: number | null
+  taller_nombre: string
+  fecha_ingreso: string
+  fecha_salida: string | null
+  kilometraje_ingreso: number
+  estado: "abierta" | "en_proceso" | "completada" | "cancelada"
+  estado_label: string
+  costo_mano_obra: string
+  costo_repuestos: string
+  costo_total: string
+  compra_vinculada: number | null
+  compra_codigo: string | null
+  compra_factura: string | null
+  creado_en: string
+}
+
+export interface RegistroKilometrajeItem {
+  id: number
+  vehiculo: number
+  vehiculo_codigo: string
+  vehiculo_nombre: string
+  fecha: string
+  kilometraje: number
+  origen: "ruta" | "manual"
+  origen_label: string
+  observaciones: string
+  registrado_por_nombre: string
+  creado_en: string
+}
+
+export interface MantenimientoResumenResponse {
+  vehiculos: VehiculoMantenimientoResumen[]
+  alertas: PlanMantenimientoItem[]
+  planes: PlanMantenimientoItem[]
+  ordenes: OrdenMantenimientoItem[]
+  kilometrajes: RegistroKilometrajeItem[]
+  proveedores: Array<{ id: number; nombre: string }>
+  compras: Array<{
+    id: number
+    codigo: string
+    numero_factura: string
+    proveedor_nombre: string
+    total: string
+    fecha: string
+  }>
+}
+
+export interface ReporteCostosMantenimientoResponse {
+  filtros: {
+    mes: string | null
+    fecha_desde: string | null
+    fecha_hasta: string | null
+  }
+  totales: {
+    total_ordenes: number
+    total_mano_obra: string
+    total_repuestos: string
+    total_costo: string
+  }
+  vehiculos: Array<{
+    vehiculo_id: number
+    vehiculo_codigo: string
+    vehiculo_nombre: string
+    kilometraje_actual: number
+    ordenes_count: number
+    costo_mano_obra: string
+    costo_repuestos: string
+    costo_total: string
+    km_recorridos: number
+    costo_por_km: string
+  }>
+}
+
+export function fetchMantenimientoResumen() {
+  return api<MantenimientoResumenResponse>("/distribucion/mantenimiento/resumen/")
+}
+
+export function registrarKilometrajeFlota(payload: {
+  vehiculo: number
+  kilometraje: number
+  origen: "ruta" | "manual"
+  fecha?: string
+  observaciones?: string
+}) {
+  return api<RegistroKilometrajeItem>("/distribucion/mantenimiento/kilometraje/", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export function crearPlanMantenimiento(payload: {
+  vehiculo: number
+  nombre_servicio: string
+  cada_km?: number | null
+  cada_dias?: number | null
+  ultimo_km?: number
+  ultima_fecha?: string
+  alerta_km_previo?: number
+  alerta_dias_previo?: number
+}) {
+  return api<PlanMantenimientoItem>("/distribucion/mantenimiento/planes/", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export function eliminarPlanMantenimiento(planId: number) {
+  return api<void>(`/distribucion/mantenimiento/planes/${planId}/`, {
+    method: "DELETE",
+  })
+}
+
+export function fetchAlertasMantenimiento() {
+  return api<{ count: number; items: PlanMantenimientoItem[] }>("/distribucion/mantenimiento/alertas/")
+}
+
+export function crearOrdenMantenimiento(payload: {
+  vehiculo: number
+  tipo: "preventivo" | "correctivo"
+  plan_preventivo?: number | null
+  descripcion: string
+  taller_proveedor?: number | null
+  compra_vinculada?: number | null
+  fecha_ingreso?: string
+  kilometraje_ingreso?: number
+  costo_mano_obra?: string
+  costo_repuestos?: string
+  estado?: "abierta" | "en_proceso" | "completada" | "cancelada"
+}) {
+  return api<OrdenMantenimientoItem>("/distribucion/mantenimiento/ordenes/", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export function actualizarOrdenMantenimiento(
+  ordenId: number,
+  payload: Partial<{
+    estado: "abierta" | "en_proceso" | "completada" | "cancelada"
+    fecha_salida: string | null
+    costo_mano_obra: string
+    costo_repuestos: string
+    descripcion: string
+    taller_proveedor: number | null
+    compra_vinculada: number | null
+  }>
+) {
+  return api<OrdenMantenimientoItem>(`/distribucion/mantenimiento/ordenes/${ordenId}/`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  })
+}
+
+export function fetchReporteCostosMantenimiento(params: {
+  mes?: string
+  fecha_desde?: string
+  fecha_hasta?: string
+  vehiculo_id?: number
+}) {
+  const sp = new URLSearchParams()
+  if (params.mes) sp.set("mes", params.mes)
+  if (params.fecha_desde) sp.set("fecha_desde", params.fecha_desde)
+  if (params.fecha_hasta) sp.set("fecha_hasta", params.fecha_hasta)
+  if (params.vehiculo_id) sp.set("vehiculo_id", String(params.vehiculo_id))
+  const qs = sp.toString()
+  return api<ReporteCostosMantenimientoResponse>(
+    `/distribucion/mantenimiento/reporte-costos/${qs ? `?${qs}` : ""}`
+  )
+}
