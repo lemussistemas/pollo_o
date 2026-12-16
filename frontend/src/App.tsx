@@ -40,6 +40,9 @@ const PresupuestosPage = lazy(() =>
 const RentabilidadPage = lazy(() =>
   import("./pages/RentabilidadPage.tsx").then((m) => ({ default: m.RentabilidadPage })),
 )
+const CargasMasivasPage = lazy(() =>
+  import("./pages/CargasMasivasPage.tsx").then((m) => ({ default: m.CargasMasivasPage })),
+)
 
 function RequireAuth() {
   const { user, ready } = useAuth()
@@ -124,6 +127,14 @@ export function App() {
             element={
               <Suspense fallback={<p className="boot">Cargando Rentabilidad y Costos…</p>}>
                 <RentabilidadPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="/cargas-masivas"
+            element={
+              <Suspense fallback={<p className="boot">Cargando Cargas Masivas…</p>}>
+                <CargasMasivasPage />
               </Suspense>
             }
           />

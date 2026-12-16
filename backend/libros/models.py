@@ -459,3 +459,47 @@ class PartidaLinea(TransactionalModelMixin):
 
     def __str__(self):
         return f"{self.cuenta.codigo} D:{self.debe} H:{self.haber}"
+
+
+class TipoImportacionMasiva(models.TextChoices):
+    PRODUCTOS = "productos", "Productos"
+    CLIENTES = "clientes", "Clientes"
+    PROVEEDORES = "proveedores", "Proveedores"
+    EXISTENCIAS = "existencias", "Saldos / Existencias Iniciales"
+
+
+class ModoDuplicadosImportacion(models.TextChoices):
+    OMITIR = "omitir", "Omitir duplicados"
+    ACTUALIZAR = "actualizar", "Actualizar por código único"
+
+
+class HistorialImportacion(models.Model):
+    usuario = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="importaciones_masivas",
+    )
+    tipo = models.CharField("tipo", max_length=32, choices=TipoImportacionMasiva.choices)
+    archivo = models.CharField("archivo", max_length=255)
+    modo_duplicados = models.CharField(
+        "modo duplicados",
+        max_length=16,
+        choices=ModoDuplicadosImportacion.choices,
+        default=ModoDuplicadosImportacion.OMITIR,
+    )
+    total_filas = models.PositiveIntegerField("total filas", default=0)
+    insertados = models.PositiveIntegerField("insertados", default=0)
+    actualizados = models.PositiveIntegerField("actualizados", default=0)
+    omitidos = models.PositiveIntegerField("omitidos", default=0)
+    errores = models.PositiveIntegerField("errores", default=0)
+    fecha = models.DateTimeField("fecha", auto_now_add=True)
+
+    class Meta:
+        ordering = ["-fecha", "-id"]
+        verbose_name = "historial de importación"
+        verbose_name_plural = "historial de importaciones"
+
+    def __str__(self):
+        return f"{self.get_tipo_display()} · {self.archivo} ({self.fecha:%Y-%m-%d %H:%M})"

@@ -425,6 +425,12 @@ export function Shell() {
                   <span className="nav-text">Ajustes Rápidos</span>
                 </NavLink>
               ) : null}
+              {isGerencia ? (
+                <NavLink to="/cargas-masivas" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
+                  <NavIcon>{ICONS.loads}</NavIcon>
+                  <span className="nav-text">Cargas Masivas</span>
+                </NavLink>
+              ) : null}
             </div>
           ) : null}
 

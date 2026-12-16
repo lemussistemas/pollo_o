@@ -27,6 +27,12 @@ from .kardex_views import (
     KardexValorizadoExcelView,
     KardexValorizadoListView,
 )
+from .importaciones_views import (
+    ImportacionEjecutarView,
+    ImportacionHistorialView,
+    ImportacionPlantillaView,
+    ImportacionValidarView,
+)
 from .rentabilidad_views import (
     RentabilidadImpactoMermasView,
     RentabilidadPorClienteView,
@@ -82,4 +88,8 @@ urlpatterns = [
     path("rentabilidad/por-ruta/", RentabilidadPorRutaView.as_view(), name="rentabilidad-por-ruta"),
     path("rentabilidad/por-punto-venta/", RentabilidadPorPuntoVentaView.as_view(), name="rentabilidad-por-punto-venta"),
     path("rentabilidad/impacto-mermas/", RentabilidadImpactoMermasView.as_view(), name="rentabilidad-impacto-mermas"),
+    path("importaciones/plantilla/<str:tipo>/", ImportacionPlantillaView.as_view(), name="importaciones-plantilla"),
+    path("importaciones/validar/", ImportacionValidarView.as_view(), name="importaciones-validar"),
+    path("importaciones/ejecutar/", ImportacionEjecutarView.as_view(), name="importaciones-ejecutar"),
+    path("importaciones/historial/", ImportacionHistorialView.as_view(), name="importaciones-historial"),
 ]
