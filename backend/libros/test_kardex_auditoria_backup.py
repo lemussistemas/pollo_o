@@ -83,13 +83,14 @@ class KardexAuditoriaBackupTests(TestCase):
 
     def test_kardex_cpp_compras_fisicas_traslados_ventas_merma_y_reversiones(self):
         bod = self._api(self.bodega)
+        bod.post("/api/bodega/jornada/abrir/", {}, format="json")
         ger = self._api(self.gerencia)
         cont = self._api(self.contador)
         fac = self._api(self.facturacion)
         hoy = timezone.localdate().isoformat()
 
         # 1. Compra 1: facturadas 100 lb a L 30.00, pero Bodega recibe físicamente 80 lb
-        c1 = bod.post(
+        c1 = ger.post(
             "/api/compras/",
             {
                 "proveedor_id": self.prov.id,
@@ -129,7 +130,7 @@ class KardexAuditoriaBackupTests(TestCase):
         self.assertEqual(self.prod.costo_promedio, Decimal("30.0000"))
 
         # 2. Compra 2: recibidas 20 lb a L 40.00 -> Nuevo CPP = (2400 + 800) / 100 = L 32.0000
-        c2 = bod.post(
+        c2 = ger.post(
             "/api/compras/",
             {
                 "proveedor_id": self.prov.id,

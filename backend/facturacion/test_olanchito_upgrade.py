@@ -190,6 +190,7 @@ class OlanchitoUpgradeTests(TestCase):
             categoria=cat_avicola,
             categoria_confirmada=True,
             unidad="libra",
+            tipo_impuesto="exento",
             precio_base="35.00",
         )
         p_un = Producto.objects.create(
@@ -198,6 +199,7 @@ class OlanchitoUpgradeTests(TestCase):
             categoria=cat_emb,
             categoria_confirmada=True,
             unidad="unidad",
+            tipo_impuesto="exento",
             precio_base="40.00",
         )
         punto = PuntoVenta.objects.get(code="pulperias")
@@ -216,6 +218,7 @@ class OlanchitoUpgradeTests(TestCase):
         cliente_id = cli.data["id"]
 
         # Stock, load, dispatch
+        inventario.post("/api/bodega/jornada/abrir/", {}, format="json")
         inventario.post("/api/bodega/movimientos/", {"tipo": "ingreso", "producto_id": p_lb.id, "cantidad": "50"}, format="json")
         inventario.post("/api/bodega/movimientos/", {"tipo": "ingreso", "producto_id": p_un.id, "cantidad": "20"}, format="json")
         truck = Vehiculo.objects.get(codigo="camion-1")
@@ -236,6 +239,7 @@ class OlanchitoUpgradeTests(TestCase):
             self.assertEqual(desp.status_code, 201, desp.content)
 
         # Invoice both: 10 LB of p_lb (350) + 2 UN of p_un with 4.5 LB weight (80) = 430
+        facturacion.post("/api/caja/turnos/", {"punto_id": punto.id, "fondo_inicial": "500.00"}, format="json")
         fac_day = facturacion.get("/api/facturacion/facturas/", {"punto": punto.id, "cliente": cliente_id})
         pend = {row["producto_nombre"]: row["id"] for row in fac_day.data["pendientes"]}
         issued = facturacion.post(

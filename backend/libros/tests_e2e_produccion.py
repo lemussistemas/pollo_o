@@ -158,11 +158,13 @@ class ProduccionE2EVerificationTests(TestCase):
     # FLUJO 1: Compras y Bodega
     # =========================================================================
     def test_1_compras_y_bodega_cpp_kardex_y_partida_balanceada(self):
+        ger = self._api(self.gerencia)
         bod = self._api(self.bodega)
+        bod.post("/api/bodega/jornada/abrir/", {}, format="json")
         hoy = timezone.localdate().isoformat()
 
         # 1. Registrar compra a crédito con ISV 15% (100 u @ L 50.00 = 5,000 + 750 ISV = 5,750)
-        res_c1 = bod.post(
+        res_c1 = ger.post(
             "/api/compras/",
             {
                 "proveedor_id": self.proveedor.id,
@@ -243,7 +245,7 @@ class ProduccionE2EVerificationTests(TestCase):
         self.assertEqual(partidas_c1.first().total_debe, Decimal("5750.00"))
 
         # 3. Segunda compra a distinto costo (100 u @ L 70.00) -> Nuevo CPP = (5000 + 7000)/200 = L 60.0000
-        res_c2 = bod.post(
+        res_c2 = ger.post(
             "/api/compras/",
             {
                 "proveedor_id": self.proveedor.id,
@@ -563,6 +565,7 @@ class ProduccionE2EVerificationTests(TestCase):
         ven = self._api(self.vendedor)
         ger = self._api(self.gerencia)
         bod = self._api(self.bodega)
+        bod.post("/api/bodega/jornada/abrir/", {}, format="json")
         hoy = timezone.localdate().isoformat()
 
         Existencia.objects.create(

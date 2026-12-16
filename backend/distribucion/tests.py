@@ -6,7 +6,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounts.seed import DEMO_PASSWORD, seed
-from bodega.models import Existencia
+from bodega.models import EstadoJornadaBodega, Existencia, JornadaBodega
 from distribucion.models import Vehiculo
 
 
@@ -14,6 +14,7 @@ class CargaTests(TestCase):
     @classmethod
     def setUpTestData(cls):
         seed()
+        JornadaBodega.objects.get_or_create(estado=EstadoJornadaBodega.ABIERTA)
 
     def login(self, username):
         client = APIClient()
@@ -113,6 +114,7 @@ class DespachoTests(TestCase):
     @classmethod
     def setUpTestData(cls):
         seed()
+        JornadaBodega.objects.get_or_create(estado=EstadoJornadaBodega.ABIERTA)
 
     def login(self, username):
         client = APIClient()
@@ -213,6 +215,7 @@ class RetornoTests(TestCase):
     @classmethod
     def setUpTestData(cls):
         seed()
+        JornadaBodega.objects.get_or_create(estado=EstadoJornadaBodega.ABIERTA)
 
     def login(self, username):
         client = APIClient()
@@ -367,6 +370,7 @@ class LiberarCamionDisponibleTests(TestCase):
     @classmethod
     def setUpTestData(cls):
         seed()
+        JornadaBodega.objects.get_or_create(estado=EstadoJornadaBodega.ABIERTA)
 
     def _login(self, username):
         from django.contrib.auth import get_user_model

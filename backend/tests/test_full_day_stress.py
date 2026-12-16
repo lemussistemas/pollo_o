@@ -314,8 +314,17 @@ class FullDayStressE2ETest(TestCase):
         # =====================================================================
         # 1. PROVEEDORES Y COMPRAS (CRUD + ESTRÉS)
         # =====================================================================
-        prov1_resp = self._req(
+        self._req(
             self.cli_inventario,
+            "post",
+            "/api/bodega/jornada/abrir/",
+            {},
+            label="Abrir jornada Bodega",
+            expected_statuses=(200, 201),
+            area="1. Bodega",
+        )
+        prov1_resp = self._req(
+            self.cli_gerencia,
             "post",
             "/api/proveedores/",
             {
@@ -331,7 +340,7 @@ class FullDayStressE2ETest(TestCase):
             area="1. Proveedores",
         )
         prov2_resp = self._req(
-            self.cli_inventario,
+            self.cli_gerencia,
             "post",
             "/api/proveedores/",
             {
@@ -347,7 +356,7 @@ class FullDayStressE2ETest(TestCase):
             area="1. Proveedores",
         )
         prov3_resp = self._req(
-            self.cli_inventario,
+            self.cli_gerencia,
             "post",
             "/api/proveedores/",
             {
@@ -369,7 +378,7 @@ class FullDayStressE2ETest(TestCase):
 
         # Editar condición de pago de prov2
         self._req(
-            self.cli_inventario,
+            self.cli_gerencia,
             "patch",
             f"/api/proveedores/{prov2_id}/",
             {"condicion_pago": "credito", "dias_credito": 45},
@@ -380,7 +389,7 @@ class FullDayStressE2ETest(TestCase):
 
         # Eliminar 1 proveedor sin movimientos (prov3)
         del_sin_mov = self._req(
-            self.cli_inventario,
+            self.cli_gerencia,
             "delete",
             f"/api/proveedores/{prov3_id}/",
             label="Eliminar proveedor sin movimientos",
@@ -391,7 +400,7 @@ class FullDayStressE2ETest(TestCase):
         prov_contado_id = prov3_id
         if del_sin_mov is not None and del_sin_mov.status_code in (200, 204):
             p4 = self._req(
-                self.cli_inventario,
+                self.cli_gerencia,
                 "post",
                 "/api/proveedores/",
                 {
@@ -444,7 +453,7 @@ class FullDayStressE2ETest(TestCase):
                 },
             ]
             c_resp = self._req(
-                self.cli_inventario,
+                self.cli_gerencia,
                 "post",
                 "/api/compras/",
                 {
@@ -467,7 +476,7 @@ class FullDayStressE2ETest(TestCase):
 
         # Intentar eliminar 1 proveedor CON compras (debe bloquear con 400 en español, nunca 500)
         del_con_mov = self._req(
-            self.cli_inventario,
+            self.cli_gerencia,
             "delete",
             f"/api/proveedores/{prov1_id}/",
             label="Eliminar proveedor con compras (debe dar 400)",

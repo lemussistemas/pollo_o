@@ -183,7 +183,10 @@ class LibroApiTests(TestCase):
         self.assertEqual(blocked.get("/api/libros/documentos/excel/").status_code, 403)
 
         facturacion = self.login("facturacion")
-        visible = facturacion.get("/api/libros/documentos/")
+        self.assertEqual(facturacion.get("/api/libros/documentos/").status_code, 403)
+
+        gerencia = self.login("gerencia")
+        visible = gerencia.get("/api/libros/documentos/")
         self.assertEqual(visible.status_code, 200)
         self.assertEqual(visible.data["count"], 2)
 

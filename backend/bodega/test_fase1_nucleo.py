@@ -82,9 +82,10 @@ class Fase1NucleoOperativoFiscalTests(TestCase):
         return c
 
     def test_compras_duplicado_cxp_y_ubicaciones(self):
+        ger = self._api(self.gerencia)
         bod = self._api(self.bodega)
         # 1. Crear proveedor completo
-        res_p = bod.post(
+        res_p = ger.post(
             "/api/proveedores/",
             {
                 "nombre": "CADECA Prueba",
@@ -100,7 +101,7 @@ class Fase1NucleoOperativoFiscalTests(TestCase):
         prov_id = res_p.data["proveedor"]["id"]
 
         # 2. Registrar compra a crédito recibida en Cuarto Frío con ISV 15%
-        res_c = bod.post(
+        res_c = ger.post(
             "/api/compras/",
             {
                 "proveedor_id": prov_id,
@@ -127,6 +128,19 @@ class Fase1NucleoOperativoFiscalTests(TestCase):
         self.assertEqual(res_c.data["compra"]["total"], "690.00")
         self.assertEqual(res_c.data["compra"]["saldo_pendiente"], "690.00")
 
+        # Confirmar recepción física en Cuarto Frío (requiere jornada abierta)
+        bod.post("/api/bodega/jornada/abrir/", {}, format="json")
+        linea_id = res_c.data["compra"]["lineas"][0]["id"]
+        res_conf = bod.post(
+            f"/api/bodega/recepciones-pendientes/{compra_id}/confirmar/",
+            {
+                "lineas": [{"linea_id": linea_id, "peso_libras_recibido": "10.000", "lote_recibido": "CF-01"}],
+                "nota_recepcion": "Recepción en Cuarto Frío",
+            },
+            format="json",
+        )
+        self.assertEqual(res_conf.status_code, 200, res_conf.data)
+
         # Verificar recepción en Cuarto Frío y actualización de costo_ultimo
         ex_cf = Existencia.objects.get(producto=self.prod_isv15, ubicacion=self.cf, lote="CF-01")
         self.assertEqual(ex_cf.cantidad, Decimal("10.000"))
@@ -135,7 +149,7 @@ class Fase1NucleoOperativoFiscalTests(TestCase):
         self.assertEqual(self.prod_isv15.costo_ultimo, Decimal("60.0000"))
 
         # 3. Bloquear factura duplicada del mismo proveedor
-        res_dup = bod.post(
+        res_dup = ger.post(
             "/api/compras/",
             {
                 "proveedor_id": prov_id,
@@ -165,13 +179,13 @@ class Fase1NucleoOperativoFiscalTests(TestCase):
         self.assertEqual(ex_cf.cantidad, Decimal("6.000"))
 
         # 5. CxP: abono parcial y bloqueo de sobrepago
-        res_over = bod.post(
+        res_over = ger.post(
             f"/api/cxp/{compra_id}/abonos/",
             {"monto": "700.00", "forma_pago": "transferencia"},
             format="json",
         )
         self.assertEqual(res_over.status_code, 400)
-        res_ab = bod.post(
+        res_ab = ger.post(
             f"/api/cxp/{compra_id}/abonos/",
             {"monto": "200.00", "forma_pago": "transferencia", "referencia": "TRF-001"},
             format="json",

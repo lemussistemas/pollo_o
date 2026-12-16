@@ -85,7 +85,7 @@ class ClienteTests(TestCase):
             {"credito_habilitado": True, "limite_credito": "1500.00"},
             format="json",
         )
-        self.assertEqual(denied.status_code, 400, denied.content)
+        self.assertEqual(denied.status_code, 403, denied.content)
         self.assertIn("gerencia", str(denied.data).lower())
 
     def test_gerencia_authorizes_credit_with_a_limit(self):

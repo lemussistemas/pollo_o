@@ -62,9 +62,17 @@ class ProductoTests(TestCase):
             {"cliente_id": self.suyo.id, "precio": "0"},
             format="json",
         )
-        self.assertEqual(missing.status_code, 400)
+        self.assertEqual(missing.status_code, 403)
 
-        priced = blocked.post(
+        gerencia = self.login("gerencia")
+        missing_ger = gerencia.post(
+            f"/api/productos/{product_id}/precios/",
+            {"cliente_id": self.suyo.id, "precio": "0"},
+            format="json",
+        )
+        self.assertEqual(missing_ger.status_code, 400)
+
+        priced = gerencia.post(
             f"/api/productos/{product_id}/precios/",
             {"cliente_id": self.suyo.id, "precio": "48.50"},
             format="json",
@@ -79,7 +87,6 @@ class ProductoTests(TestCase):
         )
         self.assertEqual(inventario_price.status_code, 403)
 
-        gerencia = self.login("gerencia")
         gerencia.post(
             f"/api/productos/{product_id}/precios/",
             {"cliente_id": self.ajeno.id, "precio": "55.00"},

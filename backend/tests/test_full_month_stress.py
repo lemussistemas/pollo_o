@@ -377,7 +377,7 @@ class FullMonthStressE2ETest(TestCase):
         prov_ids = []
         for idx, (nom, rtn, cond, dias) in enumerate(proveedores_cfg, start=1):
             p_resp = self._req(
-                self.cli_inventario,
+                self.cli_gerencia,
                 "post",
                 "/api/proveedores/",
                 {
@@ -518,7 +518,7 @@ class FullMonthStressE2ETest(TestCase):
                     },
                 ]
                 comp_resp = self._req(
-                    self.cli_inventario,
+                    self.cli_gerencia,
                     "post",
                     "/api/compras/",
                     {
@@ -543,7 +543,7 @@ class FullMonthStressE2ETest(TestCase):
             if day_num == 8:
                 vence_d9 = (self.base_date + timedelta(days=8)).isoformat()  # Day 9
                 exp_comp = self._req(
-                    self.cli_inventario,
+                    self.cli_gerencia,
                     "post",
                     "/api/compras/",
                     {
@@ -677,6 +677,45 @@ class FullMonthStressE2ETest(TestCase):
                                 "FEFO / Lote vencido en Bodega",
                                 "chequear-salida omitió el lote vencido o ya había sido consumido.",
                             )
+                            c_fefo_id = desp_fefo.json().get("carga_id")
+                            if c_fefo_id:
+                                self._req(
+                                    self.cli_vendedor1,
+                                    "post",
+                                    f"/api/mobile/v1/transfers/{c_fefo_id}/finish/",
+                                    {"finish_uuid": str(uuid.uuid4()), "observaciones": "Fin carga prueba FEFO"},
+                                    label="Edge Case FEFO: Finalizar ruta prueba",
+                                    expected_statuses=(200,),
+                                    area="Edge Case FEFO",
+                                )
+                                lineas_fefo = [
+                                    {"linea_id": cl.id, "regresado": f"{en_camion(cl)[2]:.3f}"}
+                                    for cl in CargaLinea.objects.filter(carga_id=c_fefo_id).order_by("id")
+                                ]
+                                liq_fefo = self._req(
+                                    self.cli_inventario,
+                                    "post",
+                                    f"/api/distribucion/cargas/{c_fefo_id}/liquidar/",
+                                    {
+                                        "efectivo_entregado": "0.00",
+                                        "transferencias_reportadas": "0.00",
+                                        "observaciones": "Liquidación carga prueba FEFO",
+                                        "lineas": lineas_fefo,
+                                    },
+                                    label="Edge Case FEFO: Liquidar carga prueba",
+                                    expected_statuses=(201,),
+                                    area="Edge Case FEFO",
+                                )
+                                if liq_fefo is not None and liq_fefo.status_code == 201:
+                                    self._req(
+                                        self.cli_gerencia,
+                                        "post",
+                                        f"/api/distribucion/liquidaciones/{liq_fefo.json()['liquidacion_id']}/decidir/",
+                                        {"decision": "aprobar", "motivo": "Aprobado prueba FEFO"},
+                                        label="Edge Case FEFO: Aprobar liquidación prueba",
+                                        expected_statuses=(200,),
+                                        area="Edge Case FEFO",
+                                    )
 
                     # Dar de baja el lote vencido mediante flujo oficial de Solicitud de Ajuste + Aprobación Gerencia
                     aj_resp = self._req(
@@ -733,7 +772,7 @@ class FullMonthStressE2ETest(TestCase):
             # Edge Case (Día 12): Eliminar proveedor CON compras (debe dar 400)
             if day_num == 12 and prov_cred_ids:
                 self._req(
-                    self.cli_inventario,
+                    self.cli_gerencia,
                     "delete",
                     f"/api/proveedores/{prov_cred_ids[0]}/",
                     label="Edge Case: Eliminar proveedor con compras (debe dar 400)",
@@ -969,11 +1008,7 @@ class FullMonthStressE2ETest(TestCase):
                 cl = _pick_cl(cl_map, prod.id, qty)
                 if cl is None:
                     continue
-                precio_u = (
-                    (prod.precio_para(cli) - Decimal("1.00")).quantize(Decimal("0.01"))
-                    if i % 2 == 0
-                    else prod.precio_para(cli)
-                )
+                precio_u = prod.precio_para(cli)
                 uid = str(uuid.uuid4())
                 seq = seq_v[v_idx]
                 seq_v[v_idx] += 1

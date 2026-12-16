@@ -8,7 +8,7 @@ from rest_framework.test import APIClient
 
 from accounts.models import Role
 from accounts.seed import seed
-from bodega.models import Existencia
+from bodega.models import EstadoJornadaBodega, Existencia, JornadaBodega
 from clientes.models import Cliente, PuntoVenta
 from distribucion.models import (
     Carga,
@@ -51,9 +51,11 @@ class FlujoOperativoYCAITests(TestCase):
             codigo="0101",
             nombre="Alitas Frescas",
             unidad="libra",
+            tipo_impuesto="exento",
             precio_base=Decimal("55.00"),
             activo=True,
         )
+        JornadaBodega.objects.get_or_create(estado=EstadoJornadaBodega.ABIERTA)
         self.existencia = Existencia.objects.create(
             producto=self.producto,
             lote="L-TEST-1",
@@ -127,6 +129,7 @@ class FlujoOperativoYCAITests(TestCase):
 
         # 3. Gerencia aprueba, ajusta cantidad (30 -> 25) y cambia ruta a valle_arriba (AÚN NO descuenta bodega)
         ger_api = self._client_for(self.gerencia)
+        ger_api.post("/api/caja/turnos/", {"punto_id": self.punto.id, "fondo_inicial": "500.00"}, format="json")
         res_aprob = ger_api.post(
             f"/api/distribucion/solicitudes/{sol_id}/decidir/",
             {
@@ -220,6 +223,7 @@ class FlujoOperativoYCAITests(TestCase):
 
     def test_encargos_gerencia_y_permisos(self):
         ger_api = self._client_for(self.gerencia)
+        ger_api.post("/api/caja/turnos/", {"punto_id": self.punto.id, "fondo_inicial": "500.00"}, format="json")
         ven_api = self._client_for(self.vendedor)
 
         res = ger_api.post(
@@ -274,6 +278,7 @@ class FlujoOperativoYCAITests(TestCase):
         dl = desp.lineas.first()
 
         ger_api = self._client_for(self.gerencia)
+        ger_api.post("/api/caja/turnos/", {"punto_id": self.punto.id, "fondo_inicial": "500.00"}, format="json")
 
         # 1. Por defecto (sin lleva_cai) -> Comprobante interno SIN CAI
         res_no_cai = ger_api.post(

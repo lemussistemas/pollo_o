@@ -6,7 +6,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounts.seed import DEMO_PASSWORD, seed
-from bodega.models import Existencia
+from bodega.models import EstadoJornadaBodega, Existencia, JornadaBodega
 from clientes.models import PuntoVenta
 from distribucion.models import Vehiculo
 
@@ -15,6 +15,7 @@ class FacturaTests(TestCase):
     @classmethod
     def setUpTestData(cls):
         seed()
+        JornadaBodega.objects.get_or_create(estado=EstadoJornadaBodega.ABIERTA)
 
     def login(self, username):
         client = APIClient()
@@ -32,8 +33,8 @@ class FacturaTests(TestCase):
 
         inventario = self.login("inventario")
         facturacion = self.login("facturacion")
-        product = Producto.objects.create(nombre="Pechuga factura", unidad="libra", precio_base="40.00", controla_lote=True)
-        sin_precio = Producto.objects.create(nombre="Molleja", unidad="libra", precio_base="0.00", controla_lote=True)
+        product = Producto.objects.create(nombre="Pechuga factura", unidad="libra", tipo_impuesto="exento", precio_base="40.00", controla_lote=True)
+        sin_precio = Producto.objects.create(nombre="Molleja", unidad="libra", tipo_impuesto="exento", precio_base="0.00", controla_lote=True)
         tomorrow = (timezone.localdate() + timedelta(days=6)).isoformat()
         punto = PuntoVenta.objects.get(code="pulperias")
         otro = PuntoVenta.objects.get(code="bodegas")
@@ -148,6 +149,7 @@ class FacturaTests(TestCase):
         )
         self.assertEqual(free.status_code, 400, free.content)
 
+        facturacion.post("/api/caja/turnos/", {"punto_id": punto.id, "fondo_inicial": "500.00"}, format="json")
         paid = facturacion.post(
             "/api/facturacion/facturas/",
             {
@@ -230,7 +232,7 @@ class FacturaTests(TestCase):
         )
         self.assertEqual(too_big.status_code, 400, too_big.content)
 
-        voided = facturacion.post(
+        voided = gerencia.post(
             f"/api/facturacion/facturas/{credit_bill['id']}/anular/",
             {"motivo": "El cliente no recibió el producto."},
             format="json",
@@ -244,7 +246,7 @@ class FacturaTests(TestCase):
         self.assertEqual(stock.cantidad, Decimal("2"))
 
         self.assertEqual(self.login("vendedor").get("/api/facturacion/facturas/").status_code, 403)
-        self.assertEqual(inventario.get("/api/facturacion/facturas/", {"punto": punto.id}).status_code, 200)
+        self.assertEqual(inventario.get("/api/facturacion/facturas/", {"punto": punto.id}).status_code, 403)
         self.assertEqual(
             inventario.post(
                 "/api/facturacion/facturas/",
@@ -260,7 +262,8 @@ class FacturaTests(TestCase):
         )
         contador = self.login("contador")
         self.assertEqual(contador.get("/api/facturacion/facturas/", {"punto": punto.id}).status_code, 200)
-        self.assertEqual(contador.post(f"/api/facturacion/facturas/{issued['id']}/anular/").status_code, 403)
+        self.assertEqual(facturacion.post(f"/api/facturacion/facturas/{issued['id']}/anular/").status_code, 403)
+        self.assertEqual(contador.post(f"/api/facturacion/facturas/{issued['id']}/anular/").status_code, 400)
 
     def test_fiscal_range_numbers_the_document_and_a_credit_note_releases_the_balance(self):
         from productos.models import Producto
@@ -268,7 +271,7 @@ class FacturaTests(TestCase):
         inventario = self.login("inventario")
         facturacion = self.login("facturacion")
         gerencia = self.login("gerencia")
-        product = Producto.objects.create(nombre="Pierna factura", unidad="libra", precio_base="40.00", controla_lote=True)
+        product = Producto.objects.create(nombre="Pierna factura", unidad="libra", tipo_impuesto="exento", precio_base="40.00", controla_lote=True)
         tomorrow = (timezone.localdate() + timedelta(days=6)).isoformat()
         punto = PuntoVenta.objects.get(code="sala_de_ventas")
         cliente = facturacion.post(
@@ -303,7 +306,7 @@ class FacturaTests(TestCase):
         )
         granted = gerencia.patch(f"/api/clientes/{cliente.data['id']}/", {"credito_habilitado": True, "limite_credito": "200.00"}, format="json")
         self.assertEqual(granted.status_code, 200, granted.content)
-        rango = facturacion.post(
+        rango = gerencia.post(
             "/api/facturacion/rangos/",
             {
                 "punto_id": punto.id,
@@ -319,6 +322,7 @@ class FacturaTests(TestCase):
         self.assertEqual(rango.status_code, 201, rango.content)
         preview = facturacion.get("/api/facturacion/facturas/", {"punto": punto.id, "cliente": cliente.data["id"]})
         despacho_id = next(item["id"] for item in preview.data["pendientes"])
+        facturacion.post("/api/caja/turnos/", {"punto_id": punto.id, "fondo_inicial": "500.00"}, format="json")
         billed = facturacion.post(
             "/api/facturacion/facturas/",
             {
@@ -343,7 +347,7 @@ class FacturaTests(TestCase):
         self.assertEqual(Decimal(issued["saldo"]), Decimal("40.00"))
         self.assertEqual(issued["pagos"][0]["referencia"], "caja-1")
 
-        missing = facturacion.post(f"/api/facturacion/facturas/{issued['id']}/anular/", {}, format="json")
+        missing = gerencia.post(f"/api/facturacion/facturas/{issued['id']}/anular/", {}, format="json")
         self.assertEqual(missing.status_code, 400, missing.content)
 
         note = facturacion.post(
@@ -361,7 +365,7 @@ class FacturaTests(TestCase):
         self.assertEqual(corrected["condicion"], "contado")
         pending = next(item for item in note.data["pendientes"] if item["id"] == despacho_id)
         self.assertEqual(Decimal(pending["pendiente"]), Decimal("4"))
-        blocked = facturacion.post(
+        blocked = gerencia.post(
             f"/api/facturacion/facturas/{issued['id']}/anular/",
             {"motivo": "Ya no se puede anular."},
             format="json",
@@ -400,6 +404,7 @@ class RutaFacturaTests(TestCase):
     @classmethod
     def setUpTestData(cls):
         seed()
+        JornadaBodega.objects.get_or_create(estado=EstadoJornadaBodega.ABIERTA)
 
     def login(self, username):
         client = APIClient()
@@ -420,7 +425,7 @@ class RutaFacturaTests(TestCase):
         inventario = self.login("inventario")
         facturacion = self.login("facturacion")
         seller = get_user_model().objects.get(username="vendedor")
-        product = Producto.objects.create(nombre="Muslo ruta", unidad="libra", precio_base="40.00", controla_lote=True)
+        product = Producto.objects.create(nombre="Muslo ruta", unidad="libra", tipo_impuesto="exento", precio_base="40.00", controla_lote=True)
         tomorrow = (timezone.localdate() + timedelta(days=4)).isoformat()
         punto = PuntoVenta.objects.get(code="ruta_foranea")
         propio = facturacion.post(
@@ -503,6 +508,7 @@ class RutaFacturaTests(TestCase):
         )
         self.assertEqual(wrong_client.status_code, 400, wrong_client.content)
 
+        facturacion.post("/api/caja/turnos/", {"punto_id": punto.id, "fondo_inicial": "500.00"}, format="json")
         sold = vendedor.post(
             "/api/facturacion/ruta/",
             {
@@ -568,5 +574,6 @@ class RutaFacturaTests(TestCase):
             format="json",
         )
         self.assertEqual(after.status_code, 400, after.content)
-        voided = vendedor.post(f"/api/facturacion/ruta/{issued['id']}/anular/")
+        gerencia = self.login("gerencia")
+        voided = gerencia.post(f"/api/facturacion/ruta/{issued['id']}/anular/")
         self.assertEqual(voided.status_code, 400, voided.content)

@@ -29,6 +29,7 @@ class BodegaTests(TestCase):
 
     def test_ingreso_requires_lot_and_updates_stock(self):
         inventario = self.login("inventario")
+        inventario.post("/api/bodega/jornada/abrir/", {}, format="json")
         missing = inventario.post(
             "/api/bodega/movimientos/",
             {"tipo": "ingreso", "producto_id": self.alitas.id, "cantidad": "10"},
@@ -89,6 +90,7 @@ class BodegaTests(TestCase):
 
     def test_plain_product_accepts_optional_lot_barcode_and_editing(self):
         inventario = self.login("inventario")
+        inventario.post("/api/bodega/jornada/abrir/", {}, format="json")
         with_lot = inventario.post(
             "/api/bodega/movimientos/",
             {

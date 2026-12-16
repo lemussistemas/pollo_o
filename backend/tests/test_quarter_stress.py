@@ -417,7 +417,7 @@ class FullQuarterStressE2ETest(TestCase):
         prov_borrable_id = None
         for idx, (nom, rtn, cond, dias) in enumerate(provs_cfg, start=1):
             r = self._req(
-                self.cli_inventario,
+                self.cli_gerencia,
                 "post",
                 "/api/proveedores/",
                 {"nombre": nom, "rtn": rtn, "condicion_pago": cond, "dias_credito": dias},
@@ -437,7 +437,7 @@ class FullQuarterStressE2ETest(TestCase):
         # Eliminar proveedor SIN compras -> debe permitir 200/204
         if prov_borrable_id:
             self._req(
-                self.cli_inventario,
+                self.cli_gerencia,
                 "delete",
                 f"/api/proveedores/{prov_borrable_id}/",
                 label="Eliminar proveedor sin compras (200/204)",
@@ -580,7 +580,7 @@ class FullQuarterStressE2ETest(TestCase):
                     {"producto_id": self.prod_nuggets.id, "cantidad": "120.000", "costo_unitario": "85.0000", "lote": f"Q-NUG-D{day_num:02d}-{c_idx}", "fecha_vencimiento": vence_use},
                 ]
                 c_resp = self._req(
-                    self.cli_inventario,
+                    self.cli_gerencia,
                     "post",
                     "/api/compras/",
                     {
@@ -625,7 +625,7 @@ class FullQuarterStressE2ETest(TestCase):
             if day_num == 10:
                 vence_d11 = (self.base_date + timedelta(days=10)).isoformat()
                 ec = self._req(
-                    self.cli_inventario,
+                    self.cli_gerencia,
                     "post",
                     "/api/compras/",
                     {
@@ -711,7 +711,7 @@ class FullQuarterStressE2ETest(TestCase):
             # Día 14: eliminar proveedor CON compras -> 400
             if day_num == 14 and prov_cred_ids:
                 self._req(
-                    self.cli_inventario,
+                    self.cli_gerencia,
                     "delete",
                     f"/api/proveedores/{prov_cred_ids[0]}/",
                     label="D14 Edge Case: Eliminar proveedor con compras (400)",
@@ -1975,6 +1975,7 @@ class ExtremeConcurrency40UsersTest(SimpleTestCase):
             },
             format="json",
         )
+        c_ger.post("/api/bodega/jornada/abrir/", {}, format="json")
         c_fac = APIClient()
         c_fac.credentials(HTTP_AUTHORIZATION=f"Bearer {self.token_fac}")
         c_fac.post("/api/caja/turnos/", {"punto_id": self.punto_pdv.id, "monto_inicial": "500.00"}, format="json")

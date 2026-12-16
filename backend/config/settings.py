@@ -280,3 +280,5 @@ if EMAIL_HOST:
     EMAIL_BACKEND = _env("EMAIL_BACKEND", default="django.core.mail.backends.smtp.EmailBackend")
 else:
     EMAIL_BACKEND = _env("EMAIL_BACKEND", default="django.core.mail.backends.console.EmailBackend")
+
+TEST_RUNNER = "tests.runner.CleanCacheTestRunner"
