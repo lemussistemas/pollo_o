@@ -47,6 +47,19 @@ CATALOGO_BASE_HONDURAS = [
     ("1104.01", "Inventario de Mercadería", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, True, "1104", 4),
     ("1105", "Impuestos por Acreditar", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, False, "11", 3),
     ("1105.01", "ISV Crédito Fiscal", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, True, "1105", 4),
+    ("12", "Activo No Corriente", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, False, "1", 2),
+    ("1201", "Propiedad, Planta y Equipo", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, False, "12", 3),
+    ("1201.01", "Mobiliario y Equipo de Oficina", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, True, "1201", 4),
+    ("1201.02", "Equipo de Cómputo", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, True, "1201", 4),
+    ("1201.03", "Vehículos y Flota de Reparto", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, True, "1201", 4),
+    ("1201.04", "Maquinaria y Equipo de Refrigeración", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, True, "1201", 4),
+    ("1201.05", "Edificios e Instalaciones", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, True, "1201", 4),
+    ("1202", "Depreciación Acumulada", TipoCuenta.ACTIVO, NaturalezaCuenta.ACREEDORA, False, "12", 3),
+    ("1202.01", "Depreciación Acumulada Mobiliario y Equipo", TipoCuenta.ACTIVO, NaturalezaCuenta.ACREEDORA, True, "1202", 4),
+    ("1202.02", "Depreciación Acumulada Equipo de Cómputo", TipoCuenta.ACTIVO, NaturalezaCuenta.ACREEDORA, True, "1202", 4),
+    ("1202.03", "Depreciación Acumulada Vehículos", TipoCuenta.ACTIVO, NaturalezaCuenta.ACREEDORA, True, "1202", 4),
+    ("1202.04", "Depreciación Acumulada Maquinaria y Refrigeración", TipoCuenta.ACTIVO, NaturalezaCuenta.ACREEDORA, True, "1202", 4),
+    ("1202.05", "Depreciación Acumulada Edificios e Instalaciones", TipoCuenta.ACTIVO, NaturalezaCuenta.ACREEDORA, True, "1202", 4),
     ("2", "PASIVO", TipoCuenta.PASIVO, NaturalezaCuenta.ACREEDORA, False, None, 1),
     ("21", "Pasivo Corriente", TipoCuenta.PASIVO, NaturalezaCuenta.ACREEDORA, False, "2", 2),
     ("2101", "Cuentas por Pagar", TipoCuenta.PASIVO, NaturalezaCuenta.ACREEDORA, False, "21", 3),
@@ -74,6 +87,7 @@ CATALOGO_BASE_HONDURAS = [
     ("4102.01", "Devoluciones/Compensaciones sobre Ventas", TipoCuenta.INGRESOS, NaturalezaCuenta.DEUDORA, True, "4102", 4),
     ("42", "Otros Ingresos", TipoCuenta.INGRESOS, NaturalezaCuenta.ACREEDORA, False, "4", 2),
     ("4201.01", "Sobrantes y Ajustes de Inventario", TipoCuenta.INGRESOS, NaturalezaCuenta.ACREEDORA, True, "42", 3),
+    ("4202.01", "Ganancia en Venta de Activos Fijos", TipoCuenta.INGRESOS, NaturalezaCuenta.ACREEDORA, True, "42", 3),
     ("5", "COSTOS", TipoCuenta.COSTOS, NaturalezaCuenta.DEUDORA, False, None, 1),
     ("51", "Costo de Ventas", TipoCuenta.COSTOS, NaturalezaCuenta.DEUDORA, False, "5", 2),
     ("5101.01", "Costo de Ventas", TipoCuenta.COSTOS, NaturalezaCuenta.DEUDORA, True, "51", 3),
@@ -93,6 +107,9 @@ CATALOGO_BASE_HONDURAS = [
     ("6103.03", "Bonificaciones y Comisiones", TipoCuenta.GASTOS, NaturalezaCuenta.DEUDORA, True, "6103", 4),
     ("6103.04", "Aportes Patronales (IHSS, RAP, INFOP)", TipoCuenta.GASTOS, NaturalezaCuenta.DEUDORA, True, "6103", 4),
     ("6103.05", "Aguinaldo y Décimo Cuarto Mes", TipoCuenta.GASTOS, NaturalezaCuenta.DEUDORA, True, "6103", 4),
+    ("6104", "Depreciación y Baja de Activos Fijos", TipoCuenta.GASTOS, NaturalezaCuenta.DEUDORA, False, "61", 3),
+    ("6104.01", "Gasto por Depreciación de Activos Fijos", TipoCuenta.GASTOS, NaturalezaCuenta.DEUDORA, True, "6104", 4),
+    ("6104.02", "Pérdida en Baja/Venta de Activos Fijos", TipoCuenta.GASTOS, NaturalezaCuenta.DEUDORA, True, "6104", 4),
 ]
 
 
@@ -1351,5 +1368,152 @@ def contabilizar_planilla(planilla, usuario=None):
         origen_evento="planilla_aprobada",
         origen_objeto=planilla,
         clave_unica=f"planilla:{planilla.pk}",
+        validar_periodo=False,
+    )
+
+
+def contabilizar_depreciacion_mensual(*, anio: int, mes: int, fecha, items, usuario=None, clave_unica=None):
+    """Genera una partida contable balanceada agrupando depreciaciones mensuales por cuenta."""
+    seed_catalogo_y_reglas()
+
+    debe_por_cuenta = {}
+    haber_por_cuenta = {}
+
+    for item in items:
+        if isinstance(item, dict):
+            activo = item["activo"]
+            monto = _d2(item["monto"])
+        else:
+            activo, monto = item
+            monto = _d2(monto)
+        if monto <= ZERO:
+            continue
+
+        cta_gasto = activo.categoria.cuenta_gasto_depreciacion
+        cta_dep_acum = activo.categoria.cuenta_depreciacion_acumulada
+
+        if cta_gasto.id not in debe_por_cuenta:
+            debe_por_cuenta[cta_gasto.id] = {"cuenta": cta_gasto, "monto": ZERO}
+        debe_por_cuenta[cta_gasto.id]["monto"] += monto
+
+        if cta_dep_acum.id not in haber_por_cuenta:
+            haber_por_cuenta[cta_dep_acum.id] = {"cuenta": cta_dep_acum, "monto": ZERO}
+        haber_por_cuenta[cta_dep_acum.id]["monto"] += monto
+
+    lineas = []
+    for entry in debe_por_cuenta.values():
+        lineas.append(
+            {
+                "cuenta": entry["cuenta"],
+                "descripcion": f"Depreciación mensual activos fijos {mes:02d}/{anio}",
+                "debe": _d2(entry["monto"]),
+                "haber": ZERO,
+            }
+        )
+    for entry in haber_por_cuenta.values():
+        lineas.append(
+            {
+                "cuenta": entry["cuenta"],
+                "descripcion": f"Depreciación acumulada activos fijos {mes:02d}/{anio}",
+                "debe": ZERO,
+                "haber": _d2(entry["monto"]),
+            }
+        )
+
+    if not lineas:
+        return None
+
+    return crear_partida_contable(
+        fecha=fecha,
+        tipo=TipoPartida.DEPRECIACION,
+        concepto=f"Depreciación mensual de activos fijos · {mes:02d}/{anio}",
+        lineas=lineas,
+        usuario=usuario,
+        referencia=f"DEP-{anio}{mes:02d}",
+        origen_modulo="activos_fijos",
+        origen_evento="depreciacion_mensual",
+        clave_unica=clave_unica,
+        validar_periodo=False,
+    )
+
+
+def contabilizar_baja_activo_fijo(
+    baja,
+    *,
+    costo,
+    depreciacion_acumulada,
+    valor_venta,
+    ganancia_perdida,
+    usuario=None,
+):
+    """Genera la partida contable balanceada de baja o venta de un activo fijo."""
+    seed_catalogo_y_reglas()
+
+    costo_d = _d2(costo)
+    dep_d = _d2(depreciacion_acumulada)
+    venta_d = _d2(valor_venta)
+    gp_d = _d2(ganancia_perdida)
+    activo = baja.activo
+    categoria = activo.categoria
+
+    lineas = []
+    if venta_d > ZERO:
+        lineas.append(
+            {
+                "cuenta": _cuenta_movimiento("1101.01"),
+                "descripcion": f"Ingreso por venta de activo {activo.codigo}",
+                "debe": venta_d,
+                "haber": ZERO,
+            }
+        )
+    if dep_d > ZERO:
+        lineas.append(
+            {
+                "cuenta": categoria.cuenta_depreciacion_acumulada,
+                "descripcion": f"Cancelación depreciación acumulada {activo.codigo}",
+                "debe": dep_d,
+                "haber": ZERO,
+            }
+        )
+    if gp_d < ZERO:
+        lineas.append(
+            {
+                "cuenta": _cuenta_movimiento("6104.02"),
+                "descripcion": f"Pérdida en baja de activo {activo.codigo}",
+                "debe": abs(gp_d),
+                "haber": ZERO,
+            }
+        )
+
+    lineas.append(
+        {
+            "cuenta": categoria.cuenta_activo,
+            "descripcion": f"Baja de activo fijo {activo.codigo} · {activo.nombre}",
+            "debe": ZERO,
+            "haber": costo_d,
+        }
+    )
+
+    if gp_d > ZERO:
+        lineas.append(
+            {
+                "cuenta": _cuenta_movimiento("4202.01"),
+                "descripcion": f"Ganancia en venta de activo {activo.codigo}",
+                "debe": ZERO,
+                "haber": gp_d,
+            }
+        )
+
+    return crear_partida_contable(
+        fecha=baja.fecha,
+        tipo=TipoPartida.AJUSTE,
+        concepto=f"Baja de activo fijo {activo.codigo} · {activo.nombre}",
+        lineas=lineas,
+        usuario=usuario or baja.aprobado_por,
+        referencia=activo.codigo,
+        origen_modulo="activos_fijos",
+        origen_evento="baja_activo_fijo",
+        origen_objeto=baja,
+        clave_unica=f"baja_activo_fijo:{baja.pk}",
         validar_periodo=False,
     )

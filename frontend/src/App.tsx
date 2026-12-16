@@ -28,6 +28,9 @@ import { RolesPage } from "./pages/RolesPage.tsx"
 import { UsersPage } from "./pages/UsersPage.tsx"
 
 const RrhhPage = lazy(() => import("./pages/RrhhPage.tsx").then((m) => ({ default: m.RrhhPage })))
+const ActivosFijosPage = lazy(() =>
+  import("./pages/ActivosFijosPage.tsx").then((m) => ({ default: m.ActivosFijosPage })),
+)
 
 function RequireAuth() {
   const { user, ready } = useAuth()
@@ -80,6 +83,14 @@ export function App() {
             element={
               <Suspense fallback={<p className="boot">Cargando Recursos Humanos…</p>}>
                 <RrhhPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="/activos-fijos"
+            element={
+              <Suspense fallback={<p className="boot">Cargando Activos Fijos…</p>}>
+                <ActivosFijosPage />
               </Suspense>
             }
           />
