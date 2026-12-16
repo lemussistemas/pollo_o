@@ -32,7 +32,7 @@ def health_check(_request):
 
 
 urlpatterns = [
-    path("admin/", admin.site.urls),
+    path(settings.ADMIN_URL, admin.site.urls),
     path("api/health/", health_check, name="api-health"),
     path("api/", include("accounts.urls")),
     path("api/", include("clientes.urls")),

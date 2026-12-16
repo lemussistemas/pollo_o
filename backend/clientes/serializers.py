@@ -6,6 +6,8 @@ from django.utils import timezone
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
 
+from config.file_validation import IMAGE_EXTENSIONS, MAX_EQUIPO_PHOTO_BYTES, validate_uploaded_file
+
 from .models import (
     Cliente,
     ClienteFavoritoVendedor,
@@ -354,6 +356,17 @@ class EquipoWriteSerializer(serializers.ModelSerializer):
     def validate_estado(self, value):
         if value not in EstadoEquipo.values:
             raise serializers.ValidationError("Ese estado no existe.")
+        return value
+
+    def validate_foto(self, value):
+        if not value:
+            return value
+        validate_uploaded_file(
+            value,
+            allowed_extensions=IMAGE_EXTENSIONS,
+            max_bytes=MAX_EQUIPO_PHOTO_BYTES,
+            field_name=None,
+        )
         return value
 
     def validate(self, attrs):

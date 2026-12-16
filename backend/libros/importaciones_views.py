@@ -5,6 +5,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.permissions import IsGerenciaOnly
+from config.file_validation import SPREADSHEET_EXTENSIONS, validate_uploaded_file
 
 from .cargas_masivas import (
     TIPOS_IMPORTACION,
@@ -53,6 +54,12 @@ class ImportacionValidarView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        validate_uploaded_file(
+            archivo,
+            allowed_extensions=SPREADSHEET_EXTENSIONS,
+            field_name="archivo",
+        )
+
         try:
             resultado = validar_archivo_excel(tipo, archivo, modo_duplicados=modo)
         except ValueError as exc:
@@ -80,6 +87,12 @@ class ImportacionEjecutarView(APIView):
                 {"detail": "Debe adjuntar un archivo Excel (.xlsx)."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
+        validate_uploaded_file(
+            archivo,
+            allowed_extensions=SPREADSHEET_EXTENSIONS,
+            field_name="archivo",
+        )
 
         try:
             resultado = ejecutar_importacion_excel(

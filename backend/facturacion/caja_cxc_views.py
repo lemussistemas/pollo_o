@@ -12,6 +12,7 @@ from rest_framework.views import APIView
 from accounts.audit import registrar_auditoria, verificar_no_duplicado
 from accounts.permissions import validar_no_auto_aprobacion
 from clientes.models import PuntoVenta
+from config.file_validation import COMPROBANTE_EXTENSIONS, validate_uploaded_file
 from libros.accounting import registrar_trazabilidad
 
 from .billetes import (
@@ -687,6 +688,11 @@ class VouchersClientesView(APIView):
         if estado in ("pendiente", "conciliado", "observado"):
             pago.estado_conciliacion = estado
         if "comprobante" in request.FILES:
+            validate_uploaded_file(
+                request.FILES["comprobante"],
+                allowed_extensions=COMPROBANTE_EXTENSIONS,
+                field_name="comprobante",
+            )
             pago.comprobante = request.FILES["comprobante"]
         pago.save()
         return Response(
@@ -749,6 +755,11 @@ class VouchersProveedoresView(APIView):
         if estado in ("pendiente", "conciliado", "observado"):
             pago.estado_conciliacion = estado
         if "comprobante" in request.FILES:
+            validate_uploaded_file(
+                request.FILES["comprobante"],
+                allowed_extensions=COMPROBANTE_EXTENSIONS,
+                field_name="comprobante",
+            )
             pago.comprobante = request.FILES["comprobante"]
         pago.save()
         return Response(

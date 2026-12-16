@@ -8,7 +8,9 @@ from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
 from django.utils import timezone
+from rest_framework.exceptions import ValidationError
 
+from config.file_validation import INVOICE_AI_EXTENSIONS, validate_uploaded_file
 from libros.models import Proveedor
 from productos.models import Producto
 
@@ -174,6 +176,30 @@ def analizar_factura_con_gemini(uploaded_file) -> dict:
             "anomalias": [],
         }
 
+    try:
+        validate_uploaded_file(
+            uploaded_file,
+            allowed_extensions=INVOICE_AI_EXTENSIONS,
+            max_bytes=MAX_FILE_BYTES,
+            field_name=None,
+        )
+    except ValidationError as exc:
+        detail = exc.detail
+        if isinstance(detail, list) and detail:
+            msg = str(detail[0])
+        elif isinstance(detail, dict) and detail:
+            first_val = next(iter(detail.values()))
+            msg = str(first_val[0]) if isinstance(first_val, list) and first_val else str(first_val)
+        else:
+            msg = str(detail)
+        return {
+            "configured": True,
+            "ok": False,
+            "message": msg,
+            "datos": None,
+            "anomalias": [],
+        }
+
     mime_type = _detect_mime_type(uploaded_file)
     if not mime_type:
         return {
@@ -203,7 +229,7 @@ def analizar_factura_con_gemini(uploaded_file) -> dict:
         }
 
     b64_data = base64.b64encode(file_bytes).decode("ascii")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={api_key}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
     payload = {
         "contents": [
             {
@@ -227,7 +253,10 @@ def analizar_factura_con_gemini(uploaded_file) -> dict:
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key,
+        },
         method="POST",
     )
 

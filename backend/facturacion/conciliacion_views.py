@@ -18,6 +18,7 @@ from rest_framework.views import APIView
 
 from accounts.audit import registrar_auditoria
 from bodega.models import PagoProveedor
+from config.file_validation import SPREADSHEET_EXTENSIONS, validate_uploaded_file
 
 from .models import (
     BancoHonduras,
@@ -132,6 +133,11 @@ def _cell_str(val) -> str:
 
 
 def _leer_tabla_archivo(uploaded_file) -> tuple[list[str], list[list[str]]]:
+    validate_uploaded_file(
+        uploaded_file,
+        allowed_extensions=SPREADSHEET_EXTENSIONS,
+        field_name="file",
+    )
     name = (getattr(uploaded_file, "name", "") or "").lower()
     raw_bytes = uploaded_file.read()
     if not raw_bytes:

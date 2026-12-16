@@ -10,6 +10,7 @@ from rest_framework.views import APIView
 from accounts.audit import registrar_auditoria
 from accounts.permissions import IsGerenciaOnly, require_access
 from clientes.models import Cliente
+from config.file_validation import SPREADSHEET_EXTENSIONS, validate_uploaded_file
 from libros.accounting import registrar_trazabilidad
 
 from .catalog_import import analizar_catalogo, importar_catalogo
@@ -219,6 +220,11 @@ class ProductoImportarVistaPreviaView(APIView):
         archivo = request.FILES.get("archivo")
         if archivo is None:
             return Response({"detail": "Adjunta un archivo Excel (.xlsx) o CSV."}, status=status.HTTP_400_BAD_REQUEST)
+        validate_uploaded_file(
+            archivo,
+            allowed_extensions=SPREADSHEET_EXTENSIONS,
+            field_name="archivo",
+        )
         resultado = analizar_catalogo(archivo, filename=archivo.name)
         if resultado.get("error"):
             return Response({"detail": resultado["error"]}, status=status.HTTP_400_BAD_REQUEST)
@@ -233,6 +239,11 @@ class ProductoImportarConfirmarView(APIView):
         archivo = request.FILES.get("archivo")
         if archivo is None:
             return Response({"detail": "Adjunta un archivo Excel (.xlsx) o CSV."}, status=status.HTTP_400_BAD_REQUEST)
+        validate_uploaded_file(
+            archivo,
+            allowed_extensions=SPREADSHEET_EXTENSIONS,
+            field_name="archivo",
+        )
         resultado = importar_catalogo(archivo, filename=archivo.name)
         if resultado.get("error"):
             return Response({"detail": resultado["error"]}, status=status.HTTP_400_BAD_REQUEST)
