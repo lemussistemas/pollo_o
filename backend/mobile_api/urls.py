@@ -3,6 +3,7 @@ from django.urls import path
 from .views_auth import (
     MobileAssignedVehicleView,
     MobileCategoryListView,
+    MobileCustomerDetailView,
     MobileCustomerListCreateView,
     MobileGeneralProductListView,
     MobileLoginView,
@@ -10,6 +11,7 @@ from .views_auth import (
     MobileMeView,
     MobileProductListView,
     MobileRefreshView,
+    MobileRouteConfigView,
 )
 from .views_inventory import (
     MobileEncargoEstadoView,
@@ -36,6 +38,8 @@ urlpatterns = [
     path("products/general/", MobileGeneralProductListView.as_view(), name="mobile-products-general"),
     path("categories/", MobileCategoryListView.as_view(), name="mobile-categories"),
     path("customers/", MobileCustomerListCreateView.as_view(), name="mobile-customers"),
+    path("customers/<int:pk>/", MobileCustomerDetailView.as_view(), name="mobile-customer-detail"),
+    path("route/config/", MobileRouteConfigView.as_view(), name="mobile-route-config"),
     path("vehicles/assigned/", MobileAssignedVehicleView.as_view(), name="mobile-vehicle-assigned"),
     path("inventory/vehicle/", MobileVehicleInventoryView.as_view(), name="mobile-vehicle-inventory"),
     path("transfers/", MobileTransferListCreateView.as_view(), name="mobile-transfers"),

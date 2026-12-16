@@ -184,13 +184,11 @@ class UbicacionListView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        if not request.user.has_access("compras.ver"):
-            raise PermissionDenied("No tienes permiso para consultar compras a proveedores.")
-        ubicacion_default()
-        Ubicacion.objects.get_or_create(
-            codigo="cuarto-frio",
-            defaults={"nombre": "Cuarto Frío", "tipo": TipoUbicacion.CUARTO_FRIO},
-        )
+        if not (request.user.has_access("compras.ver") or request.user.has_access("inventario.ingreso")):
+            raise PermissionDenied("No tienes permiso para consultar ubicaciones de bodega.")
+        from .services import asegurar_tres_bodegas
+
+        asegurar_tres_bodegas()
         ubicaciones = list(Ubicacion.objects.filter(activa=True).order_by("tipo", "nombre"))
         totales = {
             row["ubicacion_id"]: row["total"]

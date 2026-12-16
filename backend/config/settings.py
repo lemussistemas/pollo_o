@@ -117,6 +117,7 @@ INSTALLED_APPS = [
     "bodega",
     "distribucion",
     "facturacion",
+    "rrhh",
 ]
 
 MIDDLEWARE = [

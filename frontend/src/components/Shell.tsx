@@ -146,6 +146,14 @@ const ICONS = {
       <circle cx="12" cy="7" r="4" />
     </>
   ),
+  rrhh: (
+    <>
+      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+      <circle cx="9" cy="7" r="4" />
+      <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+      <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+    </>
+  ),
   settings: (
     <>
       <line x1="4" x2="4" y1="21" y2="14" />
@@ -169,7 +177,16 @@ export function Shell() {
 
   useEffect(() => {
     setMenuOpen(false)
-  }, [location.pathname])
+  }, [location.pathname, location.search, location.hash])
+
+  useEffect(() => {
+    if (!menuOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false)
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [menuOpen])
 
   const seesUsers = can("usuarios.ver") || can("usuarios.gestionar")
   const seesClients = can("clientes.ver")
@@ -222,6 +239,13 @@ export function Shell() {
 
   return (
     <div className="shell">
+      {menuOpen ? (
+        <div
+          className="sidebar-backdrop"
+          aria-hidden="true"
+          onClick={() => setMenuOpen(false)}
+        />
+      ) : null}
       <aside className={menuOpen ? "sidebar nav-open" : "sidebar"}>
         <div className="brand">
           <div className="brand-logo-wrap">
@@ -236,9 +260,10 @@ export function Shell() {
             className="menu-toggle"
             aria-expanded={menuOpen}
             aria-controls="modulos"
+            aria-label={menuOpen ? "Cerrar menú" : "Abrir menú"}
             onClick={() => setMenuOpen((open) => !open)}
           >
-            {menuOpen ? "Cerrar" : "Menú"}
+            {menuOpen ? "✕ Cerrar" : "Menú"}
           </button>
         </div>
         <div className="brand-partners" aria-label="Marcas distribuidas">
@@ -250,7 +275,16 @@ export function Shell() {
           </span>
         </div>
 
-        <nav id="modulos" className="nav nav-scroll" aria-label="Módulos">
+        <nav
+          id="modulos"
+          className="nav nav-scroll"
+          aria-label="Módulos"
+          onClick={(e) => {
+            if ((e.target as HTMLElement).closest("a")) {
+              setMenuOpen(false)
+            }
+          }}
+        >
           <div className="nav-group">
             <p className="nav-label">Operación</p>
             <NavLink to="/" end className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
@@ -336,10 +370,22 @@ export function Shell() {
                   <span className="nav-text">Reportes</span>
                 </NavLink>
               ) : null}
+              {isGerencia || seesReports ? (
+                <NavLink to="/analisis-rutas" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
+                  <NavIcon>{ICONS.route}</NavIcon>
+                  <span className="nav-text">Análisis de Rutas</span>
+                </NavLink>
+              ) : null}
               {seesLiveOps ? (
                 <NavLink to="/en-vivo" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
                   <NavIcon>{ICONS.reports}</NavIcon>
                   <span className="nav-text">En Vivo y Bitácora</span>
+                </NavLink>
+              ) : null}
+              {isGerencia ? (
+                <NavLink to="/rrhh" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
+                  <NavIcon>{ICONS.rrhh}</NavIcon>
+                  <span className="nav-text">Recursos Humanos</span>
                 </NavLink>
               ) : null}
               {isGerencia ? (

@@ -769,7 +769,8 @@ class VehiculoRestablecerView(APIView):
         if not _es_gerencia(request.user):
             raise PermissionDenied("Solo Gerencia puede restablecer un vehículo a Disponible.")
         vehiculo = get_object_or_404(Vehiculo, pk=pk)
-        motivo = (request.data.get("motivo") or "Cancelación operativa por Gerencia").strip()
+        data = request.data if isinstance(request.data, dict) else {}
+        motivo = (data.get("motivo") or "Cancelación operativa por Gerencia").strip()
         vehiculo = restablecer_vehiculo_disponible(vehiculo=vehiculo, usuario=request.user, motivo=motivo)
         return Response({"id": vehiculo.id, "estado": estado_unico_vehiculo(vehiculo)})
 
@@ -780,18 +781,54 @@ class VehiculoMantenimientoView(APIView):
     def post(self, request, pk):
         from django.db import transaction
         from django.utils import timezone
-        from .workflow import estado_unico_vehiculo
+        from .models import LiquidacionRuta, Retorno
+        from .workflow import estado_unico_vehiculo, registrar_transicion
 
         if not _es_gerencia(request.user):
             raise PermissionDenied("Solo Gerencia puede cambiar el estado de mantenimiento de un vehículo.")
-        en_mant = bool(request.data.get("en_mantenimiento"))
-        motivo = (request.data.get("motivo") or "").strip()[:240]
+        data = request.data if isinstance(request.data, dict) else {}
+        raw_mant = data.get("en_mantenimiento")
+        if isinstance(raw_mant, bool):
+            en_mant = raw_mant
+        elif isinstance(raw_mant, str):
+            en_mant = raw_mant.strip().lower() in {"1", "true", "si", "sí", "yes"}
+        else:
+            en_mant = bool(raw_mant)
+        motivo = (data.get("motivo") or "").strip()[:240]
         with transaction.atomic():
             vehiculo = get_object_or_404(Vehiculo.objects.select_for_update(), pk=pk)
             vehiculo.en_mantenimiento = en_mant
             vehiculo.motivo_mantenimiento = motivo if en_mant else ""
             vehiculo.mantenimiento_desde = timezone.now() if en_mant else None
             vehiculo.save(update_fields=["en_mantenimiento", "motivo_mantenimiento", "mantenimiento_desde"])
+
+            if not en_mant:
+                # Si el camión ya fue descargado y chequeado (tiene Retorno), cerrar sus cargas abiertas
+                # para que pase efectivamente a Disponible sin quedar trabado en estados intermedios.
+                cargas_descargadas = list(
+                    Carga.objects.select_for_update()
+                    .filter(vehiculo=vehiculo, retorno__isnull=False)
+                    .exclude(estado__in=[EstadoCarga.CERRADA, EstadoCarga.CANCELADA])
+                )
+                for carga in cargas_descargadas:
+                    estado_ant = carga.estado or ""
+                    carga.estado = EstadoCarga.CERRADA
+                    carga.save(update_fields=["estado"])
+                    LiquidacionRuta.objects.filter(carga=carga, estado="pendiente_aprobacion").update(
+                        estado="aprobada",
+                        autorizado_por=request.user,
+                        autorizado_en=timezone.now(),
+                        motivo_gerencia=motivo or "Liberado a Disponible por Gerencia",
+                    )
+                    registrar_transicion(
+                        entidad="carga",
+                        entidad_id=carga.id,
+                        estado_anterior=estado_ant,
+                        estado_nuevo=EstadoCarga.CERRADA,
+                        usuario=request.user,
+                        origen="web",
+                        observaciones="Vehículo descargado y chequeado liberado a Disponible desde mantenimiento.",
+                    )
         return Response(
             {
                 "id": vehiculo.id,
@@ -956,3 +993,131 @@ class CargaMantenerAbiertoView(APIView):
             origen="WEB",
         )
         return Response(_resumen_carga(carga))
+
+
+class MiRutaConfigView(APIView):
+    permission_classes = [IsAuthenticated, require_access("facturacion.ruta")]
+
+    def _target_user(self, request):
+        raw_vid = request.query_params.get("vendedor_id") or (request.data.get("vendedor_id") if isinstance(request.data, dict) else None)
+        if raw_vid and str(raw_vid).isdigit() and _es_gerencia(request.user):
+            from django.contrib.auth import get_user_model
+            return get_object_or_404(get_user_model(), pk=int(raw_vid))
+        return request.user
+
+    def _serialize(self, user):
+        from .models import ConfiguracionRutaVendedor
+        from .ruta_analytics import normalizar_dias_ventana, obtener_zonas_activas
+
+        cfg = ConfiguracionRutaVendedor.objects.filter(vendedor=user).first()
+        zonas = obtener_zonas_activas()
+        rutas = [{"code": r.codigo, "name": r.nombre} for r in Ruta.objects.filter(activa=True).order_by("nombre")]
+        return {
+            "vendedor_id": user.id,
+            "zona_codigo": cfg.zona_codigo if cfg else "",
+            "ruta_codigo": cfg.ruta_codigo if cfg else "",
+            "dias_ventana": normalizar_dias_ventana(cfg.dias_ventana if cfg else 45),
+            "actualizado_en": cfg.actualizado_en.isoformat() if cfg else None,
+            "zonas": zonas,
+            "rutas": rutas,
+        }
+
+    def get(self, request):
+        user = self._target_user(request)
+        return Response(self._serialize(user))
+
+    def put(self, request):
+        return self._save(request)
+
+    def patch(self, request):
+        return self._save(request)
+
+    def _save(self, request):
+        from .models import ConfiguracionRutaVendedor
+        from .ruta_analytics import normalizar_dias_ventana, obtener_zonas_activas
+
+        user = self._target_user(request)
+        zona_codigo = (request.data.get("zona_codigo") or "").strip()
+        ruta_codigo = (request.data.get("ruta_codigo") or "").strip()
+        dias_ventana = normalizar_dias_ventana(request.data.get("dias_ventana"), default=45)
+
+        zonas_validas = {z["code"] for z in obtener_zonas_activas()}
+        if zona_codigo and zona_codigo not in zonas_validas:
+            raise ValidationError({"zona_codigo": "Zona no válida o inactiva."})
+
+        cfg, _ = ConfiguracionRutaVendedor.objects.get_or_create(vendedor=user)
+        cfg.zona_codigo = zona_codigo
+        cfg.ruta_codigo = ruta_codigo
+        cfg.dias_ventana = dias_ventana
+        cfg.save()
+        return Response(self._serialize(user))
+
+
+class RutaAnalisisHistorialView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if not (
+            _es_gerencia(request.user)
+            or request.user.has_access("reportes.operacion", "view")
+            or request.user.has_access("reportes.finanzas", "view")
+            or request.user.has_access("distribucion.carga", "view")
+        ):
+            raise PermissionDenied("No tienes permiso para ver el análisis de rutas.")
+
+        from datetime import date as date_cls
+        from django.contrib.auth import get_user_model
+        from .ruta_analytics import analizar_historial_rutas, obtener_zonas_activas
+
+        zona = (request.query_params.get("zona") or "").strip()
+        raw_vend = (request.query_params.get("vendedor_id") or "").strip()
+        vendedor_id = int(raw_vend) if raw_vend.isdigit() else None
+
+        def _parse_date(val):
+            if not val:
+                return None
+            try:
+                return date_cls.fromisoformat(val.strip())
+            except ValueError:
+                return None
+
+        fecha_desde = _parse_date(request.query_params.get("fecha_desde"))
+        fecha_hasta = _parse_date(request.query_params.get("fecha_hasta"))
+        try:
+            limit = max(1, min(100, int(request.query_params.get("limit") or 30)))
+        except ValueError:
+            limit = 30
+
+        jornadas = analizar_historial_rutas(
+            zona=zona,
+            vendedor_id=vendedor_id,
+            fecha_desde=fecha_desde,
+            fecha_hasta=fecha_hasta,
+            limit=limit,
+        )
+
+        User = get_user_model()
+        vendedores = [
+            {
+                "id": u.id,
+                "nombre": u.get_full_name().strip() or u.username,
+            }
+            for u in User.objects.filter(role__code="vendedor", is_active=True).order_by("first_name", "username")
+        ]
+
+        total_jornadas = len(jornadas)
+        con_desviaciones = sum(1 for j in jornadas if j["es_diferente"])
+        total_hallazgos = sum(len(j["hallazgos"]) for j in jornadas)
+
+        return Response(
+            {
+                "zonas": obtener_zonas_activas(),
+                "vendedores": vendedores,
+                "resumen_global": {
+                    "total_jornadas": total_jornadas,
+                    "jornadas_con_desviaciones": con_desviaciones,
+                    "total_hallazgos": total_hallazgos,
+                },
+                "jornadas": jornadas,
+            }
+        )

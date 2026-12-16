@@ -5,7 +5,7 @@ import { Navigate } from "react-router-dom"
 import { ApiError, api } from "../api.ts"
 import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
 import { useAuth } from "../auth/useAuth.ts"
-import type { Existencia, MovimientoBodega, Paginated } from "../types.ts"
+import type { BodegaUbicacion, Existencia, ManifiestoBodegaSeca, MovimientoBodega, Paginated } from "../types.ts"
 
 type OpcionProducto = {
   id: number
@@ -15,6 +15,9 @@ type OpcionProducto = {
   unidad: string
   unidad_label: string
   controla_lote: boolean
+  bodega_asignada_id?: number | null
+  bodega_asignada_nombre?: string
+  bodega_asignada_tipo?: string
 }
 
 type CompraLineaRecepcion = {
@@ -158,8 +161,10 @@ export function WarehousePage() {
   const canVerifyReception = roleCode === "admin" || roleCode === "inventario" || roleCode === "gerencia" || canOperate
 
   const [productos, setProductos] = useState<OpcionProducto[]>([])
+  const [ubicaciones, setUbicaciones] = useState<BodegaUbicacion[]>([])
   const [existencias, setExistencias] = useState<Existencia[]>([])
   const [movimientos, setMovimientos] = useState<MovimientoBodega[]>([])
+  const [manifiestos, setManifiestos] = useState<ManifiestoBodegaSeca[]>([])
   const [pendientes, setPendientes] = useState<CompraPendiente[]>([])
   const [recientesConfirmadas, setRecientesConfirmadas] = useState<CompraPendiente[]>([])
   const [pendientesCount, setPendientesCount] = useState(0)
@@ -167,10 +172,12 @@ export function WarehousePage() {
   const [jornadaEstado, setJornadaEstado] = useState<"ABIERTA" | "CERRADA">("CERRADA")
   const [togglingJornada, setTogglingJornada] = useState(false)
   const [search, setSearch] = useState("")
-  const [expandedProducts, setExpandedProducts] = useState<Record<number, boolean>>({})
+  const [bodegaFilter, setBodegaFilter] = useState<string>("todas")
+  const [expandedProducts, setExpandedProducts] = useState<Record<string, boolean>>({})
 
   // New movement form
   const [tipo, setTipo] = useState<"ingreso" | "salida_danado">("ingreso")
+  const [movUbicacionId, setMovUbicacionId] = useState("")
   const [productoId, setProductoId] = useState("")
   const [cantidad, setCantidad] = useState("")
   const [barcodeScan, setBarcodeScan] = useState("")
@@ -179,7 +186,27 @@ export function WarehousePage() {
   const [codigoBarra, setCodigoBarra] = useState("")
   const [nota, setNota] = useState("")
   const [showAddModal, setShowAddModal] = useState(false)
-  const [tab, setTab] = useState<"existencias" | "recepciones" | "mermas" | "movimientos">("existencias")
+  const [tab, setTab] = useState<"existencias" | "manifiestos" | "recepciones" | "mermas" | "movimientos">("existencias")
+
+  // Stock mínimo modal
+  const [stockMinTarget, setStockMinTarget] = useState<{
+    productoId: number
+    productoNombre: string
+    ubicacionId: number
+    ubicacionNombre: string
+    stockMinimo: string
+  } | null>(null)
+  const [savingStockMin, setSavingStockMin] = useState(false)
+
+  // Manifiesto Bodega Seca
+  const [manNumero, setManNumero] = useState("")
+  const [manFecha, setManFecha] = useState(() => new Date().toISOString().slice(0, 10))
+  const [manProveedor, setManProveedor] = useState("")
+  const [manNota, setManNota] = useState("")
+  const [manLineas, setManLineas] = useState<{ producto_id: string; cantidad: string; costo_unitario: string; lote: string }[]>([
+    { producto_id: "", cantidad: "", costo_unitario: "", lote: "" },
+  ])
+  const [savingManifiesto, setSavingManifiesto] = useState(false)
 
   // Verificación física de compra pendiente
   const [verifyingCompra, setVerifyingCompra] = useState<CompraPendiente | null>(null)
@@ -200,13 +227,15 @@ export function WarehousePage() {
   const [saving, setSaving] = useState(false)
 
   const loadAll = useCallback(async () => {
-    const [opc, ex, mov, rec, mer] = await Promise.all([
-      api<{ productos: OpcionProducto[] }>("/api/bodega/opciones/"),
+    const [opc, ex, mov, rec, mer, man] = await Promise.all([
+      api<{ ubicaciones?: BodegaUbicacion[]; productos: OpcionProducto[] }>("/api/bodega/opciones/"),
       api<Existencia[]>("/api/bodega/existencias/"),
       api<Paginated<MovimientoBodega>>("/api/bodega/movimientos/"),
       api<RecepcionesPayload>("/api/bodega/recepciones-pendientes/"),
       api<MermasDanadosPayload>("/api/bodega/mermas-danados/"),
+      api<{ results: ManifiestoBodegaSeca[] }>("/api/bodega/manifiestos-seca/"),
     ])
+    setUbicaciones(opc.ubicaciones ?? [])
     setProductos(opc.productos)
     setExistencias(ex)
     setMovimientos(mov.results)
@@ -214,6 +243,7 @@ export function WarehousePage() {
     setRecientesConfirmadas(rec.recientes_confirmadas)
     setPendientesCount(rec.pendientes_count)
     setMermasData(mer)
+    setManifiestos(man.results ?? [])
   }, [])
 
   async function onDecideAjuste(ajusteId: number, aprobar: boolean) {
@@ -274,6 +304,9 @@ export function WarehousePage() {
     } else {
       setCodigoBarra("")
     }
+    if (found?.bodega_asignada_id) {
+      setMovUbicacionId(String(found.bodega_asignada_id))
+    }
   }
 
   async function onSubmitMovement(event: FormEvent) {
@@ -286,6 +319,7 @@ export function WarehousePage() {
         method: "POST",
         body: JSON.stringify({
           tipo,
+          ubicacion_id: movUbicacionId ? Number(movUbicacionId) : undefined,
           producto_id: Number(productoId),
           cantidad,
           lote: lote.trim(),
@@ -416,43 +450,61 @@ export function WarehousePage() {
   const filteredStock = useMemo(
     () =>
       existencias.filter((ex) => {
+        if (bodegaFilter !== "todas" && (ex.ubicacion_tipo || "bodega_principal") !== bodegaFilter) {
+          return false
+        }
         const term = search.trim().toLowerCase()
         if (!term) return true
         return (
           ex.producto_nombre.toLowerCase().includes(term) ||
           (ex.producto_codigo || "").toLowerCase().includes(term) ||
           (ex.codigo_barra || "").toLowerCase().includes(term) ||
-          (ex.lote || "").toLowerCase().includes(term)
+          (ex.lote || "").toLowerCase().includes(term) ||
+          (ex.ubicacion_nombre || "").toLowerCase().includes(term)
         )
       }),
-    [existencias, search],
+    [existencias, search, bodegaFilter],
   )
 
   const groupedStock = useMemo(() => {
     const map = new Map<
-      number,
+      string,
       {
+        key: string
         producto: number
         producto_codigo: string
         producto_nombre: string
         unidad: string
         unidad_label: string
         codigo_barra: string
+        ubicacion_id: number | null
+        ubicacion_nombre: string
+        ubicacion_tipo: string
+        stock_minimo: string
+        bajo_stock_minimo: boolean
         cantidadTotal: number
         items: Existencia[]
       }
     >()
     for (const ex of filteredStock) {
       const qtyNum = Number(ex.cantidad) || 0
-      const current = map.get(ex.producto)
+      const ubId = ex.ubicacion_id ?? null
+      const key = `${ex.producto}-${ubId ?? "none"}`
+      const current = map.get(key)
       if (!current) {
-        map.set(ex.producto, {
+        map.set(key, {
+          key,
           producto: ex.producto,
           producto_codigo: ex.producto_codigo || "",
           producto_nombre: ex.producto_nombre,
           unidad: ex.unidad,
           unidad_label: ex.unidad_label,
           codigo_barra: ex.codigo_barra || "",
+          ubicacion_id: ubId,
+          ubicacion_nombre: ex.ubicacion_nombre || "Bodega Normal",
+          ubicacion_tipo: ex.ubicacion_tipo || "bodega_principal",
+          stock_minimo: ex.stock_minimo || "0.000",
+          bajo_stock_minimo: Boolean(ex.bajo_stock_minimo),
           cantidadTotal: qtyNum,
           items: [ex],
         })
@@ -461,6 +513,7 @@ export function WarehousePage() {
         if (!current.codigo_barra && ex.codigo_barra) {
           current.codigo_barra = ex.codigo_barra
         }
+        if (ex.bajo_stock_minimo) current.bajo_stock_minimo = true
         current.items.push(ex)
       }
     }
@@ -475,8 +528,75 @@ export function WarehousePage() {
     })
   }, [filteredStock])
 
-  function toggleExpandProduct(productoIdNum: number) {
-    setExpandedProducts((prev) => ({ ...prev, [productoIdNum]: !prev[productoIdNum] }))
+  function toggleExpandProduct(groupKey: string) {
+    setExpandedProducts((prev) => ({ ...prev, [groupKey]: !prev[groupKey] }))
+  }
+
+  async function onSaveStockMinimo(event: FormEvent) {
+    event.preventDefault()
+    if (!stockMinTarget) return
+    setSavingStockMin(true)
+    setError("")
+    setSuccess("")
+    try {
+      await api("/api/bodega/stock-minimo/", {
+        method: "POST",
+        body: JSON.stringify({
+          producto_id: stockMinTarget.productoId,
+          ubicacion_id: stockMinTarget.ubicacionId,
+          stock_minimo: stockMinTarget.stockMinimo || "0",
+        }),
+      })
+      setSuccess(`Stock mínimo actualizado para ${stockMinTarget.productoNombre} en ${stockMinTarget.ubicacionNombre}.`)
+      setStockMinTarget(null)
+      await loadAll()
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo guardar el stock mínimo.")
+    } finally {
+      setSavingStockMin(false)
+    }
+  }
+
+  async function onSubmitManifiesto(event: FormEvent) {
+    event.preventDefault()
+    setSavingManifiesto(true)
+    setError("")
+    setSuccess("")
+    try {
+      const lineasPayload = manLineas
+        .filter((l) => l.producto_id && Number(l.cantidad) > 0)
+        .map((l) => ({
+          producto_id: Number(l.producto_id),
+          cantidad: l.cantidad,
+          costo_unitario: l.costo_unitario || undefined,
+          lote: l.lote.trim(),
+        }))
+      if (lineasPayload.length === 0) {
+        setError("Agrega al menos una línea con producto y cantidad válida al manifiesto.")
+        setSavingManifiesto(false)
+        return
+      }
+      const created = await api<ManifiestoBodegaSeca>("/api/bodega/manifiestos-seca/", {
+        method: "POST",
+        body: JSON.stringify({
+          numero_manifiesto: manNumero.trim(),
+          fecha: manFecha,
+          proveedor_origen: manProveedor.trim(),
+          nota: manNota.trim(),
+          lineas: lineasPayload,
+        }),
+      })
+      setSuccess(`Manifiesto ${created.numero_manifiesto} ingresado a Bodega Seca correctamente.`)
+      setManNumero("")
+      setManProveedor("")
+      setManNota("")
+      setManLineas([{ producto_id: "", cantidad: "", costo_unitario: "", lote: "" }])
+      await loadAll()
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo registrar el manifiesto en Bodega Seca.")
+    } finally {
+      setSavingManifiesto(false)
+    }
   }
 
   return (
@@ -610,6 +730,13 @@ export function WarehousePage() {
         </button>
         <button
           type="button"
+          className={tab === "manifiestos" ? "tab-btn tab-active" : "tab-btn"}
+          onClick={() => setTab("manifiestos")}
+        >
+          Manifiesto Bodega Seca ({manifiestos.length})
+        </button>
+        <button
+          type="button"
           className={tab === "recepciones" ? "tab-btn tab-active" : "tab-btn"}
           onClick={() => setTab("recepciones")}
           style={{ display: "inline-flex", alignItems: "center", gap: "0.45rem" }}
@@ -672,6 +799,17 @@ export function WarehousePage() {
                     >
                       <option value="ingreso">Ingreso de mercadería</option>
                       {canDamage ? <option value="salida_danado">Salida por producto dañado</option> : null}
+                    </select>
+                  </label>
+                  <label>
+                    Bodega destino / origen
+                    <select value={movUbicacionId} onChange={(e) => setMovUbicacionId(e.target.value)}>
+                      <option value="">Bodega Normal (predeterminada)</option>
+                      {ubicaciones.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.nombre}{u.tipo === "bodega_seca" ? " (Solo Pollolandia)" : ""}
+                        </option>
+                      ))}
                     </select>
                   </label>
                   <label>
@@ -1015,6 +1153,235 @@ export function WarehousePage() {
         </div>
       ) : null}
 
+      {tab === "manifiestos" ? (
+        <section className="panel stack" style={{ gap: "1rem" }}>
+          <div>
+            <h2>Ingreso de Manifiesto · Bodega Seca (Exclusivo Pollolandia)</h2>
+            <p className="perm-help">
+              Registra el manifiesto entrante para sumar directamente al inventario y Kárdex de Bodega Seca.
+            </p>
+          </div>
+          {canOperate ? (
+            <form className="stack" onSubmit={onSubmitManifiesto} style={{ padding: "0.85rem", background: "#f8fafc", borderRadius: 8, border: "1px solid var(--line)" }}>
+              <div className="filter-grid">
+                <label>
+                  Número de manifiesto *
+                  <input
+                    value={manNumero}
+                    onChange={(e) => setManNumero(e.target.value)}
+                    placeholder="Ej. MAN-2026-001"
+                    required
+                  />
+                </label>
+                <label>
+                  Fecha *
+                  <input
+                    type="date"
+                    value={manFecha}
+                    onChange={(e) => setManFecha(e.target.value)}
+                    required
+                  />
+                </label>
+                <label>
+                  Proveedor / Origen *
+                  <input
+                    value={manProveedor}
+                    onChange={(e) => setManProveedor(e.target.value)}
+                    placeholder="Ej. Planta Central / Distribuidora"
+                    required
+                  />
+                </label>
+                <label>
+                  Nota (opcional)
+                  <input
+                    value={manNota}
+                    onChange={(e) => setManNota(e.target.value)}
+                    placeholder="Observaciones del ingreso"
+                  />
+                </label>
+              </div>
+              <div className="stack" style={{ gap: "0.5rem" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <strong>Detalle de productos</strong>
+                  <button
+                    type="button"
+                    className="button button-quiet"
+                    onClick={() =>
+                      setManLineas((prev) => [...prev, { producto_id: "", cantidad: "", costo_unitario: "", lote: "" }])
+                    }
+                  >
+                    + Agregar línea
+                  </button>
+                </div>
+                {manLineas.map((lin, idx) => (
+                  <div key={idx} className="filter-grid" style={{ alignItems: "end" }}>
+                    <label>
+                      Producto *
+                      <select
+                        value={lin.producto_id}
+                        onChange={(e) =>
+                          setManLineas((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, producto_id: e.target.value } : row)),
+                          )
+                        }
+                        required
+                      >
+                        <option value="">Selecciona producto…</option>
+                        {productos.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.codigo ? `[${p.codigo}] ` : ""}{p.nombre} ({p.unidad === "libra" ? "LB" : "UN"})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Cantidad *
+                      <input
+                        type="number"
+                        step="0.001"
+                        min="0.001"
+                        value={lin.cantidad}
+                        onChange={(e) =>
+                          setManLineas((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, cantidad: e.target.value } : row)),
+                          )
+                        }
+                        required
+                      />
+                    </label>
+                    <label>
+                      Costo unit. (opcional)
+                      <input
+                        type="number"
+                        step="0.0001"
+                        min="0"
+                        value={lin.costo_unitario}
+                        onChange={(e) =>
+                          setManLineas((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, costo_unitario: e.target.value } : row)),
+                          )
+                        }
+                        placeholder="Usa costo actual"
+                      />
+                    </label>
+                    <label>
+                      Lote (opcional)
+                      <input
+                        value={lin.lote}
+                        onChange={(e) =>
+                          setManLineas((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, lote: e.target.value } : row)),
+                          )
+                        }
+                      />
+                    </label>
+                    {manLineas.length > 1 ? (
+                      <button
+                        type="button"
+                        className="button button-quiet"
+                        onClick={() => setManLineas((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        Quitar
+                      </button>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+              <div className="actions" style={{ justifyContent: "flex-end" }}>
+                <button type="submit" className="button" disabled={savingManifiesto || jornadaEstado !== "ABIERTA"}>
+                  {savingManifiesto ? "Ingresando…" : "Registrar Manifiesto en Bodega Seca"}
+                </button>
+              </div>
+            </form>
+          ) : null}
+
+          <div>
+            <h3 style={{ marginBottom: "0.5rem" }}>Historial de manifiestos en Bodega Seca ({manifiestos.length})</h3>
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Manifiesto</th>
+                    <th>Fecha</th>
+                    <th>Proveedor / Origen</th>
+                    <th>Productos ingresados</th>
+                    <th>Registrado por</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {manifiestos.length === 0 ? (
+                    <tr>
+                      <td colSpan={5}>No hay manifiestos registrados en Bodega Seca.</td>
+                    </tr>
+                  ) : (
+                    manifiestos.map((m) => (
+                      <tr key={m.id}>
+                        <td className="code-mono"><strong>{m.numero_manifiesto}</strong></td>
+                        <td>{fmtDate(m.fecha)}</td>
+                        <td>{m.proveedor_origen}</td>
+                        <td>
+                          {m.lineas.map((l) => (
+                            <div key={l.id} style={{ fontSize: "0.85rem" }}>
+                              {l.producto_nombre}: <strong>{l.cantidad}</strong> {l.unidad_label}
+                              {l.lote ? ` (Lote ${l.lote})` : ""}
+                            </div>
+                          ))}
+                        </td>
+                        <td>{m.creado_por_nombre || "—"}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      ) : null}
+
+      {stockMinTarget ? (
+        <div className="modal-backdrop-blocking" role="dialog" aria-modal="true">
+          <div className="modal-window-blocking" style={{ maxWidth: 460 }}>
+            <div className="modal-header-blocking">
+              <div>
+                <p className="eyebrow">Alerta de inventario</p>
+                <h2>Stock mínimo · {stockMinTarget.ubicacionNombre}</h2>
+              </div>
+              <button type="button" className="button button-quiet" onClick={() => setStockMinTarget(null)}>
+                Cancelar
+              </button>
+            </div>
+            <div className="modal-body-blocking">
+              <form className="stack" onSubmit={onSaveStockMinimo}>
+                <p style={{ margin: 0 }}>
+                  Producto: <strong>{stockMinTarget.productoNombre}</strong>
+                </p>
+                <label>
+                  Stock mínimo en {stockMinTarget.ubicacionNombre} *
+                  <input
+                    type="number"
+                    step="0.001"
+                    min="0"
+                    value={stockMinTarget.stockMinimo}
+                    onChange={(e) =>
+                      setStockMinTarget((prev) => (prev ? { ...prev, stockMinimo: e.target.value } : null))
+                    }
+                    required
+                  />
+                </label>
+                <div className="actions" style={{ justifyContent: "flex-end" }}>
+                  <button type="button" className="button button-quiet" onClick={() => setStockMinTarget(null)}>
+                    Cancelar
+                  </button>
+                  <button type="submit" className="button" disabled={savingStockMin}>
+                    {savingStockMin ? "Guardando…" : "Guardar stock mínimo"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       {tab === "recepciones" ? (
         <div className="stack">
           <section className="panel">
@@ -1136,56 +1503,93 @@ export function WarehousePage() {
         <div className="page-head" style={{ marginBottom: "0.75rem" }}>
           <div>
             <h2>
-              Existencias actuales en bodega ({groupedStock.length}
+              Existencias actuales por bodega ({groupedStock.length}
               {filteredStock.length > groupedStock.length ? ` · ${filteredStock.length} lotes` : ""})
             </h2>
             <p className="perm-help">
-              Las existencias del mismo producto en bodega se suman automáticamente. Si ingresaste un producto con error, haz clic en "Editar" para corregirlo.
+              Bodega Normal, Cuarto Frío y Bodega Seca (exclusiva para Pollolandia) llevan existencias y Kárdex separados.
             </p>
           </div>
-          <label style={{ minWidth: "240px" }}>
-            Buscar en bodega
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Producto, código, lote o barra…"
-            />
-          </label>
+          <div style={{ display: "flex", gap: "0.65rem", flexWrap: "wrap", alignItems: "end" }}>
+            <label style={{ minWidth: "180px" }}>
+              Filtrar por bodega
+              <select value={bodegaFilter} onChange={(e) => setBodegaFilter(e.target.value)}>
+                <option value="todas">Todas las bodegas</option>
+                <option value="bodega_principal">Bodega Normal</option>
+                <option value="cuarto_frio">Cuarto Frío</option>
+                <option value="bodega_seca">Bodega Seca (Solo Pollolandia)</option>
+              </select>
+            </label>
+            <label style={{ minWidth: "240px" }}>
+              Buscar en bodega
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Producto, código, lote o barra…"
+              />
+            </label>
+          </div>
         </div>
         <div className="table-scroll">
           <table>
             <thead>
               <tr>
                 <th>#</th>
+                <th>Bodega</th>
                 <th>Código</th>
                 <th>Producto</th>
-                <th>Código de barra</th>
                 <th>Lote</th>
                 <th>Vence</th>
                 <th className="num">Disponible</th>
+                <th className="num">Stock mín.</th>
                 {canOperate ? <th>Acción</th> : null}
               </tr>
             </thead>
             <tbody>
               {groupedStock.length === 0 ? (
                 <tr>
-                  <td colSpan={canOperate ? 8 : 7}>No hay existencias registradas en bodega.</td>
+                  <td colSpan={canOperate ? 9 : 8}>No hay existencias registradas en esta bodega.</td>
                 </tr>
               ) : (
                 groupedStock.map((group, idx) => {
                   const single = group.items.length === 1 ? group.items[0] : null
-                  const isExpanded = Boolean(expandedProducts[group.producto])
+                  const isExpanded = Boolean(expandedProducts[group.key])
                   const nextExpiry = group.items.find((i) => i.fecha_vencimiento)?.fecha_vencimiento ?? null
                   const unitLabel = group.unidad === "libra" ? "LB" : "UN"
                   return (
-                    <Fragment key={group.producto}>
-                      <tr>
+                    <Fragment key={group.key}>
+                      <tr style={group.bajo_stock_minimo ? { background: "rgba(220, 38, 38, 0.05)" } : undefined}>
                         <td className="muted">{idx + 1}</td>
+                        <td>
+                          <span
+                            className={`badge-pill ${
+                              group.ubicacion_tipo === "bodega_seca"
+                                ? "badge-warn"
+                                : group.ubicacion_tipo === "cuarto_frio"
+                                ? "badge-info"
+                                : ""
+                            }`}
+                          >
+                            {group.ubicacion_nombre}
+                          </span>
+                        </td>
                         <td className="code-mono">{group.producto_codigo || "—"}</td>
                         <td>
                           <strong>{group.producto_nombre}</strong>
+                          {group.bajo_stock_minimo ? (
+                            <span
+                              className="badge-pill"
+                              style={{
+                                marginLeft: "0.4rem",
+                                background: "rgba(220, 38, 38, 0.14)",
+                                color: "#991b1b",
+                                fontSize: "0.7rem",
+                              }}
+                            >
+                              Stock crítico
+                            </span>
+                          ) : null}
                         </td>
-                        <td className="code-mono">{group.codigo_barra || "—"}</td>
                         <td>
                           {single ? (
                             single.lote || "—"
@@ -1194,7 +1598,7 @@ export function WarehousePage() {
                               type="button"
                               className="badge-pill badge-info"
                               style={{ border: "none", cursor: "pointer" }}
-                              onClick={() => toggleExpandProduct(group.producto)}
+                              onClick={() => toggleExpandProduct(group.key)}
                               title="Ver detalle por lote/vencimiento"
                             >
                               {group.items.length} lotes {isExpanded ? "▾" : "▸"}
@@ -1211,12 +1615,17 @@ export function WarehousePage() {
                           )}
                         </td>
                         <td className="num">
-                          <strong>
+                          <strong style={group.bajo_stock_minimo ? { color: "#991b1b" } : undefined}>
                             {group.cantidadTotal.toLocaleString("es-HN", { maximumFractionDigits: 3 })} {unitLabel}
                           </strong>
                         </td>
+                        <td className="num">
+                          {Number(group.stock_minimo) > 0
+                            ? `${Number(group.stock_minimo).toLocaleString("es-HN", { maximumFractionDigits: 3 })} ${unitLabel}`
+                            : "—"}
+                        </td>
                         {canOperate ? (
-                          <td>
+                          <td style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }}>
                             {single ? (
                               <button
                                 type="button"
@@ -1235,11 +1644,28 @@ export function WarehousePage() {
                               <button
                                 type="button"
                                 className="button button-quiet"
-                                onClick={() => toggleExpandProduct(group.producto)}
+                                onClick={() => toggleExpandProduct(group.key)}
                               >
                                 {isExpanded ? "Ocultar lotes" : `Ver lotes (${group.items.length})`}
                               </button>
                             )}
+                            {group.ubicacion_id ? (
+                              <button
+                                type="button"
+                                className="button button-quiet"
+                                onClick={() =>
+                                  setStockMinTarget({
+                                    productoId: group.producto,
+                                    productoNombre: group.producto_nombre,
+                                    ubicacionId: group.ubicacion_id as number,
+                                    ubicacionNombre: group.ubicacion_nombre,
+                                    stockMinimo: group.stock_minimo || "0",
+                                  })
+                                }
+                              >
+                                Mínimo
+                              </button>
+                            ) : null}
                           </td>
                         ) : null}
                       </tr>

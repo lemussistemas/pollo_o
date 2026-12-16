@@ -18,6 +18,7 @@ type NivelPrecio = {
 type Opciones = {
   unidades: { code: string; sigla: string; name: string }[]
   categorias: Categoria[]
+  bodegas?: { id: number; codigo: string; nombre: string; tipo: string }[]
   niveles_precio: NivelPrecio[]
   resumen: {
     total: number
@@ -78,6 +79,8 @@ const EMPTY_FORM = {
   precio_base: "0.00",
   margen_minimo_porcentaje: "5.00",
   precio_minimo: "",
+  precio_minimo_ganancia: "",
+  bodega_asignada_id: "",
   minima: "0.00",
   departamento: "",
   marca: "",
@@ -224,6 +227,8 @@ export function ProductsPage() {
       precio_base: prod.precio_base,
       margen_minimo_porcentaje: prod.margen_minimo_porcentaje || "5.00",
       precio_minimo: prod.precio_minimo ?? "",
+      precio_minimo_ganancia: prod.precio_minimo_ganancia ?? "",
+      bodega_asignada_id: prod.bodega_asignada_id ? String(prod.bodega_asignada_id) : "",
       minima: prod.minima || "0.00",
       departamento: prod.departamento || "",
       marca: prod.marca || "",
@@ -250,23 +255,38 @@ export function ProductsPage() {
       const payload = {
         ...form,
         categoria_id: form.categoria_id ? Number(form.categoria_id) : null,
+        bodega_asignada_id: form.bodega_asignada_id ? Number(form.bodega_asignada_id) : null,
         costo_ultimo: form.costo_ultimo.trim() === "" ? "0.00" : form.costo_ultimo.trim(),
         margen_minimo_porcentaje:
           form.margen_minimo_porcentaje.trim() === "" ? "5.00" : form.margen_minimo_porcentaje.trim(),
         precio_minimo: form.precio_minimo.trim() === "" ? null : form.precio_minimo.trim(),
+        precio_minimo_ganancia:
+          form.precio_minimo_ganancia.trim() === "" ? null : form.precio_minimo_ganancia.trim(),
       }
+      type ProductSaveResp = Producto & {
+        alerta_precio_bajo_minimo?: { mensaje: string }
+      }
+      let savedResp: ProductSaveResp
       if (editing) {
-        await api<Producto>(`/api/productos/${editing.id}/`, {
+        savedResp = await api<ProductSaveResp>(`/api/productos/${editing.id}/`, {
           method: "PATCH",
           body: JSON.stringify(payload),
         })
-        setSuccess("Producto actualizado correctamente.")
+        setSuccess(
+          savedResp.alerta_precio_bajo_minimo
+            ? `Producto actualizado. ALERTA GERENCIA: ${savedResp.alerta_precio_bajo_minimo.mensaje}`
+            : "Producto actualizado correctamente.",
+        )
       } else {
-        await api<Producto>("/api/productos/", {
+        savedResp = await api<ProductSaveResp>("/api/productos/", {
           method: "POST",
           body: JSON.stringify(payload),
         })
-        setSuccess("Producto registrado correctamente.")
+        setSuccess(
+          savedResp.alerta_precio_bajo_minimo
+            ? `Producto registrado. ALERTA GERENCIA: ${savedResp.alerta_precio_bajo_minimo.mensaje}`
+            : "Producto registrado correctamente.",
+        )
       }
       setShowForm(false)
       setEditing(null)
@@ -642,7 +662,53 @@ export function ProductsPage() {
                   />
                   <span className="perm-help">Vacío = cálculo automático.</span>
                 </label>
+                <label>
+                  Precio mínimo de ganancia (L)
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={form.precio_minimo_ganancia}
+                    onChange={(e) => setForm({ ...form, precio_minimo_ganancia: e.target.value })}
+                    placeholder="Costo + margen mín."
+                  />
+                  <span className="perm-help">Dispara alerta a Gerencia si se vende por debajo.</span>
+                </label>
               </div>
+
+              {(() => {
+                const costoNum = Number(form.costo_ultimo) || 0
+                const margenNum = Math.max(0, Number(form.margen_minimo_porcentaje) || 0)
+                const minGanManual = Number(form.precio_minimo_ganancia) || 0
+                const pisoGan = minGanManual > 0 ? minGanManual : costoNum > 0 ? costoNum * (1 + margenNum / 100) : 0
+                const baseNum = Number(form.precio_base) || 0
+                const minNum = Number(form.precio_minimo) || 0
+                const bajoBase = pisoGan > 0 && baseNum > 0 && baseNum < pisoGan
+                const bajoMin = pisoGan > 0 && minNum > 0 && minNum < pisoGan
+                if (!bajoBase && !bajoMin) return null
+                return (
+                  <div
+                    role="alert"
+                    style={{
+                      padding: "0.65rem 0.85rem",
+                      borderRadius: 8,
+                      background: "rgba(217, 119, 6, 0.12)",
+                      border: "1px solid #d97706",
+                      color: "#92400e",
+                      fontSize: "0.86rem",
+                    }}
+                  >
+                    <strong>Alerta de Rentabilidad:</strong>{" "}
+                    {bajoBase
+                      ? `El precio de venta (L ${baseNum.toFixed(2)}) está por debajo del mínimo de ganancia (L ${pisoGan.toFixed(2)}). `
+                      : ""}
+                    {bajoMin
+                      ? `El precio mínimo manual (L ${minNum.toFixed(2)}) está por debajo del mínimo de ganancia (L ${pisoGan.toFixed(2)}). `
+                      : ""}
+                    Al guardar se registrará una notificación de auditoría para Gerencia.
+                  </div>
+                )
+              })()}
 
               {/* Sección 4: Inventario y Marca */}
               <div
@@ -652,6 +718,20 @@ export function ProductsPage() {
                   gap: "0.75rem",
                 }}
               >
+                <label>
+                  Bodega asignada
+                  <select
+                    value={form.bodega_asignada_id}
+                    onChange={(e) => setForm({ ...form, bodega_asignada_id: e.target.value })}
+                  >
+                    <option value="">Sin asignar (general)</option>
+                    {(opciones?.bodegas ?? []).map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.nombre}{b.tipo === "bodega_seca" ? " (Solo Pollolandia)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </label>
                 <label>
                   Cantidad mínima
                   <input

@@ -79,6 +79,22 @@ class Producto(models.Model):
         blank=True,
         help_text="Precio piso manual para vendedores. Si es nulo o 0, se calcula automáticamente protegiendo el costo y margen mínimo.",
     )
+    precio_minimo_ganancia = models.DecimalField(
+        "precio mínimo de ganancia",
+        max_digits=12,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Precio mínimo de rentabilidad. Si es nulo o 0, se calcula con base en costo + margen mínimo.",
+    )
+    bodega_asignada = models.ForeignKey(
+        "bodega.Ubicacion",
+        verbose_name="bodega asignada",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="productos_asignados",
+    )
     minima = models.DecimalField("cantidad mínima", max_digits=12, decimal_places=2, default=0)
     controla_lote = models.BooleanField("lleva lote y vencimiento", default=False)
     usa_decimales = models.BooleanField("usa decimales", default=True)
@@ -148,6 +164,26 @@ class Producto(models.Model):
         if base > costo:
             return min(base, piso)
         return base
+
+    @property
+    def precio_minimo_ganancia_efectivo(self):
+        """Precio mínimo de ganancia configurado o calculado con costo + margen mínimo."""
+        if self.precio_minimo_ganancia is not None and self.precio_minimo_ganancia > 0:
+            return self.precio_minimo_ganancia.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        costo = self.costo_referencia
+        if costo > 0:
+            margen_pct = self.margen_minimo_porcentaje if self.margen_minimo_porcentaje is not None else Decimal("5.00")
+            if margen_pct < 0:
+                margen_pct = Decimal("0.00")
+            piso = (costo * (Decimal("100.00") + margen_pct) / Decimal("100.00")).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+            if margen_pct > 0 and piso <= costo:
+                piso = costo + Decimal("0.01")
+            return piso
+        if self.precio_minimo is not None and self.precio_minimo > 0:
+            return self.precio_minimo.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        return Decimal("0.00")
 
     def _max_descuento_catalogo(self, niveles=None):
         if niveles is None:

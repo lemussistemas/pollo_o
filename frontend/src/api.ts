@@ -69,6 +69,15 @@ const FIELD_LABELS: Record<string, string> = {
   carga_linea_id: "Producto",
   monto: "Monto",
   forma: "Forma de pago",
+  nombre_completo: "Nombre completo",
+  identidad: "Identidad (DNI)",
+  puesto: "Puesto / cargo",
+  sueldo_base: "Sueldo base mensual",
+  fecha_ingreso: "Fecha de ingreso",
+  fecha_inicio: "Fecha de inicio",
+  fecha_fin: "Fecha de fin",
+  dias_tomados: "Días tomados",
+  tope_cesantia_meses: "Tope de cesantía",
 }
 
 export class ApiError extends Error {

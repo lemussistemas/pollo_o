@@ -15,9 +15,35 @@ from accounts.permissions import require_access
 from productos.models import Producto
 
 from .kardex import _d2 as _k_d2, costo_vigente_producto, registrar_kardex_entrada, registrar_kardex_salida
-from .models import EstadoJornadaBodega, Existencia, JornadaBodega, Movimiento, TipoKardex, TipoMovimiento, TipoUbicacion
-from .serializers import ExistenciaSerializer, MovimientoSerializer, MovimientoWriteSerializer
-from .services import StockError, aplicar_movimiento, exigir_bodega_abierta, ubicacion_default
+from .models import (
+    EstadoJornadaBodega,
+    Existencia,
+    JornadaBodega,
+    ManifiestoBodegaSeca,
+    ManifiestoBodegaSecaLinea,
+    Movimiento,
+    StockBodega,
+    TipoKardex,
+    TipoMovimiento,
+    TipoUbicacion,
+    Ubicacion,
+)
+from .serializers import (
+    ExistenciaSerializer,
+    ManifiestoBodegaSecaSerializer,
+    MovimientoSerializer,
+    MovimientoWriteSerializer,
+    StockBodegaSerializer,
+)
+from .services import (
+    StockError,
+    aplicar_movimiento,
+    asegurar_tres_bodegas,
+    exigir_bodega_abierta,
+    ubicacion_bodega_seca,
+    ubicacion_default,
+    verificar_stock_minimo,
+)
 
 
 class MovimientoPagination(PageNumberPagination):
@@ -28,9 +54,20 @@ class BodegaOpcionesView(APIView):
     permission_classes = [IsAuthenticated, require_access("inventario.ingreso")]
 
     def get(self, request):
-        products = Producto.objects.filter(activo=True).order_by("nombre")
+        bodegas = asegurar_tres_bodegas()
+        products = Producto.objects.filter(activo=True).select_related("bodega_asignada").order_by("nombre")
         return Response(
             {
+                "ubicaciones": [
+                    {
+                        "id": u.id,
+                        "codigo": u.codigo,
+                        "nombre": u.nombre,
+                        "tipo": u.tipo,
+                        "tipo_label": u.get_tipo_display(),
+                    }
+                    for u in bodegas
+                ],
                 "productos": [
                     {
                         "id": product.id,
@@ -40,9 +77,12 @@ class BodegaOpcionesView(APIView):
                         "unidad": product.unidad,
                         "unidad_label": product.get_unidad_display(),
                         "controla_lote": product.controla_lote,
+                        "bodega_asignada_id": product.bodega_asignada_id,
+                        "bodega_asignada_nombre": product.bodega_asignada.nombre if product.bodega_asignada_id else "",
+                        "bodega_asignada_tipo": product.bodega_asignada.tipo if product.bodega_asignada_id else "",
                     }
                     for product in products
-                ]
+                ],
             }
         )
 
@@ -58,12 +98,37 @@ class ExistenciaListView(generics.ListAPIView):
         ubicacion_id = (params.get("ubicacion") or params.get("ubicacion_id") or "").strip()
         if ubicacion_id.isdigit():
             return qs.filter(ubicacion_id=int(ubicacion_id))
+        ubicacion_tipo = (params.get("ubicacion_tipo") or "").strip()
+        if ubicacion_tipo:
+            return qs.filter(ubicacion__tipo=ubicacion_tipo)
         if params.get("todas") == "1":
             return qs
         return qs.filter(
             Q(ubicacion__isnull=True)
-            | Q(ubicacion__tipo__in=[TipoUbicacion.BODEGA_PRINCIPAL, TipoUbicacion.CUARTO_FRIO])
+            | Q(
+                ubicacion__tipo__in=[
+                    TipoUbicacion.BODEGA_PRINCIPAL,
+                    TipoUbicacion.CUARTO_FRIO,
+                    TipoUbicacion.BODEGA_SECA,
+                ]
+            )
         )
+
+    def get_serializer_context(self):
+        from django.db.models import Sum
+
+        ctx = super().get_serializer_context()
+        ctx["stock_minimo_map"] = {
+            (sb.producto_id, sb.ubicacion_id): sb.stock_minimo
+            for sb in StockBodega.objects.all()
+        }
+        ctx["total_ubicacion_map"] = {
+            (row["producto_id"], row["ubicacion_id"]): row["total"]
+            for row in Existencia.objects.filter(cantidad__gt=0)
+            .values("producto_id", "ubicacion_id")
+            .annotate(total=Sum("cantidad"))
+        }
+        return ctx
 
 
 class ExistenciaDetailView(APIView):
@@ -223,8 +288,15 @@ class ExistenciaDetailView(APIView):
                     "valor": f"{_k_d2(existencia.cantidad * cu):.2f}",
                 },
             )
+            verificar_stock_minimo(
+                existencia.producto,
+                ub_ex,
+                origen="ajuste",
+                referencia=f"AJU-MOV-{mov_aj.id:05d}",
+                usuario=request.user,
+            )
 
-        existencia = Existencia.objects.select_related("producto").get(pk=existencia.pk)
+        existencia = Existencia.objects.select_related("producto", "ubicacion").get(pk=existencia.pk)
         return Response(ExistenciaSerializer(existencia).data)
 
 
@@ -235,7 +307,7 @@ class MovimientoListCreateView(generics.ListCreateAPIView):
         return [IsAuthenticated(), require_access("inventario.ingreso")()]
 
     def get_queryset(self):
-        return Movimiento.objects.select_related("producto", "creado_por")
+        return Movimiento.objects.select_related("producto", "creado_por", "ubicacion")
 
     def get_serializer_class(self):
         if self.request.method == "POST":
@@ -563,3 +635,208 @@ class JornadaBodegaCerrarView(APIView):
             referencia=f"JORNADA-{jornada.id}",
         )
         return Response(_serialize_jornada_bodega(jornada))
+
+
+class StockMinimoListUpsertView(APIView):
+    permission_classes = [IsAuthenticated, require_access("inventario.ingreso")]
+
+    def get(self, request):
+        qs = StockBodega.objects.select_related("producto", "ubicacion").order_by("ubicacion__nombre", "producto__nombre")
+        ubicacion_id = (request.query_params.get("ubicacion_id") or "").strip()
+        producto_id = (request.query_params.get("producto_id") or "").strip()
+        if ubicacion_id.isdigit():
+            qs = qs.filter(ubicacion_id=int(ubicacion_id))
+        if producto_id.isdigit():
+            qs = qs.filter(producto_id=int(producto_id))
+        return Response({"results": StockBodegaSerializer(qs, many=True).data})
+
+    def post(self, request):
+        if not request.user.has_access("inventario.ingreso", "operate"):
+            raise PermissionDenied("No tienes permiso para configurar stock mínimo.")
+        from decimal import Decimal, InvalidOperation
+        from django.shortcuts import get_object_or_404
+
+        producto_id = request.data.get("producto_id") or request.data.get("producto")
+        ubicacion_id = request.data.get("ubicacion_id") or request.data.get("ubicacion")
+        raw_min = request.data.get("stock_minimo")
+        if not producto_id or not ubicacion_id:
+            raise ValidationError({"detail": "Debes indicar producto_id y ubicacion_id."})
+        try:
+            stock_min = Decimal(str(raw_min))
+        except (InvalidOperation, TypeError) as exc:
+            raise ValidationError({"stock_minimo": "Indica un stock mínimo válido."}) from exc
+        if stock_min < 0:
+            raise ValidationError({"stock_minimo": "El stock mínimo no puede ser negativo."})
+
+        producto = get_object_or_404(Producto, pk=producto_id)
+        ubicacion = get_object_or_404(Ubicacion, pk=ubicacion_id)
+        sb, _ = StockBodega.objects.update_or_create(
+            producto=producto,
+            ubicacion=ubicacion,
+            defaults={"stock_minimo": stock_min},
+        )
+        verificar_stock_minimo(
+            producto,
+            ubicacion,
+            origen="configuracion",
+            referencia=f"MIN-{producto.id}-{ubicacion.id}",
+            usuario=request.user,
+        )
+        sb = StockBodega.objects.select_related("producto", "ubicacion").get(pk=sb.pk)
+        return Response(StockBodegaSerializer(sb).data, status=status.HTTP_200_OK)
+
+
+class ManifiestoBodegaSecaListCreateView(APIView):
+    permission_classes = [IsAuthenticated, require_access("inventario.ingreso")]
+
+    def get(self, request):
+        qs = (
+            ManifiestoBodegaSeca.objects.select_related("ubicacion", "creado_por")
+            .prefetch_related("lineas__producto")
+            .order_by("-fecha", "-id")[:100]
+        )
+        return Response({"results": ManifiestoBodegaSecaSerializer(qs, many=True).data})
+
+    def post(self, request):
+        if not request.user.has_access("inventario.ingreso", "operate"):
+            raise PermissionDenied("No tienes permiso para registrar manifiestos en Bodega Seca.")
+        from datetime import date
+        from decimal import Decimal, InvalidOperation
+
+        try:
+            exigir_bodega_abierta("registrar manifiesto en Bodega Seca")
+        except StockError as exc:
+            raise ValidationError({"detail": exc.message}) from exc
+
+        numero = (request.data.get("numero_manifiesto") or "").strip()
+        proveedor = (request.data.get("proveedor_origen") or "").strip()
+        nota = (request.data.get("nota") or "").strip()[:255]
+        raw_fecha = request.data.get("fecha")
+        if not numero:
+            raise ValidationError({"numero_manifiesto": "Indica el número de manifiesto."})
+        if not proveedor:
+            raise ValidationError({"proveedor_origen": "Indica el proveedor u origen del manifiesto."})
+        if ManifiestoBodegaSeca.objects.filter(numero_manifiesto__iexact=numero).exists():
+            raise ValidationError({"numero_manifiesto": f"Ya existe un manifiesto con el número '{numero}'."})
+
+        if raw_fecha in (None, ""):
+            fecha = timezone.localdate()
+        else:
+            try:
+                fecha = date.fromisoformat(str(raw_fecha)[:10])
+            except ValueError as exc:
+                raise ValidationError({"fecha": "Fecha inválida."}) from exc
+
+        raw_lineas = request.data.get("lineas") or []
+        if not isinstance(raw_lineas, list) or len(raw_lineas) == 0:
+            raise ValidationError({"lineas": "Agrega al menos un producto al manifiesto."})
+
+        productos_map = {p.id: p for p in Producto.objects.filter(activo=True)}
+        lineas_limpias = []
+        for idx, item in enumerate(raw_lineas, start=1):
+            pid = item.get("producto_id") or item.get("producto")
+            try:
+                pid_int = int(pid)
+            except (TypeError, ValueError) as exc:
+                raise ValidationError({"lineas": f"Producto inválido en línea {idx}."}) from exc
+            prod = productos_map.get(pid_int)
+            if prod is None:
+                raise ValidationError({"lineas": f"Producto no encontrado en línea {idx}."})
+            try:
+                qty = Decimal(str(item.get("cantidad")))
+            except (InvalidOperation, TypeError) as exc:
+                raise ValidationError({"lineas": f"Cantidad inválida en línea {idx}."}) from exc
+            if qty <= 0:
+                raise ValidationError({"lineas": f"La cantidad debe ser mayor que cero en línea {idx}."})
+
+            raw_cu = item.get("costo_unitario")
+            if raw_cu not in (None, ""):
+                try:
+                    cu = Decimal(str(raw_cu))
+                except (InvalidOperation, TypeError) as exc:
+                    raise ValidationError({"lineas": f"Costo inválido en línea {idx}."}) from exc
+                if cu < 0:
+                    raise ValidationError({"lineas": f"El costo no puede ser negativo en línea {idx}."})
+            else:
+                cu = prod.costo_referencia or Decimal("0.0000")
+
+            lote = (item.get("lote") or "").strip()[:40]
+            raw_vence = item.get("fecha_vencimiento")
+            vence = None
+            if raw_vence not in (None, ""):
+                try:
+                    vence = date.fromisoformat(str(raw_vence)[:10])
+                except ValueError as exc:
+                    raise ValidationError({"lineas": f"Fecha de vencimiento inválida en línea {idx}."}) from exc
+
+            lineas_limpias.append((prod, qty, cu, lote, vence))
+
+        ub_seca = ubicacion_bodega_seca()
+        with transaction.atomic():
+            from libros.accounting import registrar_trazabilidad
+
+            manifiesto = ManifiestoBodegaSeca.objects.create(
+                numero_manifiesto=numero,
+                fecha=fecha,
+                proveedor_origen=proveedor,
+                ubicacion=ub_seca,
+                nota=nota,
+                creado_por=request.user,
+            )
+            doc_ref = f"MAN-{manifiesto.numero_manifiesto}"
+            for prod, qty, cu, lote, vence in lineas_limpias:
+                ManifiestoBodegaSecaLinea.objects.create(
+                    manifiesto=manifiesto,
+                    producto=prod,
+                    cantidad=qty,
+                    costo_unitario=cu,
+                    lote=lote,
+                    fecha_vencimiento=vence,
+                )
+                mov = Movimiento.objects.create(
+                    ubicacion=ub_seca,
+                    tipo=TipoMovimiento.INGRESO,
+                    producto=prod,
+                    lote=lote,
+                    fecha_vencimiento=vence,
+                    codigo_barra=prod.codigo_barra or "",
+                    cantidad=qty,
+                    costo_unitario=cu,
+                    nota=f"Manifiesto {manifiesto.numero_manifiesto} · {proveedor}"[:200],
+                    creado_por=request.user,
+                )
+                aplicar_movimiento(
+                    mov,
+                    registrar_kardex=True,
+                    kardex_tipo=TipoKardex.INGRESO,
+                    documento=doc_ref,
+                    recalcular_cpp=bool(cu > 0),
+                )
+
+            registrar_auditoria(
+                usuario=request.user,
+                modulo="BODEGA",
+                accion="MANIFIESTO_BODEGA_SECA",
+                detalle=f"Ingreso de Manifiesto {manifiesto.numero_manifiesto} ({proveedor}) con {len(lineas_limpias)} línea(s) a Bodega Seca.",
+                referencia=doc_ref,
+                origen="WEB",
+            )
+            registrar_trazabilidad(
+                usuario=request.user,
+                modulo="bodega",
+                accion="manifiesto_bodega_seca",
+                referencia=doc_ref,
+                detalle=f"Manifiesto {manifiesto.numero_manifiesto} desde {proveedor} ingresado a Bodega Seca.",
+                datos_nuevos={
+                    "numero_manifiesto": manifiesto.numero_manifiesto,
+                    "proveedor_origen": proveedor,
+                    "lineas": len(lineas_limpias),
+                },
+            )
+
+        manifiesto = (
+            ManifiestoBodegaSeca.objects.select_related("ubicacion", "creado_por")
+            .prefetch_related("lineas__producto")
+            .get(pk=manifiesto.pk)
+        )
+        return Response(ManifiestoBodegaSecaSerializer(manifiesto).data, status=status.HTTP_201_CREATED)

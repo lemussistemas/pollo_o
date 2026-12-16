@@ -1,5 +1,5 @@
 import uuid
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.contrib.auth import authenticate
 from django.db.models import Q, Sum
@@ -270,6 +270,34 @@ def _serialize_mobile_product(p, niveles, stock_map):
     }
 
 
+def _vendedor_favoritos_y_listas(user):
+    from clientes.models import ClienteFavoritoVendedor, ListaZonaVendedor
+
+    favoritos_ids = list(
+        ClienteFavoritoVendedor.objects.filter(vendedor=user).values_list("cliente_id", flat=True)
+    )
+    listas = (
+        ListaZonaVendedor.objects.filter(vendedor=user)
+        .select_related("zona")
+        .prefetch_related("clientes")
+    )
+    listas_zona = [
+        {
+            "id": lst.id,
+            "nombre": lst.nombre,
+            "zona_id": lst.zona_id,
+            "zona_codigo": lst.zona.codigo if lst.zona_id else "",
+            "zona_nombre": lst.zona.nombre if lst.zona_id else "",
+            "clientes_ids": list(lst.clientes.values_list("id", flat=True)),
+        }
+        for lst in listas
+    ]
+    return {
+        "favoritos_ids": favoritos_ids,
+        "listas_zona": listas_zona,
+    }
+
+
 def _mobile_products_response(request, only_in_stock: bool):
     _require_mobile_access(request.user)
     updated_after = _parse_updated_after(request.query_params.get("updated_after"))
@@ -330,6 +358,7 @@ def _mobile_products_response(request, only_in_stock: bool):
             "results": items,
             "precios_especiales": precios_especiales,
             "precios_especiales_por_cliente": precios_especiales_por_cliente,
+            **(_vendedor_favoritos_y_listas(request.user)),
         }
     )
 
@@ -395,12 +424,12 @@ def _ruta_name_map():
     return mapping
 
 
-def _serialize_mobile_customer(c, zona_map=None, ruta_map=None):
+def _serialize_mobile_customer(c, zona_map=None, ruta_map=None, priority_metrics=None):
     zona_map = zona_map if zona_map is not None else _zona_name_map()
     ruta_map = ruta_map if ruta_map is not None else _ruta_name_map()
     zona_nombre = zona_map.get(c.zona, c.zona) if c.zona else ""
     ruta_nombre = ruta_map.get(c.ruta, c.ruta) if c.ruta else ""
-    return {
+    data = {
         "id": c.id,
         "codigo": c.codigo,
         "mobile_uuid": str(c.mobile_uuid) if c.mobile_uuid else None,
@@ -417,16 +446,48 @@ def _serialize_mobile_customer(c, zona_map=None, ruta_map=None):
         "punto_code": c.punto.code,
         "punto_nombre": c.punto.name,
         "vendedor_id": c.vendedor_id,
+        "latitud": str(c.latitud) if c.latitud is not None else None,
+        "longitud": str(c.longitud) if c.longitud is not None else None,
+        "categoria_precio": c.categoria_precio or 1,
         "activo": c.activo,
         "creado_en": c.creado_en.isoformat(),
         "actualizado_en": c.actualizado_en.isoformat(),
     }
+    if priority_metrics:
+        data.update(priority_metrics)
+    return data
+
+
+def _parse_mobile_coords(data):
+    raw_lat = data.get("latitud")
+    raw_lon = data.get("longitud")
+    if raw_lat in ("", None) and raw_lon in ("", None):
+        return None, None
+    if (raw_lat in ("", None)) ^ (raw_lon in ("", None)):
+        raise ValidationError({"ubicacion": "Indica latitud y longitud juntas."})
+    try:
+        lat = Decimal(str(raw_lat)).quantize(Decimal("0.000001"))
+        lon = Decimal(str(raw_lon)).quantize(Decimal("0.000001"))
+    except (InvalidOperation, ValueError, TypeError) as exc:
+        raise ValidationError({"ubicacion": "Coordenadas GPS inválidas."}) from exc
+    if not (Decimal("-90") <= lat <= Decimal("90")):
+        raise ValidationError({"latitud": "La latitud debe estar entre -90 y 90."})
+    if not (Decimal("-180") <= lon <= Decimal("180")):
+        raise ValidationError({"longitud": "La longitud debe estar entre -180 y 180."})
+    return lat, lon
 
 
 class MobileCustomerListCreateView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        from distribucion.ruta_analytics import (
+            normalizar_dias_ventana,
+            obtener_configuracion_vendedor,
+            obtener_zonas_activas,
+            priorizar_clientes_zona,
+        )
+
         _require_mobile_access(request.user)
         updated_after = _parse_updated_after(request.query_params.get("updated_after"))
         qs = Cliente.objects.select_related("punto").filter(activo=True)
@@ -435,23 +496,40 @@ class MobileCustomerListCreateView(APIView):
         q = (request.query_params.get("q") or "").strip()
         if q:
             qs = qs.filter(Q(nombre__icontains=q) | Q(telefono__icontains=q) | Q(codigo__icontains=q))
+
+        cfg = obtener_configuracion_vendedor(request.user)
+        zona_configurada = cfg.zona_codigo if cfg else ""
         zona = (request.query_params.get("zona") or "").strip()
+        if not zona and request.query_params.get("usar_zona_configurada") in ("1", "true", "si"):
+            zona = zona_configurada
         if zona:
             qs = qs.filter(zona=zona)
         ruta = (request.query_params.get("ruta") or "").strip()
         if ruta:
             qs = qs.filter(ruta=ruta)
+
+        raw_dias = request.query_params.get("dias_ventana")
+        dias_ventana = normalizar_dias_ventana(raw_dias if raw_dias is not None else (cfg.dias_ventana if cfg else 45))
+
         zona_map = _zona_name_map()
         ruta_map = _ruta_name_map()
-        items = [_serialize_mobile_customer(c, zona_map=zona_map, ruta_map=ruta_map) for c in qs.order_by("nombre")]
+        priorizados = priorizar_clientes_zona(qs, dias_ventana=dias_ventana)
+        items = [
+            _serialize_mobile_customer(c, zona_map=zona_map, ruta_map=ruta_map, priority_metrics=metrics)
+            for c, metrics in priorizados
+        ]
         return Response(
             {
                 "count": len(items),
                 "incremental": updated_after is not None,
-                "zonas": [{"code": code, "name": label} for code, label in ZonaCliente.choices],
+                "zona_configurada": zona_configurada,
+                "zona_filtrada": zona,
+                "dias_ventana": dias_ventana,
+                "zonas": obtener_zonas_activas(),
                 "rutas": [{"code": code, "name": label} for code, label in RutaCliente.choices],
                 "server_time": timezone.now().isoformat(),
                 "results": items,
+                **(_vendedor_favoritos_y_listas(request.user)),
             }
         )
 
@@ -509,6 +587,7 @@ class MobileCustomerListCreateView(APIView):
             )
 
         same_phone = list(Cliente.objects.filter(telefono__iexact=telefono).values("id", "codigo", "nombre")[:5])
+        latitud, longitud = _parse_mobile_coords(request.data)
         punto = PuntoVenta.objects.filter(code="ruta_foranea").first() or PuntoVenta.objects.first()
         cliente = Cliente.objects.create(
             mobile_uuid=parsed_uuid,
@@ -517,6 +596,8 @@ class MobileCustomerListCreateView(APIView):
             zona=zona,
             ruta=ruta,
             direccion=direccion,
+            latitud=latitud,
+            longitud=longitud,
             punto=punto,
             vendedor=request.user,
             creado_por=request.user,
@@ -532,3 +613,101 @@ class MobileCustomerListCreateView(APIView):
                 f"Existe otro cliente con el mismo teléfono ({', '.join(d['nombre'] for d in same_phone)})."
             ]
         return Response(payload, status=status.HTTP_201_CREATED)
+
+
+class MobileCustomerDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request, pk):
+        _require_mobile_access(request.user)
+        if not request.user.has_access("clientes.gestionar", "own"):
+            raise PermissionDenied("No tienes permiso para editar clientes.")
+        cliente = Cliente.objects.select_related("punto").filter(pk=pk, activo=True).first()
+        if cliente is None:
+            return Response({"detail": "Cliente no encontrado."}, status=status.HTTP_404_NOT_FOUND)
+        if request.user.access_map().get("clientes.gestionar") == "own" and cliente.vendedor_id != request.user.id:
+            raise PermissionDenied("Solo puedes editar tus clientes asignados.")
+
+        update_fields = ["actualizado_por", "actualizado_en"]
+        for field in ("nombre", "telefono", "direccion"):
+            if field in request.data:
+                val = (request.data.get(field) or "").strip()
+                if field in ("nombre", "telefono") and not val:
+                    raise ValidationError({field: f"El campo {field} es obligatorio."})
+                setattr(cliente, field, val)
+                update_fields.append(field)
+
+        if "zona" in request.data:
+            zona = (request.data.get("zona") or "").strip()
+            if zona not in ZonaCliente.values:
+                raise ValidationError({"zona": "Zona inválida."})
+            cliente.zona = zona
+            update_fields.append("zona")
+
+        if "ruta" in request.data:
+            ruta = (request.data.get("ruta") or "").strip()
+            if ruta not in RutaCliente.values:
+                raise ValidationError({"ruta": "Ruta inválida."})
+            cliente.ruta = ruta
+            update_fields.append("ruta")
+
+        if "latitud" in request.data or "longitud" in request.data:
+            lat, lon = _parse_mobile_coords(request.data)
+            cliente.latitud = lat
+            cliente.longitud = lon
+            update_fields.extend(["latitud", "longitud"])
+
+        cliente.actualizado_por = request.user
+        cliente.save(update_fields=list(dict.fromkeys(update_fields)))
+        return Response({"status": "updated", "cliente": _serialize_mobile_customer(cliente)})
+
+
+class MobileRouteConfigView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def _serialize(self, user):
+        from distribucion.models import ConfiguracionRutaVendedor, Ruta
+        from distribucion.ruta_analytics import normalizar_dias_ventana, obtener_zonas_activas
+
+        cfg = ConfiguracionRutaVendedor.objects.filter(vendedor=user).first()
+        return {
+            "vendedor_id": user.id,
+            "zona_codigo": cfg.zona_codigo if cfg else "",
+            "ruta_codigo": cfg.ruta_codigo if cfg else "",
+            "dias_ventana": normalizar_dias_ventana(cfg.dias_ventana if cfg else 45),
+            "actualizado_en": cfg.actualizado_en.isoformat() if cfg else None,
+            "zonas": obtener_zonas_activas(),
+            "rutas": [{"code": r.codigo, "name": r.nombre} for r in Ruta.objects.filter(activa=True).order_by("nombre")],
+            "server_time": timezone.now().isoformat(),
+            **(_vendedor_favoritos_y_listas(user)),
+        }
+
+    def get(self, request):
+        _require_mobile_access(request.user)
+        return Response(self._serialize(request.user))
+
+    def put(self, request):
+        return self._save(request)
+
+    def patch(self, request):
+        return self._save(request)
+
+    def _save(self, request):
+        from distribucion.models import ConfiguracionRutaVendedor
+        from distribucion.ruta_analytics import normalizar_dias_ventana, obtener_zonas_activas
+
+        _require_mobile_access(request.user)
+        zona_codigo = (request.data.get("zona_codigo") or "").strip()
+        ruta_codigo = (request.data.get("ruta_codigo") or "").strip()
+        dias_ventana = normalizar_dias_ventana(request.data.get("dias_ventana"), default=45)
+
+        zonas_validas = {z["code"] for z in obtener_zonas_activas()}
+        if zona_codigo and zona_codigo not in zonas_validas:
+            raise ValidationError({"zona_codigo": "Zona no válida o inactiva."})
+
+        cfg, _ = ConfiguracionRutaVendedor.objects.get_or_create(vendedor=request.user)
+        cfg.zona_codigo = zona_codigo
+        cfg.ruta_codigo = ruta_codigo
+        cfg.dias_ventana = dias_ventana
+        cfg.save()
+        return Response(self._serialize(request.user))

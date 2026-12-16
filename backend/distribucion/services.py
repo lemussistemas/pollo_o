@@ -36,6 +36,10 @@ def agregar_linea(carga, existencia_id, cantidad, usuario):
     )
     if existencia is None or existencia.cantidad < cantidad:
         raise StockError("No hay suficiente existencia para esa carga.")
+    if existencia.ubicacion_id and existencia.ubicacion.tipo == TipoUbicacion.BODEGA_SECA:
+        raise StockError(
+            "Los productos de Bodega Seca son exclusivos para el cliente Pollolandia y no pueden cargarse a rutas generales."
+        )
     if existencia.ubicacion_id and existencia.ubicacion.tipo not in (
         TipoUbicacion.BODEGA_PRINCIPAL,
         TipoUbicacion.CUARTO_FRIO,

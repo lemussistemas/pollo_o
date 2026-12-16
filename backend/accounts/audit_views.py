@@ -99,9 +99,11 @@ class OperacionVivoView(APIView):
     permission_classes = [IsAuthenticated, IsGerenciaOrChequeoReadOnly]
 
     def get(self, request):
+        from clientes.inactividad import asegurar_evaluacion_inactividad_al_dia
         from libros.cierre_automatico import asegurar_cierre_automatico_al_dia
 
         asegurar_cierre_automatico_al_dia(request.user)
+        asegurar_evaluacion_inactividad_al_dia(request.user)
         now = timezone.now()
         cutoff = now - timedelta(minutes=3)
         today = timezone.localdate()
@@ -286,8 +288,8 @@ class OperacionVivoView(APIView):
                 )
 
         # Alertas operativas en tiempo real para Gerencia y Administración
-        from bodega.models import Compra, EstadoCompra
-        from clientes.models import EstadoSolicitudCredito, SolicitudCredito
+        from bodega.models import AlertaStockMinimo, Compra, EstadoCompra
+        from clientes.models import ClienteHistorial, EstadoSolicitudCredito, SolicitudCredito, TipoHistorialCliente
         from distribucion.models import EstadoSolicitudCarga, SolicitudCarga, Vehiculo
         from distribucion.workflow import estado_unico_vehiculo
 
@@ -396,6 +398,66 @@ class OperacionVivoView(APIView):
                 }
             )
 
+        inactividad_recientes = list(
+            ClienteHistorial.objects.filter(
+                tipo=TipoHistorialCliente.INACTIVIDAD,
+                notificado_gerencia=True,
+                creado_en__gte=now - timedelta(days=7),
+            )
+            .select_related("cliente")
+            .order_by("-creado_en")[:10]
+        )
+        if inactividad_recientes:
+            alertas_operativas.append(
+                {
+                    "id": "clientes_inactividad_1_mes",
+                    "severidad": "advertencia",
+                    "titulo": f"{len(inactividad_recientes)} cliente(s) regresaron a Cat 1 por inactividad (> 1 mes)",
+                    "afecta": "Se desactivaron sus precios especiales y descuentos por superar 30 días sin compras.",
+                    "accion_label": "Ver Panel de Clientes",
+                    "accion_ruta": "/en-vivo",
+                }
+            )
+
+        stock_criticos = list(
+            AlertaStockMinimo.objects.filter(resuelta=False)
+            .select_related("producto", "ubicacion")
+            .order_by("-creado_en", "-id")[:50]
+        )
+        if stock_criticos:
+            alertas_operativas.append(
+                {
+                    "id": "stock_minimo_critico",
+                    "severidad": "critica",
+                    "titulo": f"{len(stock_criticos)} producto(s) en stock mínimo crítico",
+                    "afecta": "Existencia igual o menor al stock mínimo configurado por bodega.",
+                    "accion_label": "Ver en Bodega",
+                    "accion_ruta": "/bodega",
+                }
+            )
+
+        hace_7_dias = now - timedelta(days=7)
+        precios_bajo_min = list(
+            AuditLog.objects.filter(
+                accion="ALERTA_PRECIO_BAJO_MINIMO",
+                creado_en__gte=hace_7_dias,
+            )
+            .select_related("usuario")
+            .order_by("-creado_en", "-id")[:25]
+        )
+        precios_hoy_count = sum(1 for p in precios_bajo_min if timezone.localdate(p.creado_en) == today)
+        if precios_hoy_count > 0:
+            alertas_operativas.append(
+                {
+                    "id": "precios_bajo_minimo",
+                    "severidad": "advertencia",
+                    "titulo": f"{precios_hoy_count} alerta(s) hoy de precio bajo mínimo de ganancia",
+                    "afecta": "Se detectaron precios por debajo del mínimo de ganancia en productos, precios especiales o facturación.",
+                    "accion_label": "Revisar Productos",
+                    "accion_ruta": "/productos",
+                }
+            )
+
         flota = []
         for veh in Vehiculo.objects.filter(activo=True).select_related("vendedor").order_by("codigo"):
             est = estado_unico_vehiculo(veh)
@@ -435,6 +497,51 @@ class OperacionVivoView(APIView):
                     "total_descuentos_otorgados": f"{metricas_hoy['total_descuentos_otorgados']:.2f}",
                 },
                 "alertas_operativas": alertas_operativas,
+                "clientes_inactividad_recientes": [
+                    {
+                        "id": h.id,
+                        "cliente_id": h.cliente_id,
+                        "cliente_codigo": h.cliente.codigo,
+                        "cliente_nombre": h.cliente.nombre,
+                        "motivo": h.motivo,
+                        "detalle": h.detalle,
+                        "categoria_anterior": h.categoria_anterior,
+                        "categoria_nueva": h.categoria_nueva,
+                        "descuentos_desactivados": h.descuentos_desactivados,
+                        "creado_en": h.creado_en.isoformat(),
+                    }
+                    for h in inactividad_recientes
+                ],
+                "alertas_stock_minimo": [
+                    {
+                        "id": al.id,
+                        "producto_id": al.producto_id,
+                        "producto_nombre": al.producto.nombre,
+                        "producto_codigo": al.producto.codigo,
+                        "ubicacion_id": al.ubicacion_id,
+                        "ubicacion_nombre": al.ubicacion.nombre,
+                        "ubicacion_tipo": al.ubicacion.tipo,
+                        "existencia_actual": f"{al.existencia_actual:.3f}",
+                        "stock_minimo": f"{al.stock_minimo:.3f}",
+                        "origen": al.origen,
+                        "referencia": al.referencia,
+                        "mensaje": al.mensaje,
+                        "creado_en": al.creado_en.isoformat(),
+                    }
+                    for al in stock_criticos
+                ],
+                "alertas_precio_bajo_minimo": [
+                    {
+                        "id": log.id,
+                        "usuario_nombre": _user_display_name(log.usuario) or "Sistema",
+                        "modulo": log.modulo,
+                        "detalle": log.detalle,
+                        "referencia": log.referencia,
+                        "monto": f"{log.monto:.2f}" if log.monto is not None else None,
+                        "creado_en": log.creado_en.isoformat(),
+                    }
+                    for log in precios_bajo_min
+                ],
                 "flota": flota,
                 "usuarios_en_linea": usuarios_en_linea,
                 "cajas": cajas,

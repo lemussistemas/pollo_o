@@ -2,6 +2,7 @@ from datetime import timedelta
 
 from django.db import transaction
 from django.db.models import Q
+from django.http import Http404
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.text import slugify
@@ -17,17 +18,20 @@ from accounts.permissions import require_access
 from .models import (
     AsignacionEquipo,
     Cliente,
+    ClienteHistorial,
     DiaRuta,
     Equipo,
     EstadoSolicitudCredito,
     PuntoVenta,
     RutaCliente,
     SolicitudCredito,
+    TipoHistorialCliente,
     TomaFisica,
     Zona,
     ZonaCliente,
 )
 from .serializers import (
+    ClienteHistorialSerializer,
     ClienteSerializer,
     ClienteWriteSerializer,
     EquipoSerializer,
@@ -768,3 +772,457 @@ class ZonaDetailView(APIView):
         nombre = z.nombre
         z.delete()
         return Response({"action": "deleted", "detail": f"Zona '{nombre}' eliminada."})
+
+
+def _zona_labels_map():
+    labels = dict(ZonaCliente.choices)
+    for z in Zona.objects.all():
+        labels[z.codigo] = z.nombre
+    return labels
+
+
+def _ruta_labels_map():
+    from distribucion.models import Ruta
+
+    labels = dict(RutaCliente.choices)
+    for r in Ruta.objects.all():
+        labels[r.codigo] = r.nombre
+    return labels
+
+
+def _vendedor_nombre(user):
+    if user is None:
+        return ""
+    return user.get_full_name().strip() or user.username
+
+
+class ClienteMapaView(APIView):
+    permission_classes = [IsAuthenticated, require_access("clientes.ver", "view")]
+
+    def get(self, request):
+        from decimal import Decimal
+        from django.db.models import Count, Max, Sum
+        from django.db.models.functions import Coalesce
+        from facturacion.models import EstadoFactura, Factura
+
+        qs = clientes_para(request.user).filter(activo=True)
+
+        zona = (request.query_params.get("zona") or "").strip()
+        if zona:
+            qs = qs.filter(zona=zona)
+
+        vendedor_id = (request.query_params.get("vendedor_id") or "").strip()
+        if vendedor_id:
+            if vendedor_id == "sin_vendedor":
+                qs = qs.filter(vendedor__isnull=True)
+            else:
+                qs = qs.filter(vendedor_id=vendedor_id)
+
+        categoria = (request.query_params.get("categoria") or "").strip()
+        if categoria:
+            try:
+                qs = qs.filter(categoria_precio=int(categoria))
+            except (TypeError, ValueError):
+                pass
+
+        q = (request.query_params.get("q") or "").strip()
+        if q:
+            qs = qs.filter(Q(nombre__icontains=q) | Q(codigo__icontains=q) | Q(telefono__icontains=q))
+
+        clientes = list(qs.order_by("nombre"))
+        total_clientes = len(clientes)
+        con_gps = [c for c in clientes if c.latitud is not None and c.longitud is not None]
+        cliente_ids = [c.id for c in con_gps]
+
+        ventas_map = {}
+        if cliente_ids:
+            rows = (
+                Factura.objects.filter(cliente_id__in=cliente_ids, estado=EstadoFactura.VIGENTE)
+                .values("cliente_id")
+                .annotate(
+                    ultima_compra=Max("fecha"),
+                    volumen_vendido=Coalesce(Sum("total_documento"), Decimal("0.00")),
+                    cantidad_compras=Count("id"),
+                )
+            )
+            for row in rows:
+                ventas_map[row["cliente_id"]] = row
+
+        zona_labels = _zona_labels_map()
+        ruta_labels = _ruta_labels_map()
+        markers = []
+        for c in con_gps:
+            v = ventas_map.get(c.id)
+            markers.append(
+                {
+                    "id": c.id,
+                    "codigo": c.codigo,
+                    "nombre": c.nombre,
+                    "telefono": c.telefono,
+                    "direccion": c.direccion,
+                    "zona": c.zona,
+                    "zona_label": zona_labels.get(c.zona, c.zona),
+                    "ruta": c.ruta,
+                    "ruta_label": ruta_labels.get(c.ruta, c.ruta),
+                    "vendedor_id": c.vendedor_id,
+                    "vendedor_nombre": _vendedor_nombre(c.vendedor),
+                    "categoria_precio": c.categoria_precio or 1,
+                    "categoria_label": f"Cat {c.categoria_precio or 1}",
+                    "latitud": float(c.latitud),
+                    "longitud": float(c.longitud),
+                    "ultima_compra": v["ultima_compra"].isoformat() if v and v["ultima_compra"] else None,
+                    "volumen_vendido": f"{(v['volumen_vendido'] if v else Decimal('0.00')):.2f}",
+                    "cantidad_compras": v["cantidad_compras"] if v else 0,
+                }
+            )
+
+        return Response(
+            {
+                "total_clientes": total_clientes,
+                "con_gps": len(markers),
+                "sin_gps": total_clientes - len(markers),
+                "results": markers,
+            }
+        )
+
+
+class ClienteHistorialListView(APIView):
+    permission_classes = [IsAuthenticated, require_access("clientes.ver", "view")]
+
+    def get(self, request, cliente_id):
+        cliente = get_object_or_404(clientes_para(request.user), pk=cliente_id)
+        rows = ClienteHistorial.objects.filter(cliente=cliente).select_related("creado_por")[:50]
+        return Response(
+            {
+                "cliente_id": cliente.id,
+                "results": ClienteHistorialSerializer(rows, many=True).data,
+            }
+        )
+
+
+class GerenciaClientesPanelView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from decimal import Decimal
+        from django.contrib.auth import get_user_model
+        from django.db.models import Count, Max, Sum
+        from django.db.models.functions import Coalesce
+        from facturacion.models import EstadoFactura, Factura, FacturaLinea
+        from productos.models import PrecioEspecialCliente
+
+        if not _es_gerencia(request.user) and not request.user.has_access("clientes.ver", "view"):
+            raise PermissionDenied("No tienes permiso para ver el panel de clientes.")
+
+        hoy = timezone.localdate()
+        try:
+            mes = int(request.query_params.get("mes") or hoy.month)
+        except (TypeError, ValueError):
+            mes = hoy.month
+        if not 1 <= mes <= 12:
+            raise ValidationError({"mes": "El mes debe estar entre 1 y 12."})
+
+        try:
+            anio = int(request.query_params.get("anio") or hoy.year)
+        except (TypeError, ValueError):
+            anio = hoy.year
+        if not 2020 <= anio <= 2100:
+            raise ValidationError({"anio": "Año inválido."})
+
+        qs = Cliente.objects.select_related("vendedor", "punto").filter(activo=True)
+
+        zona = (request.query_params.get("zona") or "").strip()
+        if zona:
+            qs = qs.filter(zona=zona)
+
+        vendedor_id = (request.query_params.get("vendedor_id") or "").strip()
+        if vendedor_id:
+            if vendedor_id == "sin_vendedor":
+                qs = qs.filter(vendedor__isnull=True)
+            else:
+                qs = qs.filter(vendedor_id=vendedor_id)
+
+        categoria = (request.query_params.get("categoria") or "").strip()
+        if categoria:
+            try:
+                qs = qs.filter(categoria_precio=int(categoria))
+            except (TypeError, ValueError):
+                raise ValidationError({"categoria": "Categoría inválida."})
+
+        clientes = list(qs.order_by("nombre"))
+        cliente_ids = [c.id for c in clientes]
+
+        facturas_mes_map = {}
+        descuentos_linea_map = {}
+        ultima_compra_map = {}
+        especiales_count_map = {}
+
+        if cliente_ids:
+            for row in (
+                Factura.objects.filter(
+                    cliente_id__in=cliente_ids,
+                    estado=EstadoFactura.VIGENTE,
+                    fecha__year=anio,
+                    fecha__month=mes,
+                )
+                .values("cliente_id")
+                .annotate(
+                    monto=Coalesce(Sum("total_documento"), Decimal("0.00")),
+                    descuento_hdr=Coalesce(Sum("descuento"), Decimal("0.00")),
+                    frecuencia=Count("id"),
+                )
+            ):
+                facturas_mes_map[row["cliente_id"]] = row
+
+            for row in (
+                FacturaLinea.objects.filter(
+                    factura__cliente_id__in=cliente_ids,
+                    factura__estado=EstadoFactura.VIGENTE,
+                    factura__fecha__year=anio,
+                    factura__fecha__month=mes,
+                )
+                .values("factura__cliente_id")
+                .annotate(
+                    desc_total=Coalesce(Sum("descuento_total"), Decimal("0.00")),
+                    desc=Coalesce(Sum("descuento"), Decimal("0.00")),
+                )
+            ):
+                d_val = row["desc_total"] if row["desc_total"] > 0 else row["desc"]
+                descuentos_linea_map[row["factura__cliente_id"]] = d_val
+
+            ultima_compra_map = dict(
+                Factura.objects.filter(cliente_id__in=cliente_ids, estado=EstadoFactura.VIGENTE)
+                .values("cliente_id")
+                .annotate(ultima=Max("fecha"))
+                .values_list("cliente_id", "ultima")
+            )
+
+            especiales_count_map = dict(
+                PrecioEspecialCliente.objects.filter(cliente_id__in=cliente_ids, activo=True)
+                .values("cliente_id")
+                .annotate(cnt=Count("id"))
+                .values_list("cliente_id", "cnt")
+            )
+
+        zona_labels = _zona_labels_map()
+        activos_count = 0
+        monto_total_mes = Decimal("0.00")
+        descuentos_total_mes = Decimal("0.00")
+        total_compras_mes = 0
+        rows_out = []
+
+        for c in clientes:
+            fm = facturas_mes_map.get(c.id)
+            frecuencia = fm["frecuencia"] if fm else 0
+            activo_mes = frecuencia > 0
+            if activo_mes:
+                activos_count += 1
+            monto = fm["monto"] if fm else Decimal("0.00")
+            desc_linea = descuentos_linea_map.get(c.id, Decimal("0.00"))
+            desc_hdr = fm["descuento_hdr"] if fm else Decimal("0.00")
+            descuento = desc_linea if desc_linea > 0 else desc_hdr
+
+            monto_total_mes += monto
+            descuentos_total_mes += descuento
+            total_compras_mes += frecuencia
+
+            ultima = ultima_compra_map.get(c.id)
+            rows_out.append(
+                {
+                    "id": c.id,
+                    "codigo": c.codigo,
+                    "nombre": c.nombre,
+                    "telefono": c.telefono,
+                    "zona": c.zona,
+                    "zona_label": zona_labels.get(c.zona, c.zona),
+                    "vendedor_id": c.vendedor_id,
+                    "vendedor_nombre": _vendedor_nombre(c.vendedor),
+                    "categoria_precio": c.categoria_precio or 1,
+                    "categoria_label": f"Cat {c.categoria_precio or 1}",
+                    "activo_en_mes": activo_mes,
+                    "monto_comprado": f"{monto:.2f}",
+                    "frecuencia_compra": frecuencia,
+                    "descuentos_otorgados": f"{descuento:.2f}",
+                    "ultima_compra": ultima.isoformat() if ultima else None,
+                    "precios_especiales_activos": especiales_count_map.get(c.id, 0),
+                    "tiene_gps": c.latitud is not None and c.longitud is not None,
+                }
+            )
+
+        # Ordenar: primero activos por monto descendente, luego inactivos alfabético
+        rows_out.sort(key=lambda r: (0 if r["activo_en_mes"] else 1, -float(r["monto_comprado"]), r["nombre"].lower()))
+
+        total_clientes = len(clientes)
+        inactivos_count = total_clientes - activos_count
+        frecuencia_promedio = round(total_compras_mes / activos_count, 2) if activos_count > 0 else 0.0
+
+        User = get_user_model()
+        vendedores_opt = [
+            {"id": u.id, "full_name": _vendedor_nombre(u)}
+            for u in User.objects.filter(role__code="vendedor", is_active=True).order_by("first_name", "username")
+        ]
+        zonas_opt = [{"code": k, "name": v} for k, v in sorted(zona_labels.items(), key=lambda kv: kv[1])]
+
+        inactividad_reciente = [
+            {
+                "id": h.id,
+                "cliente_id": h.cliente_id,
+                "cliente_codigo": h.cliente.codigo,
+                "cliente_nombre": h.cliente.nombre,
+                "motivo": h.motivo,
+                "detalle": h.detalle,
+                "categoria_anterior": h.categoria_anterior,
+                "categoria_nueva": h.categoria_nueva,
+                "descuentos_desactivados": h.descuentos_desactivados,
+                "creado_en": h.creado_en.isoformat(),
+            }
+            for h in ClienteHistorial.objects.filter(tipo=TipoHistorialCliente.INACTIVIDAD)
+            .select_related("cliente")
+            .order_by("-creado_en")[:15]
+        ]
+
+        return Response(
+            {
+                "filtros": {
+                    "mes": mes,
+                    "anio": anio,
+                    "zona": zona,
+                    "vendedor_id": vendedor_id,
+                    "categoria": categoria,
+                },
+                "kpis": {
+                    "total_clientes": total_clientes,
+                    "clientes_activos_mes": activos_count,
+                    "clientes_inactivos_mes": inactivos_count,
+                    "monto_total_mes": f"{monto_total_mes:.2f}",
+                    "descuentos_otorgados_mes": f"{descuentos_total_mes:.2f}",
+                    "total_compras_mes": total_compras_mes,
+                    "frecuencia_promedio": frecuencia_promedio,
+                },
+                "clientes": rows_out,
+                "inactividad_reciente": inactividad_reciente,
+                "opciones": {
+                    "zonas": zonas_opt,
+                    "vendedores": vendedores_opt,
+                    "categorias": [{"value": i, "label": f"Cat {i}"} for i in range(1, 6)],
+                },
+            }
+        )
+
+
+class GerenciaClientesRankingView(APIView):
+    def get(self, request):
+        from accounts.permissions import IsGerenciaOnly
+        from .ranking import calcular_ranking_clientes
+
+        if not IsGerenciaOnly().has_permission(request, self):
+            raise PermissionDenied("Solo Gerencia o Administración pueden acceder al ranking de clientes.")
+        return Response(calcular_ranking_clientes(request.query_params))
+
+
+class VendedorFavoritoListCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .models import ClienteFavoritoVendedor
+        from .serializers import ClienteFavoritoVendedorSerializer
+
+        qs = ClienteFavoritoVendedor.objects.filter(vendedor=request.user).select_related("cliente")
+        return Response(ClienteFavoritoVendedorSerializer(qs, many=True).data)
+
+    def post(self, request):
+        from .models import ClienteFavoritoVendedor
+        from .serializers import ClienteFavoritoVendedorSerializer
+
+        cliente_id = request.data.get("cliente") or request.data.get("cliente_id")
+        if not cliente_id:
+            raise ValidationError({"cliente": "Debe indicar el cliente."})
+        cliente = get_object_or_404(Cliente, pk=cliente_id)
+        fav, created = ClienteFavoritoVendedor.objects.get_or_create(
+            vendedor=request.user,
+            cliente=cliente,
+        )
+        serializer = ClienteFavoritoVendedorSerializer(fav)
+        return Response(serializer.data, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
+
+
+class VendedorFavoritoDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def delete(self, request, pk):
+        from .models import ClienteFavoritoVendedor
+
+        fav = ClienteFavoritoVendedor.objects.filter(vendedor=request.user, pk=pk).first()
+        if fav is None:
+            fav = ClienteFavoritoVendedor.objects.filter(vendedor=request.user, cliente_id=pk).first()
+        if fav is None:
+            raise Http404("Favorito no encontrado.")
+        fav.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class VendedorListaZonaListCreateView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .models import ListaZonaVendedor
+        from .serializers import ListaZonaVendedorSerializer
+
+        qs = ListaZonaVendedor.objects.filter(vendedor=request.user).select_related("zona").prefetch_related("clientes")
+        zona_param = (request.query_params.get("zona") or "").strip()
+        if zona_param:
+            if zona_param.isdigit():
+                qs = qs.filter(zona_id=int(zona_param))
+            else:
+                qs = qs.filter(zona__codigo=zona_param)
+        return Response(ListaZonaVendedorSerializer(qs, many=True).data)
+
+    def post(self, request):
+        from .models import ListaZonaVendedor
+        from .serializers import ListaZonaVendedorSerializer
+
+        data = request.data.copy()
+        if "clientes_ids" in data and "clientes" not in data:
+            data["clientes"] = data["clientes_ids"]
+        serializer = ListaZonaVendedorSerializer(data=data)
+        serializer.is_valid(raise_exception=True)
+        obj = serializer.save(vendedor=request.user)
+        return Response(ListaZonaVendedorSerializer(obj).data, status=status.HTTP_201_CREATED)
+
+
+class VendedorListaZonaDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def _get_object(self, request, pk):
+        from .models import ListaZonaVendedor
+
+        return get_object_or_404(
+            ListaZonaVendedor.objects.select_related("zona").prefetch_related("clientes"),
+            pk=pk,
+            vendedor=request.user,
+        )
+
+    def get(self, request, pk):
+        from .serializers import ListaZonaVendedorSerializer
+
+        return Response(ListaZonaVendedorSerializer(self._get_object(request, pk)).data)
+
+    def patch(self, request, pk):
+        from .serializers import ListaZonaVendedorSerializer
+
+        obj = self._get_object(request, pk)
+        data = request.data.copy()
+        if "clientes_ids" in data and "clientes" not in data:
+            data["clientes"] = data["clientes_ids"]
+        serializer = ListaZonaVendedorSerializer(obj, data=data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        obj = serializer.save()
+        return Response(ListaZonaVendedorSerializer(obj).data)
+
+    def put(self, request, pk):
+        return self.patch(request, pk)
+
+    def delete(self, request, pk):
+        obj = self._get_object(request, pk)
+        obj.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)

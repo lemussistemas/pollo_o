@@ -8,6 +8,9 @@ import {
   InicioDelDiaCards,
   type SnapshotInicioDia,
 } from "../components/GerenciaResumenEjecutivo.tsx"
+import { ClientesMap } from "../components/ClientesMap.tsx"
+import { GerenciaClientesPanel } from "../components/GerenciaClientesPanel.tsx"
+import { GerenciaClientesRankingPanel } from "../components/GerenciaClientesRankingPanel.tsx"
 
 type UsuarioEnLinea = {
   id: number
@@ -83,11 +86,39 @@ type FlotaViva = {
   ruta_autorizada: string
 }
 
+type AlertaStockMinimo = {
+  id: number
+  producto_id: number
+  producto_nombre: string
+  producto_codigo: string
+  ubicacion_id: number
+  ubicacion_nombre: string
+  ubicacion_tipo: string
+  existencia_actual: string
+  stock_minimo: string
+  origen: string
+  referencia: string
+  mensaje: string
+  creado_en: string
+}
+
+type AlertaPrecioBajoMinimo = {
+  id: number
+  usuario_nombre: string
+  modulo: string
+  detalle: string
+  referencia: string
+  monto: string | null
+  creado_en: string
+}
+
 type OperacionVivoPayload = {
   timestamp: string
   inicio_dia?: SnapshotInicioDia | null
   ganancia_bruta_acumulada?: string
   alertas_operativas?: AlertaOperativa[]
+  alertas_stock_minimo?: AlertaStockMinimo[]
+  alertas_precio_bajo_minimo?: AlertaPrecioBajoMinimo[]
   flota?: FlotaViva[]
   usuarios_en_linea: UsuarioEnLinea[]
   cajas: CajaVivo[]
@@ -275,6 +306,8 @@ export function LiveOperationsPage() {
 
   const onlineList = operacion?.usuarios_en_linea ?? []
   const alertas = operacion?.alertas_operativas ?? []
+  const alertasStockMinimo = operacion?.alertas_stock_minimo ?? []
+  const alertasPrecioBajoMinimo = operacion?.alertas_precio_bajo_minimo ?? []
   const criticas = alertas.filter((a) => a.severidad === "critica")
   const cajasAbiertas = (operacion?.cajas ?? []).filter((c) => c.estado === "ABIERTA").length
   const cajasTotal = (operacion?.cajas ?? []).length
@@ -414,6 +447,117 @@ export function LiveOperationsPage() {
           </div>
         )}
       </section>
+
+      {/* ALERTAS DE STOCK MÍNIMO Y PRECIOS BAJO MÍNIMO DE GANANCIA */}
+      {(alertasStockMinimo.length > 0 || alertasPrecioBajoMinimo.length > 0) ? (
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))",
+            gap: "1rem",
+            marginBottom: "1rem",
+          }}
+        >
+          {alertasStockMinimo.length > 0 ? (
+            <section className="panel stack" style={{ gap: "0.65rem", borderLeft: "4px solid #dc2626" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+                <h2 style={{ margin: 0, fontSize: "1rem" }}>Alertas de Stock Mínimo</h2>
+                <span
+                  className="badge-pill"
+                  style={{
+                    background: "rgba(220, 38, 38, 0.12)",
+                    color: "#991b1b",
+                    border: "1px solid rgba(220, 38, 38, 0.35)",
+                    fontWeight: 700,
+                  }}
+                >
+                  {alertasStockMinimo.length} crítico(s)
+                </span>
+              </div>
+              <div style={{ display: "grid", gap: "0.45rem", maxHeight: 260, overflowY: "auto" }}>
+                {alertasStockMinimo.map((al) => (
+                  <div
+                    key={al.id}
+                    style={{
+                      padding: "0.55rem 0.7rem",
+                      borderRadius: 6,
+                      background: "rgba(220, 38, 38, 0.05)",
+                      border: "1px solid rgba(220, 38, 38, 0.2)",
+                      fontSize: "0.85rem",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: "0.5rem",
+                    }}
+                  >
+                    <div>
+                      <strong>{al.producto_nombre}</strong>
+                      <div className="perm-help" style={{ margin: "0.1rem 0 0" }}>
+                        {al.ubicacion_nombre} · Ref: {al.referencia || "—"}
+                      </div>
+                    </div>
+                    <div style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                      <strong style={{ color: "#991b1b" }}>{al.existencia_actual}</strong>
+                      <div className="perm-help" style={{ margin: 0 }}>
+                        Mín: {al.stock_minimo}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div>
+                <Link to="/bodega" className="button button-quiet" style={{ fontSize: "0.82rem" }}>
+                  Gestionar en Bodega →
+                </Link>
+              </div>
+            </section>
+          ) : null}
+
+          {alertasPrecioBajoMinimo.length > 0 ? (
+            <section className="panel stack" style={{ gap: "0.65rem", borderLeft: "4px solid #d97706" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+                <h2 style={{ margin: 0, fontSize: "1rem" }}>Precios bajo Mínimo de Ganancia</h2>
+                <span
+                  className="badge-pill"
+                  style={{
+                    background: "rgba(217, 119, 6, 0.14)",
+                    color: "#92400e",
+                    border: "1px solid rgba(217, 119, 6, 0.4)",
+                    fontWeight: 700,
+                  }}
+                >
+                  {alertasPrecioBajoMinimo.length} auditoría(s)
+                </span>
+              </div>
+              <div style={{ display: "grid", gap: "0.45rem", maxHeight: 260, overflowY: "auto" }}>
+                {alertasPrecioBajoMinimo.map((al) => (
+                  <div
+                    key={al.id}
+                    style={{
+                      padding: "0.55rem 0.7rem",
+                      borderRadius: 6,
+                      background: "rgba(217, 119, 6, 0.06)",
+                      border: "1px solid rgba(217, 119, 6, 0.25)",
+                      fontSize: "0.84rem",
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: "0.5rem" }}>
+                      <strong>{al.modulo} · {al.usuario_nombre}</strong>
+                      <span className="perm-help" style={{ margin: 0 }}>{formatDateTime(al.creado_en)}</span>
+                    </div>
+                    <p style={{ margin: "0.2rem 0 0", color: "#334155" }}>{al.detalle}</p>
+                  </div>
+                ))}
+              </div>
+              <div>
+                <Link to="/productos" className="button button-quiet" style={{ fontSize: "0.82rem" }}>
+                  Revisar Productos y Precios →
+                </Link>
+              </div>
+            </section>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* BLOQUES PRINCIPALES: BODEGA, CAJAS, FLOTA Y USUARIOS */}
       <div
@@ -706,6 +850,12 @@ export function LiveOperationsPage() {
           </table>
         </div>
       </section>
+
+      <GerenciaClientesPanel />
+
+      <GerenciaClientesRankingPanel />
+
+      <ClientesMap />
     </div>
   )
 }

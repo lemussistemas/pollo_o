@@ -8,10 +8,13 @@ from rest_framework.exceptions import PermissionDenied
 
 from .models import (
     Cliente,
+    ClienteFavoritoVendedor,
+    ClienteHistorial,
     DiaRuta,
     Equipo,
     EstadoEquipo,
     EstadoSolicitudCredito,
+    ListaZonaVendedor,
     PuntoVenta,
     RutaCliente,
     SolicitudCredito,
@@ -87,6 +90,7 @@ class ClienteSerializer(serializers.ModelSerializer):
     dia_ruta_label = serializers.CharField(source="get_dia_ruta_display", read_only=True)
     zona_label = serializers.SerializerMethodField()
     ruta_label = serializers.SerializerMethodField()
+    categoria_precio_label = serializers.SerializerMethodField()
 
     class Meta:
         model = Cliente
@@ -107,6 +111,8 @@ class ClienteSerializer(serializers.ModelSerializer):
             "vendedor",
             "latitud",
             "longitud",
+            "categoria_precio",
+            "categoria_precio_label",
             "credito_habilitado",
             "limite_credito",
             "credito_autorizado_por",
@@ -142,6 +148,32 @@ class ClienteSerializer(serializers.ModelSerializer):
             return r.nombre
         return dict(RutaCliente.choices).get(cliente.ruta, cliente.ruta)
 
+    def get_categoria_precio_label(self, cliente):
+        return f"Cat {cliente.categoria_precio or 1}"
+
+
+class ClienteHistorialSerializer(serializers.ModelSerializer):
+    creado_por = VendedorBriefSerializer(read_only=True)
+    tipo_label = serializers.CharField(source="get_tipo_display", read_only=True)
+
+    class Meta:
+        model = ClienteHistorial
+        fields = (
+            "id",
+            "cliente_id",
+            "tipo",
+            "tipo_label",
+            "motivo",
+            "detalle",
+            "categoria_anterior",
+            "categoria_nueva",
+            "descuentos_desactivados",
+            "notificado_gerencia",
+            "leido_gerencia",
+            "creado_por",
+            "creado_en",
+        )
+
 
 class ClienteWriteSerializer(serializers.ModelSerializer):
     punto_id = serializers.PrimaryKeyRelatedField(source="punto", queryset=PuntoVenta.objects.all())
@@ -169,6 +201,7 @@ class ClienteWriteSerializer(serializers.ModelSerializer):
             "vendedor_id",
             "latitud",
             "longitud",
+            "categoria_precio",
             "credito_habilitado",
             "limite_credito",
             "notas",
@@ -186,7 +219,13 @@ class ClienteWriteSerializer(serializers.ModelSerializer):
             "activo": {"required": False},
             "latitud": {"required": False, "allow_null": True},
             "longitud": {"required": False, "allow_null": True},
+            "categoria_precio": {"required": False},
         }
+
+    def validate_categoria_precio(self, value):
+        if value is not None and not (1 <= int(value) <= 5):
+            raise serializers.ValidationError("La categoría debe estar entre 1 y 5.")
+        return value
 
     def validate_nombre(self, value):
         value = value.strip()
@@ -400,3 +439,65 @@ class SolicitudCreditoCreateSerializer(serializers.ModelSerializer):
         if SolicitudCredito.objects.filter(cliente=cliente, estado=EstadoSolicitudCredito.PENDIENTE).exists():
             raise serializers.ValidationError("Este cliente ya tiene una solicitud de crédito pendiente.")
         return attrs
+
+
+class ClienteFavoritoVendedorSerializer(serializers.ModelSerializer):
+    cliente_id = serializers.IntegerField(source="cliente.id", read_only=True)
+    cliente_codigo = serializers.CharField(source="cliente.codigo", read_only=True)
+    cliente_nombre = serializers.CharField(source="cliente.nombre", read_only=True)
+    cliente_telefono = serializers.CharField(source="cliente.telefono", read_only=True)
+    cliente_zona = serializers.CharField(source="cliente.zona", read_only=True)
+
+    class Meta:
+        model = ClienteFavoritoVendedor
+        fields = (
+            "id",
+            "vendedor",
+            "cliente",
+            "cliente_id",
+            "cliente_codigo",
+            "cliente_nombre",
+            "cliente_telefono",
+            "cliente_zona",
+            "creado_en",
+        )
+        read_only_fields = ("id", "vendedor", "creado_en")
+
+
+class ListaZonaVendedorSerializer(serializers.ModelSerializer):
+    zona_codigo = serializers.CharField(source="zona.codigo", read_only=True, default="")
+    zona_nombre = serializers.CharField(source="zona.nombre", read_only=True, default="")
+    clientes_ids = serializers.SerializerMethodField()
+    clientes_detalle = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ListaZonaVendedor
+        fields = (
+            "id",
+            "vendedor",
+            "nombre",
+            "zona",
+            "zona_codigo",
+            "zona_nombre",
+            "clientes",
+            "clientes_ids",
+            "clientes_detalle",
+            "creado_en",
+            "actualizado_en",
+        )
+        read_only_fields = ("id", "vendedor", "creado_en", "actualizado_en")
+
+    def get_clientes_ids(self, obj: ListaZonaVendedor) -> list[int]:
+        return list(obj.clientes.values_list("id", flat=True))
+
+    def get_clientes_detalle(self, obj: ListaZonaVendedor) -> list[dict]:
+        return [
+            {
+                "id": c.id,
+                "codigo": c.codigo,
+                "nombre": c.nombre,
+                "zona": c.zona,
+                "telefono": c.telefono,
+            }
+            for c in obj.clientes.all()
+        ]

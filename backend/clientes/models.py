@@ -73,6 +73,7 @@ class Cliente(models.Model):
     )
     latitud = models.DecimalField("latitud", max_digits=9, decimal_places=6, null=True, blank=True)
     longitud = models.DecimalField("longitud", max_digits=9, decimal_places=6, null=True, blank=True)
+    categoria_precio = models.PositiveSmallIntegerField("categoría de precio", default=1)
     credito_habilitado = models.BooleanField("crédito autorizado", default=False)
     limite_credito = models.DecimalField("límite de crédito", max_digits=12, decimal_places=2, null=True, blank=True)
     dias_credito = models.PositiveSmallIntegerField("días de crédito", default=15)
@@ -244,3 +245,123 @@ class SolicitudCredito(models.Model):
 
     def __str__(self):
         return f"{self.cliente} · L {self.monto_solicitado} ({self.get_estado_display()})"
+
+
+class TipoHistorialCliente(models.TextChoices):
+    INACTIVIDAD = "inactividad", "Inactividad > 1 mes"
+    CAMBIO_CATEGORIA = "cambio_categoria", "Cambio de categoría"
+    PRECIO_ESPECIAL = "precio_especial", "Precio especial"
+    NOTA = "nota", "Nota"
+
+
+class ClienteHistorial(models.Model):
+    cliente = models.ForeignKey(Cliente, related_name="historial", on_delete=models.CASCADE)
+    tipo = models.CharField(
+        "tipo",
+        max_length=32,
+        choices=TipoHistorialCliente.choices,
+        default=TipoHistorialCliente.INACTIVIDAD,
+    )
+    motivo = models.CharField("motivo", max_length=255)
+    detalle = models.TextField("detalle", blank=True, default="")
+    categoria_anterior = models.PositiveSmallIntegerField("categoría anterior", null=True, blank=True)
+    categoria_nueva = models.PositiveSmallIntegerField("categoría nueva", null=True, blank=True)
+    descuentos_desactivados = models.PositiveIntegerField("descuentos desactivados", default=0)
+    notificado_gerencia = models.BooleanField("notificado a gerencia", default=True)
+    leido_gerencia = models.BooleanField("leído por gerencia", default=False)
+    creado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        verbose_name="creado por",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="clientes_historial_creados",
+    )
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+
+    class Meta:
+        ordering = ["-creado_en", "-id"]
+        verbose_name = "historial de cliente"
+        verbose_name_plural = "historial de clientes"
+
+    def __str__(self):
+        return f"{self.cliente} · {self.motivo}"
+
+
+class InactividadEjecucionDiaria(models.Model):
+    fecha = models.DateField("fecha", unique=True)
+    clientes_evaluados = models.PositiveIntegerField("clientes evaluados", default=0)
+    clientes_afectados = models.PositiveIntegerField("clientes afectados", default=0)
+    ejecutado_en = models.DateTimeField("ejecutado en", auto_now_add=True)
+
+    class Meta:
+        ordering = ["-fecha"]
+        verbose_name = "ejecución diaria de inactividad"
+        verbose_name_plural = "ejecuciones diarias de inactividad"
+
+    def __str__(self):
+        return f"{self.fecha} ({self.clientes_afectados} afectados)"
+
+
+class ClienteFavoritoVendedor(models.Model):
+    vendedor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        verbose_name="vendedor",
+        on_delete=models.CASCADE,
+        related_name="clientes_favoritos",
+    )
+    cliente = models.ForeignKey(
+        Cliente,
+        verbose_name="cliente",
+        on_delete=models.CASCADE,
+        related_name="favorito_de_vendedores",
+    )
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "cliente favorito de vendedor"
+        verbose_name_plural = "clientes favoritos de vendedores"
+        ordering = ["-creado_en", "cliente__nombre"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["vendedor", "cliente"],
+                name="unique_vendedor_cliente_favorito",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.vendedor} ★ {self.cliente}"
+
+
+class ListaZonaVendedor(models.Model):
+    vendedor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        verbose_name="vendedor",
+        on_delete=models.CASCADE,
+        related_name="listas_zona",
+    )
+    nombre = models.CharField("nombre", max_length=120)
+    zona = models.ForeignKey(
+        Zona,
+        verbose_name="zona",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="listas_vendedores",
+    )
+    clientes = models.ManyToManyField(
+        Cliente,
+        verbose_name="clientes",
+        blank=True,
+        related_name="listas_zona_vendedores",
+    )
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+    actualizado_en = models.DateTimeField("actualizado en", auto_now=True)
+
+    class Meta:
+        verbose_name = "lista por zona de vendedor"
+        verbose_name_plural = "listas por zona de vendedores"
+        ordering = ["nombre", "-actualizado_en"]
+
+    def __str__(self):
+        return f"{self.vendedor} · {self.nombre}"

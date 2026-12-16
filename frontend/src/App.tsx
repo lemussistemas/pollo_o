@@ -1,3 +1,4 @@
+import { Suspense, lazy } from "react"
 import { Navigate, Route, Routes } from "react-router-dom"
 
 import { useAuth } from "./auth/useAuth.ts"
@@ -21,9 +22,12 @@ import { LoginPage } from "./pages/LoginPage.tsx"
 import { ProductsPage } from "./pages/ProductsPage.tsx"
 import { QuickSettingsPage } from "./pages/QuickSettingsPage.tsx"
 import { ReturnPage } from "./pages/ReturnPage.tsx"
+import { RouteAnalysisPage } from "./pages/RouteAnalysisPage.tsx"
 import { RouteInvoicePage } from "./pages/RouteInvoicePage.tsx"
 import { RolesPage } from "./pages/RolesPage.tsx"
 import { UsersPage } from "./pages/UsersPage.tsx"
+
+const RrhhPage = lazy(() => import("./pages/RrhhPage.tsx").then((m) => ({ default: m.RrhhPage })))
 
 function RequireAuth() {
   const { user, ready } = useAuth()
@@ -62,9 +66,18 @@ export function App() {
           <Route path="/regreso" element={<ReturnPage />} />
           <Route path="/facturas" element={<InvoicesPage />} />
           <Route path="/ruta" element={<RouteInvoicePage />} />
+          <Route path="/analisis-rutas" element={<RouteAnalysisPage />} />
           <Route path="/guias" element={<HelpGuidesPage />} />
           <Route path="/en-vivo" element={<LiveOperationsPage />} />
           <Route path="/ajustes-rapidos" element={<QuickSettingsPage />} />
+          <Route
+            path="/rrhh"
+            element={
+              <Suspense fallback={<p className="boot">Cargando Recursos Humanos…</p>}>
+                <RrhhPage />
+              </Suspense>
+            }
+          />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

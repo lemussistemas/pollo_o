@@ -24,8 +24,10 @@ from .views import (
     JornadaBodegaAbrirView,
     JornadaBodegaCerrarView,
     JornadaBodegaView,
+    ManifiestoBodegaSecaListCreateView,
     MermasDanadosView,
     MovimientoListCreateView,
+    StockMinimoListUpsertView,
 )
 
 urlpatterns = [
@@ -36,6 +38,8 @@ urlpatterns = [
     path("bodega/jornada/", JornadaBodegaView.as_view(), name="bodega-jornada"),
     path("bodega/jornada/abrir/", JornadaBodegaAbrirView.as_view(), name="bodega-jornada-abrir"),
     path("bodega/jornada/cerrar/", JornadaBodegaCerrarView.as_view(), name="bodega-jornada-cerrar"),
+    path("bodega/stock-minimo/", StockMinimoListUpsertView.as_view(), name="bodega-stock-minimo"),
+    path("bodega/manifiestos-seca/", ManifiestoBodegaSecaListCreateView.as_view(), name="bodega-manifiestos-seca"),
     path("bodega/mermas-danados/", MermasDanadosView.as_view(), name="bodega-mermas-danados"),
     path("ubicaciones/", UbicacionListView.as_view(), name="ubicaciones"),
     path("bodega/traslados/", TrasladoUbicacionView.as_view(), name="bodega-traslados"),

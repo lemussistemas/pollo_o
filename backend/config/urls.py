@@ -41,6 +41,7 @@ urlpatterns = [
     path("api/", include("bodega.urls")),
     path("api/", include("distribucion.urls")),
     path("api/", include("facturacion.urls")),
+    path("api/", include("rrhh.urls")),
     path("api/mobile/v1/", include("mobile_api.urls")),
     path("api/movil/productos-generales/", MobileGeneralProductListView.as_view(), name="movil-productos-generales"),
     path("api/movil/solicitudes-productos/", MobileSpecialProductRequestListCreateView.as_view(), name="movil-solicitudes-productos"),

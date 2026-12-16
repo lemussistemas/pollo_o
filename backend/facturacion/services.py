@@ -3,7 +3,7 @@ from decimal import Decimal, ROUND_HALF_UP
 import re
 
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.utils import timezone
 
 from accounts.audit import registrar_auditoria
@@ -14,8 +14,8 @@ from bodega.kardex import (
     ubicacion_de_punto,
     ubicacion_de_vehiculo,
 )
-from bodega.models import Existencia, TipoKardex, clave_de
-from bodega.services import run_with_sqlite_retry, ubicacion_default
+from bodega.models import Existencia, TipoKardex, TipoUbicacion, clave_de
+from bodega.services import es_cliente_pollolandia, run_with_sqlite_retry, ubicacion_default, verificar_stock_minimo
 from distribucion.models import CargaLinea, DespachoLinea, Retorno
 from libros.accounting import PeriodoCerradoError, registrar_trazabilidad, verificar_periodo_abierto
 from libros.motor_contable import (
@@ -123,6 +123,9 @@ def validar_y_auditar_precio_linea(
         uso_precio_especial = False
         uso_descuento_manual = False
 
+    piso_ganancia = dinero(producto.precio_minimo_ganancia_efectivo or Decimal("0.00"))
+    bajo_minimo_ganancia = bool(piso_ganancia > 0 and precio_aplicado < piso_ganancia)
+
     return {
         "precio_lista": precio_lista,
         "precio_aplicado": precio_aplicado,
@@ -131,6 +134,8 @@ def validar_y_auditar_precio_linea(
         "tipo_precio": tipo_precio,
         "uso_precio_especial": uso_precio_especial,
         "uso_descuento_manual": uso_descuento_manual,
+        "bajo_minimo_ganancia": bajo_minimo_ganancia,
+        "precio_minimo_ganancia": piso_ganancia,
     }
 
 
@@ -570,8 +575,9 @@ def _facturar_atomic(
     pos_rows = {
         ex.id: ex
         for ex in Existencia.objects.select_for_update()
-        .select_related("ubicacion", "producto__categoria")
-        .filter(pk__in=ids_pos, ubicacion__punto_venta=punto)
+        .select_related("ubicacion", "producto__categoria", "producto__bodega_asignada")
+        .filter(pk__in=ids_pos)
+        .filter(Q(ubicacion__punto_venta=punto) | Q(ubicacion__tipo=TipoUbicacion.BODEGA_SECA))
         .order_by("id")
     }
     if set(pos_rows) != set(ids_pos):
@@ -627,6 +633,12 @@ def _facturar_atomic(
             producto = ex_pos.producto
             row = None
             lote_linea = ex_pos.lote
+
+        if (
+            (ex_pos is not None and ex_pos.ubicacion_id and ex_pos.ubicacion.tipo == TipoUbicacion.BODEGA_SECA)
+            or (producto.bodega_asignada_id and producto.bodega_asignada.tipo == TipoUbicacion.BODEGA_SECA)
+        ) and not es_cliente_pollolandia(cliente_bloqueado):
+            raise FacturaError("Los productos de Bodega Seca solo pueden facturarse al cliente Pollolandia.")
 
         raw_precio_item = item.get("precio_unitario") if item.get("precio_unitario") not in (None, "") else item.get("precio")
         if raw_precio_item not in (None, ""):
@@ -693,7 +705,13 @@ def _facturar_atomic(
             )
     doc_ref = f"{factura.serie}-{factura.numero}" if factura.numero else factura.codigo
     lineas_crear = []
+    alertas_precio = []
+    ubicaciones_verificadas = set()
     for row, ex_pos, producto, ub_linea, lote_linea, prev_g, prev_l, cantidad, precio, importe, snap in preparadas:
+        bajo_min = bool(snap.pop("bajo_minimo_ganancia", False))
+        piso_gan = snap.pop("precio_minimo_ganancia", Decimal("0.00"))
+        if bajo_min:
+            alertas_precio.append((producto, snap["precio_aplicado"], piso_gan))
         _k, cu_out, ct_out = registrar_kardex_salida(
             producto=producto,
             ubicacion=ub_linea,
@@ -719,7 +737,30 @@ def _facturar_atomic(
                 **snap,
             )
         )
+        if ex_pos is not None and ub_linea is not None:
+            ubicaciones_verificadas.add((producto.id, producto, ub_linea))
     FacturaLinea.objects.bulk_create(lineas_crear)
+    for _pid, prod_v, ub_v in ubicaciones_verificadas:
+        verificar_stock_minimo(
+            prod_v,
+            ub_v,
+            origen="venta",
+            referencia=doc_ref,
+            usuario=usuario,
+        )
+    for prod_al, precio_ap, piso_gan in alertas_precio:
+        registrar_auditoria(
+            usuario=usuario,
+            modulo="FACTURACION",
+            accion="ALERTA_PRECIO_BAJO_MINIMO",
+            detalle=(
+                f"Facturación bajo mínimo de ganancia en {factura.codigo} ({cliente_bloqueado.nombre}): "
+                f"{prod_al.nombre} a L {precio_ap:.2f} (mín. ganancia L {piso_gan:.2f})."
+            ),
+            referencia=doc_ref,
+            monto=precio_ap,
+            origen="WEB",
+        )
     pagos_creados = Pago.objects.bulk_create(
         [
             Pago(
@@ -1213,6 +1254,8 @@ def _facturar_ruta_atomic(cliente, fecha, lineas, pagos, usuario, lleva_cai=Fals
         if cantidad > pendiente:
             raise FacturaError("Esa cantidad ya no está en el vehículo.")
         producto = row.producto
+        if producto.bodega_asignada_id and producto.bodega_asignada.tipo == TipoUbicacion.BODEGA_SECA and not es_cliente_pollolandia(cliente_bloqueado):
+            raise FacturaError("Los productos de Bodega Seca solo pueden facturarse al cliente Pollolandia.")
         raw_precio_item = item.get("precio_unitario") if item.get("precio_unitario") not in (None, "") else item.get("precio")
         if raw_precio_item not in (None, ""):
             precio = dinero(raw_precio_item)
@@ -1266,7 +1309,12 @@ def _facturar_ruta_atomic(cliente, fecha, lineas, pagos, usuario, lleva_cai=Fals
     doc_ref = f"{factura.serie}-{factura.numero}" if factura.numero else factura.codigo
     ub_veh = ubicacion_de_vehiculo(carga.vehiculo)
     lineas_ruta = []
+    alertas_precio_ruta = []
     for row, cantidad, precio, importe, snap in preparadas:
+        bajo_min = bool(snap.pop("bajo_minimo_ganancia", False))
+        piso_gan = snap.pop("precio_minimo_ganancia", Decimal("0.00"))
+        if bajo_min:
+            alertas_precio_ruta.append((row.producto, snap["precio_aplicado"], piso_gan))
         _k, cu_out, ct_out = registrar_kardex_salida(
             producto=row.producto,
             ubicacion=ub_veh,
@@ -1290,6 +1338,19 @@ def _facturar_ruta_atomic(cliente, fecha, lineas, pagos, usuario, lleva_cai=Fals
             )
         )
     FacturaLinea.objects.bulk_create(lineas_ruta)
+    for prod_al, precio_ap, piso_gan in alertas_precio_ruta:
+        registrar_auditoria(
+            usuario=usuario,
+            modulo="FACTURACION",
+            accion="ALERTA_PRECIO_BAJO_MINIMO",
+            detalle=(
+                f"Facturación en ruta bajo mínimo de ganancia en {factura.codigo} ({cliente_bloqueado.nombre}): "
+                f"{prod_al.nombre} a L {precio_ap:.2f} (mín. ganancia L {piso_gan:.2f})."
+            ),
+            referencia=doc_ref,
+            monto=precio_ap,
+            origen="ANDROID",
+        )
     pagos_creados = Pago.objects.bulk_create(
         [
             Pago(

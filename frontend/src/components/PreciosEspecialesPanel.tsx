@@ -92,7 +92,13 @@ export function PreciosEspecialesPanel() {
 
   const selectedPiso = useMemo(() => {
     if (!selectedProduct) return 0
-    return Number(selectedProduct.precio_piso || selectedProduct.precio_minimo || selectedProduct.precio_base || 0)
+    return Number(
+      selectedProduct.precio_minimo_ganancia_efectivo ||
+        selectedProduct.precio_piso ||
+        selectedProduct.precio_minimo ||
+        selectedProduct.precio_base ||
+        0,
+    )
   }, [selectedProduct])
 
   const isBelowMin = useMemo(() => {
@@ -128,18 +134,25 @@ export function PreciosEspecialesPanel() {
     setError("")
     setSuccess("")
     try {
-      await api<PrecioEspecialCliente>("/api/productos/precios-especiales/", {
-        method: "POST",
-        body: JSON.stringify({
-          cliente_id: Number(clienteId),
-          producto_id: Number(productoId),
-          precio_especial: precioEspecial,
-          activo: true,
-          autorizar_bajo_minimo: isBelowMin ? autorizarBajoMinimo : false,
-          motivo_autorizacion: isBelowMin ? motivoAutorizacion.trim() : "",
-        }),
-      })
-      setSuccess("Precio especial guardado y sincronizado para vendedores.")
+      const resp = await api<PrecioEspecialCliente & { alerta_precio_bajo_minimo?: { mensaje: string } }>(
+        "/api/productos/precios-especiales/",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            cliente_id: Number(clienteId),
+            producto_id: Number(productoId),
+            precio_especial: precioEspecial,
+            activo: true,
+            autorizar_bajo_minimo: isBelowMin ? autorizarBajoMinimo : false,
+            motivo_autorizacion: isBelowMin ? motivoAutorizacion.trim() : "",
+          }),
+        },
+      )
+      setSuccess(
+        resp.alerta_precio_bajo_minimo
+          ? `Precio especial guardado. ALERTA GERENCIA: ${resp.alerta_precio_bajo_minimo.mensaje}`
+          : "Precio especial guardado y sincronizado para vendedores.",
+      )
       setPrecioEspecial("")
       setAutorizarBajoMinimo(false)
       setMotivoAutorizacion("")

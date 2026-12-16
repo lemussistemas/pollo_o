@@ -140,8 +140,41 @@ Devuelve categorías activas. Soporta `?updated_after=ISO8601`.
 ## 4. Clientes
 
 ### 4.1 `GET /api/mobile/v1/customers/`
-Lista los clientes del vendedor autenticado. Soporta `?updated_after=`, `?q=`, `?zona=`, `?ruta=`.
-Incluye catálogos `zonas` (`24_de_mayo`, `tierra_blanca`) y `rutas` (`olanchito`, `valle_arriba`).
+Lista los clientes activos ordenados automáticamente por **prioridad de compra** (mayor monto/volumen en los últimos 30–60 días primero). Soporta `?updated_after=`, `?q=`, `?zona=`, `?ruta=`, `?usar_zona_configurada=1`, `?dias_ventana=45` (entre `30` y `60`).
+Incluye `zona_configurada`, `zona_filtrada`, `dias_ventana`, catálogos dinámicos `zonas` y `rutas`, y por cada cliente los campos de priorización:
+* `ranking_zona`: posición por volumen/monto en la zona (`1, 2, ...` o `null` si no tiene compras en la ventana).
+* `es_top_cliente`: `true` para los clientes prioritarios del cuartil superior de la zona.
+* `etiqueta_prioridad`: `"Top cliente"`, `"Frecuente"`, `"Activo"` o `""`.
+* `monto_promedio`: ticket promedio en la ventana (`"1250.00"`).
+* `monto_ultimos_dias`: monto total comprado en la ventana (`"5000.00"`).
+* `volumen_ultimos_dias`: cantidad total comprada en la ventana (`"80.000"`).
+* `compras_ultimos_dias`: número de compras vigentes en la ventana.
+
+### 4.1.b `GET / PUT / PATCH /api/mobile/v1/route/config/`
+Permite consultar y guardar la configuración de ruta por **Zona** del vendedor autenticado.
+
+**Request JSON (`PUT`/`PATCH`):**
+```json
+{
+  "zona_codigo": "24_de_mayo",
+  "ruta_codigo": "olanchito",
+  "dias_ventana": 45
+}
+```
+
+**Response `200 OK`:**
+```json
+{
+  "vendedor_id": 4,
+  "zona_codigo": "24_de_mayo",
+  "ruta_codigo": "olanchito",
+  "dias_ventana": 45,
+  "actualizado_en": "2026-12-15T23:50:00-06:00",
+  "zonas": [{ "code": "24_de_mayo", "name": "24 de Mayo" }],
+  "rutas": [{ "code": "olanchito", "name": "Olanchito" }],
+  "server_time": "2026-12-15T23:50:00-06:00"
+}
+```
 
 ### 4.2 `POST /api/mobile/v1/customers/`
 Registra un cliente nuevo (o sincroniza uno creado offline usando `mobile_uuid` de forma idempotente).

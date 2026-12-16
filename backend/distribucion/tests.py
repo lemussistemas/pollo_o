@@ -361,3 +361,130 @@ class RetornoTests(TestCase):
             format="json",
         )
         self.assertEqual(blocked.status_code, 403)
+
+
+class LiberarCamionDisponibleTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        seed()
+
+    def _login(self, username):
+        from django.contrib.auth import get_user_model
+
+        user = get_user_model().objects.get(username=username)
+        client = APIClient()
+        client.force_authenticate(user=user)
+        return client
+
+    def test_liberar_camion_descargado_y_chequeado_desde_mantenimiento(self):
+        from django.contrib.auth import get_user_model
+        from bodega.models import EstadoJornadaBodega, JornadaBodega
+        from distribucion.models import Carga, CargaLinea, EstadoCarga, LiquidacionRuta, Retorno, RetornoLinea
+        from productos.models import Producto
+
+        gerencia = self._login("gerencia")
+        user_gerencia = get_user_model().objects.get(username="gerencia")
+        JornadaBodega.objects.get_or_create(
+            fecha=timezone.localdate(),
+            defaults={"estado": EstadoJornadaBodega.ABIERTA, "abierta_por": user_gerencia},
+        )
+        producto = Producto.objects.create(nombre="Pechuga test", unidad="libra", controla_lote=False)
+        Existencia.objects.create(producto=producto, cantidad=Decimal("20.000"))
+
+        truck = Vehiculo.objects.get(codigo="camion-1")
+        carga = Carga.objects.create(
+            vehiculo=truck,
+            fecha=timezone.localdate(),
+            estado=EstadoCarga.PENDIENTE_AUTORIZACION_CIERRE,
+            creado_por=user_gerencia,
+        )
+        linea = CargaLinea.objects.create(carga=carga, producto=producto, cantidad=Decimal("5.000"))
+        retorno = Retorno.objects.create(carga=carga, creado_por=user_gerencia)
+        RetornoLinea.objects.create(retorno=retorno, linea=linea, regresado=Decimal("5.000"), danado=Decimal("0.000"))
+        LiquidacionRuta.objects.create(carga=carga, creado_por=user_gerencia, estado="pendiente_aprobacion")
+
+        truck.en_mantenimiento = True
+        truck.motivo_mantenimiento = "Bloqueo inesperado"
+        truck.mantenimiento_desde = timezone.now()
+        truck.save()
+
+        resp = gerencia.post(
+            f"/api/distribucion/vehiculos/{truck.id}/mantenimiento/",
+            {"en_mantenimiento": False, "motivo": None},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertFalse(resp.data["en_mantenimiento"])
+        self.assertEqual(resp.data["estado"]["codigo"], "disponible")
+
+        carga.refresh_from_db()
+        self.assertEqual(carga.estado, EstadoCarga.CERRADA)
+        stock = Existencia.objects.get(producto=producto)
+        self.assertEqual(stock.cantidad, Decimal("20.000"))
+
+    def test_restablecer_camion_descargado_no_duplica_retorno_y_tolera_nulos(self):
+        from django.contrib.auth import get_user_model
+        from distribucion.models import Carga, CargaLinea, EstadoCarga, Retorno, RetornoLinea
+        from productos.models import Producto
+
+        gerencia = self._login("gerencia")
+        user_gerencia = get_user_model().objects.get(username="gerencia")
+        producto = Producto.objects.create(nombre="Muslo test", unidad="libra", controla_lote=False)
+        Existencia.objects.create(producto=producto, cantidad=Decimal("10.000"))
+
+        truck = Vehiculo.objects.get(codigo="camion-2")
+        carga = Carga.objects.create(
+            vehiculo=truck,
+            fecha=timezone.localdate(),
+            estado=EstadoCarga.REGRESO_PENDIENTE_CHEQUEO,
+            creado_por=user_gerencia,
+        )
+        linea = CargaLinea.objects.create(carga=carga, producto=producto, cantidad=Decimal("4.000"))
+        retorno = Retorno.objects.create(carga=carga, creado_por=user_gerencia)
+        RetornoLinea.objects.create(retorno=retorno, linea=linea, regresado=Decimal("4.000"), danado=Decimal("0.000"))
+
+        truck.en_mantenimiento = True
+        truck.save(update_fields=["en_mantenimiento"])
+
+        resp = gerencia.post(
+            f"/api/distribucion/vehiculos/{truck.id}/restablecer/",
+            {"motivo": None},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["estado"]["codigo"], "disponible")
+
+        carga.refresh_from_db()
+        self.assertEqual(carga.estado, EstadoCarga.CERRADA)
+        stock = Existencia.objects.get(producto=producto)
+        self.assertEqual(stock.cantidad, Decimal("10.000"))
+
+    def test_endpoints_preload_no_retornan_404(self):
+        gerencia = self._login("gerencia")
+        r1 = gerencia.get("/api/precios-especiales/")
+        self.assertEqual(r1.status_code, 200, r1.content)
+        r2 = gerencia.get("/api/config-fiscal-cai/")
+        self.assertEqual(r2.status_code, 200, r2.content)
+        self.assertIsInstance(r2.data, list)
+
+    def test_ensure_admin_idempotente(self):
+        import os
+        from unittest.mock import patch
+        from django.contrib.auth import get_user_model
+        from django.core.management import call_command
+
+        User = get_user_model()
+        with patch.dict(
+            os.environ,
+            {
+                "DJANGO_SUPERUSER_USERNAME": "deploy_admin_test",
+                "DJANGO_SUPERUSER_EMAIL": "deploy@olanchito.hn",
+                "DJANGO_SUPERUSER_PASSWORD": "StrongTestPassword123!",
+            },
+        ):
+            call_command("ensure_admin")
+            call_command("ensure_admin")
+            u = User.objects.get(username="deploy_admin_test")
+            self.assertTrue(u.is_superuser)
+            self.assertTrue(u.is_staff)
+            self.assertTrue(u.check_password("StrongTestPassword123!"))

@@ -18,6 +18,7 @@ from .views import (
 )
 
 urlpatterns = [
+    path("precios-especiales/", PrecioEspecialClienteListCreateView.as_view(), name="precios-especiales"),
     path("productos/opciones/", ProductoOpcionesView.as_view(), name="productos-opciones"),
     path("productos/precios-especiales/", PrecioEspecialClienteListCreateView.as_view(), name="productos-precios-especiales"),
     path("productos/precios-especiales/<int:pk>/", PrecioEspecialClienteDetailView.as_view(), name="productos-precio-especial-detail"),

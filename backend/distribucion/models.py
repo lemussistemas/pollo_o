@@ -100,6 +100,12 @@ class Carga(models.Model):
         blank=True,
         default="",
     )
+    zona_codigo = models.CharField(
+        "zona de ruta",
+        max_length=32,
+        blank=True,
+        default="",
+    )
     origen = models.CharField("origen", max_length=16, default="web")
     mobile_uuid = models.UUIDField("UUID móvil", null=True, blank=True, unique=True)
     finish_uuid = models.UUIDField("UUID de finalización", null=True, blank=True, unique=True)
@@ -580,3 +586,23 @@ class LiquidacionRuta(models.Model):
 
     def __str__(self):
         return f"Liquidación Carga #{self.carga_id} ({self.get_estado_display()})"
+
+
+class ConfiguracionRutaVendedor(models.Model):
+    vendedor = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        verbose_name="vendedor",
+        related_name="configuracion_ruta",
+        on_delete=models.CASCADE,
+    )
+    zona_codigo = models.CharField("zona seleccionada", max_length=32, blank=True, default="")
+    ruta_codigo = models.CharField("ruta seleccionada", max_length=32, blank=True, default="")
+    dias_ventana = models.PositiveSmallIntegerField("ventana de priorización (días)", default=45)
+    actualizado_en = models.DateTimeField("actualizado en", auto_now=True)
+
+    class Meta:
+        verbose_name = "configuración de ruta del vendedor"
+        verbose_name_plural = "configuraciones de ruta de vendedores"
+
+    def __str__(self):
+        return f"{self.vendedor} · zona={self.zona_codigo or 'todas'}"

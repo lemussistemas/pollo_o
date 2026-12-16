@@ -69,6 +69,12 @@ class PrecioEspecialClienteSerializer(serializers.ModelSerializer):
     producto_nombre = serializers.CharField(source="producto.nombre", read_only=True)
     precio_base = serializers.DecimalField(source="producto.precio_base", max_digits=12, decimal_places=2, read_only=True)
     precio_minimo = serializers.DecimalField(source="producto.precio_piso", max_digits=12, decimal_places=2, read_only=True)
+    precio_minimo_ganancia = serializers.DecimalField(
+        source="producto.precio_minimo_ganancia_efectivo",
+        max_digits=12,
+        decimal_places=2,
+        read_only=True,
+    )
     actualizado_por_nombre = serializers.SerializerMethodField()
 
     class Meta:
@@ -83,6 +89,7 @@ class PrecioEspecialClienteSerializer(serializers.ModelSerializer):
             "producto_nombre",
             "precio_base",
             "precio_minimo",
+            "precio_minimo_ganancia",
             "precio_especial",
             "activo",
             "autorizado_bajo_minimo",
@@ -110,6 +117,10 @@ class ProductoSerializer(serializers.ModelSerializer):
     categoria_sugerida_nombre = serializers.CharField(source="categoria_sugerida.nombre", read_only=True, default="")
     costo_referencia = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     piso_rentabilidad = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    precio_minimo_ganancia_efectivo = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    bodega_asignada_id = serializers.IntegerField(read_only=True)
+    bodega_asignada_nombre = serializers.CharField(source="bodega_asignada.nombre", read_only=True, default="")
+    bodega_asignada_tipo = serializers.CharField(source="bodega_asignada.tipo", read_only=True, default="")
     ganancia_base = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True, allow_null=True)
     margen_base_porcentaje = serializers.DecimalField(max_digits=7, decimal_places=2, read_only=True, allow_null=True)
     precio_piso = serializers.SerializerMethodField()
@@ -144,6 +155,11 @@ class ProductoSerializer(serializers.ModelSerializer):
             "ganancia_base",
             "margen_base_porcentaje",
             "precio_minimo",
+            "precio_minimo_ganancia",
+            "precio_minimo_ganancia_efectivo",
+            "bodega_asignada_id",
+            "bodega_asignada_nombre",
+            "bodega_asignada_tipo",
             "precio_piso",
             "descuento_maximo_porcentaje",
             "precios_niveles",
@@ -188,9 +204,17 @@ class ProductoSerializer(serializers.ModelSerializer):
 
 
 class ProductoWriteSerializer(serializers.ModelSerializer):
+    from bodega.models import Ubicacion as _Ubicacion
+
     categoria_id = serializers.PrimaryKeyRelatedField(
         source="categoria",
         queryset=Categoria.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+    bodega_asignada_id = serializers.PrimaryKeyRelatedField(
+        source="bodega_asignada",
+        queryset=_Ubicacion.objects.filter(activa=True),
         required=False,
         allow_null=True,
     )
@@ -203,6 +227,7 @@ class ProductoWriteSerializer(serializers.ModelSerializer):
             "nombre",
             "categoria_id",
             "categoria_confirmada",
+            "bodega_asignada_id",
             "unidad",
             "tipo_impuesto",
             "costo_ultimo",
@@ -210,6 +235,7 @@ class ProductoWriteSerializer(serializers.ModelSerializer):
             "precio_base",
             "margen_minimo_porcentaje",
             "precio_minimo",
+            "precio_minimo_ganancia",
             "minima",
             "controla_lote",
             "usa_decimales",

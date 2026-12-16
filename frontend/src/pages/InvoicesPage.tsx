@@ -47,6 +47,9 @@ type PendienteItem = {
   pendiente: string
   precio: string | null
   precio_base?: string | null
+  precio_minimo_ganancia?: string | null
+  ubicacion_tipo?: string
+  solo_pollolandia?: boolean
   tipo_impuesto?: string
   tasa_impuesto?: string
 }
@@ -1148,11 +1151,31 @@ export function InvoicesPage() {
                         const base = qtyVal > 0 && priceVal > 0 ? Math.round(qtyVal * priceVal * 100) / 100 : 0
                         const isvLinea = Math.round((base * tasa) / 100 * 100) / 100
                         const totalLinea = base + isvLinea
+                        const esBodegaSeca = Boolean(item.solo_pollolandia || item.ubicacion_tipo === "bodega_seca")
+                        const esPollolandia = (selectedCliente?.nombre || "").toLowerCase().includes("pollolandia")
+                        const bloqueadoPorSeca = esBodegaSeca && Boolean(selectedCliente) && !esPollolandia
+                        const pisoGanancia = Number(item.precio_minimo_ganancia || 0)
+                        const precioNum = Number(item.precio || 0)
+                        const bajoMinimoGanancia = pisoGanancia > 0 && precioNum > 0 && precioNum < pisoGanancia
                         return (
-                          <tr key={itemKey}>
+                          <tr
+                            key={itemKey}
+                            style={
+                              bloqueadoPorSeca
+                                ? { background: "rgba(220, 38, 38, 0.06)" }
+                                : bajoMinimoGanancia
+                                ? { background: "rgba(217, 119, 6, 0.06)" }
+                                : undefined
+                            }
+                          >
                             <td>
                               <strong>{item.vehiculo_nombre}</strong>
                               <div className="perm-help">{fmtDate(item.fecha)}</div>
+                              {esBodegaSeca ? (
+                                <span className="badge-pill badge-warn" style={{ fontSize: "0.7rem" }}>
+                                  Bodega Seca · Solo Pollolandia
+                                </span>
+                              ) : null}
                             </td>
                             <td>
                               {item.codigo_articulo ? <span className="code-mono">{item.codigo_articulo} </span> : null}
@@ -1187,7 +1210,9 @@ export function InvoicesPage() {
                                     >
                                       {money(item.precio_base)}
                                     </span>
-                                    <strong style={{ color: "#059669" }}>{money(item.precio)}</strong>
+                                    <strong style={{ color: bajoMinimoGanancia ? "#b45309" : "#059669" }}>
+                                      {money(item.precio)}
+                                    </strong>
                                   </span>
                                 ) : (
                                   money(item.precio)
@@ -1195,6 +1220,16 @@ export function InvoicesPage() {
                               ) : (
                                 "Elige cliente"
                               )}
+                              {bajoMinimoGanancia ? (
+                                <div style={{ color: "#92400e", fontSize: "0.72rem", fontWeight: 700, marginTop: "0.15rem" }}>
+                                  ⚠ Bajo mín. ganancia ({money(pisoGanancia)})
+                                </div>
+                              ) : null}
+                              {bloqueadoPorSeca ? (
+                                <div style={{ color: "#991b1b", fontSize: "0.72rem", fontWeight: 700, marginTop: "0.15rem" }}>
+                                  ⛔ Solo facturable a Pollolandia
+                                </div>
+                              ) : null}
                             </td>
                             <td className="num">
                               <input

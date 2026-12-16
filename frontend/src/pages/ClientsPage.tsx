@@ -5,6 +5,7 @@ import { Navigate } from "react-router-dom"
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { Modal } from "../components/Modal.tsx"
+import { ClientesMap } from "../components/ClientesMap.tsx"
 import { PreciosEspecialesPanel } from "../components/PreciosEspecialesPanel.tsx"
 import { SearchableSelect } from "../components/SearchableSelect.tsx"
 import type { Cliente, ClienteOpciones, Paginated, SolicitudCredito } from "../types.ts"
@@ -75,7 +76,7 @@ export function ClientsPage() {
   const canPrice = can("productos.precios", "operate")
   const isSellerOnly = user?.role?.code === "vendedor"
 
-  const [tab, setTab] = useState<"clientes" | "creditos" | "precios_especiales">("clientes")
+  const [tab, setTab] = useState<"clientes" | "creditos" | "precios_especiales" | "mapa">("clientes")
   const [opciones, setOpciones] = useState<ClienteOpciones | null>(null)
   const [pageData, setPageData] = useState<Paginated<Cliente> | null>(null)
   const [solicitudes, setSolicitudes] = useState<SolicitudCredito[]>([])
@@ -104,6 +105,11 @@ export function ClientsPage() {
   const [notas, setNotas] = useState("")
   const [creditoHab, setCreditoHab] = useState(false)
   const [limiteCredito, setLimiteCredito] = useState("")
+  const [latitud, setLatitud] = useState("")
+  const [longitud, setLongitud] = useState("")
+  const [categoriaPrecio, setCategoriaPrecio] = useState("1")
+  const [gpsLoading, setGpsLoading] = useState(false)
+  const [gpsError, setGpsError] = useState("")
 
   // Credit request form
   const [reqClienteId, setReqClienteId] = useState("")
@@ -226,6 +232,10 @@ export function ClientsPage() {
     setNotas("")
     setCreditoHab(false)
     setLimiteCredito("")
+    setLatitud("")
+    setLongitud("")
+    setCategoriaPrecio("1")
+    setGpsError("")
     setShowForm(true)
     setError("")
     setWarning("")
@@ -247,6 +257,10 @@ export function ClientsPage() {
     setNotas(c.notas || "")
     setCreditoHab(c.credito_habilitado)
     setLimiteCredito(c.limite_credito || "")
+    setLatitud(c.latitud || "")
+    setLongitud(c.longitud || "")
+    setCategoriaPrecio(String(c.categoria_precio || 1))
+    setGpsError("")
     setShowForm(true)
     setError("")
     setWarning("")
@@ -342,6 +356,27 @@ export function ClientsPage() {
     }
   }
 
+  function usarMiUbicacion() {
+    setGpsError("")
+    if (!navigator.geolocation) {
+      setGpsError("Tu navegador no soporta geolocalización.")
+      return
+    }
+    setGpsLoading(true)
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setLatitud(pos.coords.latitude.toFixed(6))
+        setLongitud(pos.coords.longitude.toFixed(6))
+        setGpsLoading(false)
+      },
+      (err) => {
+        setGpsError(err.message || "No se pudo obtener tu ubicación GPS.")
+        setGpsLoading(false)
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    )
+  }
+
   async function onSaveClient(event: FormEvent) {
     event.preventDefault()
     setSaving(true)
@@ -359,6 +394,9 @@ export function ClientsPage() {
         rtn: rtn.trim(),
         dia_ruta: diaRuta,
         notas: notas.trim(),
+        categoria_precio: Number(categoriaPrecio) || 1,
+        latitud: latitud.trim() ? latitud.trim() : null,
+        longitud: longitud.trim() ? longitud.trim() : null,
       }
       if (!isSellerOnly && vendedorId) {
         payload.vendedor_id = Number(vendedorId)
@@ -584,6 +622,13 @@ export function ClientsPage() {
         >
           Precios Especiales
         </button>
+        <button
+          type="button"
+          className={tab === "mapa" ? "active" : ""}
+          onClick={() => setTab("mapa")}
+        >
+          Mapa de Clientes
+        </button>
       </nav>
 
       {error ? (
@@ -719,6 +764,55 @@ export function ClientsPage() {
                     Para habilitar crédito a este cliente, envía una solicitud desde la pestaña "Solicitudes de crédito" para aprobación de Gerencia.
                   </p>
                 )}
+
+                <div className="filter-grid">
+                  <label>
+                    Categoría de precio
+                    <select value={categoriaPrecio} onChange={(e) => setCategoriaPrecio(e.target.value)}>
+                      <option value="1">Cat 1 (Base)</option>
+                      <option value="2">Cat 2</option>
+                      <option value="3">Cat 3</option>
+                      <option value="4">Cat 4</option>
+                      <option value="5">Cat 5</option>
+                    </select>
+                  </label>
+                  <label>
+                    Latitud (GPS opcional)
+                    <input
+                      type="number"
+                      step="0.000001"
+                      value={latitud}
+                      onChange={(e) => setLatitud(e.target.value)}
+                      placeholder="Ej. 15.481000"
+                    />
+                  </label>
+                  <label>
+                    Longitud (GPS opcional)
+                    <input
+                      type="number"
+                      step="0.000001"
+                      value={longitud}
+                      onChange={(e) => setLongitud(e.target.value)}
+                      placeholder="Ej. -86.570000"
+                    />
+                  </label>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="button button-quiet"
+                    onClick={usarMiUbicacion}
+                    disabled={gpsLoading}
+                  >
+                    {gpsLoading ? "Obteniendo GPS…" : "Usar mi ubicación"}
+                  </button>
+                  {latitud && longitud ? (
+                    <span className="muted" style={{ fontSize: "0.82rem" }}>
+                      Coordenadas listas: {latitud}, {longitud}
+                    </span>
+                  ) : null}
+                  {gpsError ? <span className="error" style={{ fontSize: "0.82rem" }}>{gpsError}</span> : null}
+                </div>
 
                 <label>
                   Notas
@@ -1191,6 +1285,7 @@ export function ClientsPage() {
       ) : null}
 
       {tab === "precios_especiales" ? <PreciosEspecialesPanel /> : null}
+      {tab === "mapa" ? <ClientesMap opciones={opciones} /> : null}
     </div>
   )
 }

@@ -58,7 +58,35 @@ class ProductoPagination(PageNumberPagination):
 
 
 def productos_queryset():
-    return Producto.objects.select_related("categoria", "categoria_sugerida").prefetch_related("precios__cliente")
+    return Producto.objects.select_related("categoria", "categoria_sugerida", "bodega_asignada").prefetch_related("precios__cliente")
+
+
+def _evaluar_alerta_precio_bajo_minimo(product, usuario, *, origen_pantalla="edición de producto", precio_evaluado=None):
+    piso_gan = product.precio_minimo_ganancia_efectivo
+    if piso_gan <= 0:
+        return None
+    objetivo = precio_evaluado if precio_evaluado is not None else product.precio_base
+    if objetivo is not None and objetivo > 0 and objetivo < piso_gan:
+        ref = product.codigo or f"PROD-{product.id}"
+        detalle = (
+            f"Precio por debajo del mínimo de ganancia en {origen_pantalla} para {product.nombre}: "
+            f"L {objetivo:.2f} < mínimo de ganancia L {piso_gan:.2f}."
+        )
+        registrar_auditoria(
+            usuario=usuario,
+            modulo="PRODUCTOS",
+            accion="ALERTA_PRECIO_BAJO_MINIMO",
+            detalle=detalle,
+            referencia=ref,
+            monto=objetivo,
+            origen="WEB",
+        )
+        return {
+            "mensaje": detalle,
+            "precio": f"{objetivo:.2f}",
+            "precio_minimo_ganancia": f"{piso_gan:.2f}",
+        }
+    return None
 
 
 def categorias_queryset():
@@ -76,10 +104,17 @@ class ProductoOpcionesView(APIView):
     permission_classes = [IsAuthenticated, require_access("productos.ver")]
 
     def get(self, request):
+        from bodega.services import asegurar_tres_bodegas
+
+        bodegas = asegurar_tres_bodegas()
         payload = {
             "unidades": [
                 {"code": code, "sigla": "LB" if code == UnidadMedida.LIBRA else "UN", "name": label}
                 for code, label in UnidadMedida.choices
+            ],
+            "bodegas": [
+                {"id": u.id, "codigo": u.codigo, "nombre": u.nombre, "tipo": u.tipo}
+                for u in bodegas
             ],
             "categorias": CategoriaSerializer(categorias_queryset(), many=True).data,
             "niveles_precio": [_serialize_nivel(n) for n in ensure_niveles_precio()],
@@ -258,10 +293,11 @@ class ProductoListCreateView(generics.ListCreateAPIView):
         write.is_valid(raise_exception=True)
         product = write.save()
         product = productos_queryset().get(pk=product.pk)
-        return Response(
-            ProductoSerializer(product, context={"request": request, "niveles_precio": ensure_niveles_precio()}).data,
-            status=status.HTTP_201_CREATED,
-        )
+        alerta = _evaluar_alerta_precio_bajo_minimo(product, request.user, origen_pantalla="creación de producto")
+        data = ProductoSerializer(product, context={"request": request, "niveles_precio": ensure_niveles_precio()}).data
+        if alerta:
+            data["alerta_precio_bajo_minimo"] = alerta
+        return Response(data, status=status.HTTP_201_CREATED)
 
 
 class ProductoDetailView(generics.RetrieveUpdateAPIView):
@@ -286,6 +322,7 @@ class ProductoDetailView(generics.RetrieveUpdateAPIView):
         campos_financieros = {
             "precio_base",
             "precio_minimo",
+            "precio_minimo_ganancia",
             "margen_minimo_porcentaje",
             "costo_ultimo",
             "costo_promedio",
@@ -360,9 +397,18 @@ class ProductoDetailView(generics.RetrieveUpdateAPIView):
                 datos_anteriores={"tipo_impuesto": impuesto_anterior},
                 datos_nuevos={"tipo_impuesto": product.tipo_impuesto, "tasa_impuesto": f"{product.tasa_impuesto:.2f}%"},
             )
-        return Response(
-            ProductoSerializer(product, context={"request": request, "niveles_precio": ensure_niveles_precio()}).data
-        )
+        alerta = _evaluar_alerta_precio_bajo_minimo(product, request.user, origen_pantalla="edición de producto")
+        if alerta is None and product.precio_minimo is not None and product.precio_minimo > 0:
+            alerta = _evaluar_alerta_precio_bajo_minimo(
+                product,
+                request.user,
+                origen_pantalla="edición de producto (precio mínimo)",
+                precio_evaluado=product.precio_minimo,
+            )
+        data = ProductoSerializer(product, context={"request": request, "niveles_precio": ensure_niveles_precio()}).data
+        if alerta:
+            data["alerta_precio_bajo_minimo"] = alerta
+        return Response(data)
 
 
 class PrecioListCreateView(APIView):
@@ -448,9 +494,18 @@ class PrecioDetailView(APIView):
             origen="WEB",
         )
         product = productos_queryset().get(pk=producto_id)
-        return Response(
-            ProductoSerializer(product, context={"request": request, "niveles_precio": ensure_niveles_precio()}).data
-        )
+        alerta = _evaluar_alerta_precio_bajo_minimo(product, request.user, origen_pantalla="edición de producto")
+        if alerta is None and product.precio_minimo is not None and product.precio_minimo > 0:
+            alerta = _evaluar_alerta_precio_bajo_minimo(
+                product,
+                request.user,
+                origen_pantalla="edición de producto (precio mínimo)",
+                precio_evaluado=product.precio_minimo,
+            )
+        data = ProductoSerializer(product, context={"request": request, "niveles_precio": ensure_niveles_precio()}).data
+        if alerta:
+            data["alerta_precio_bajo_minimo"] = alerta
+        return Response(data)
 
 
 class NivelPrecioListView(APIView):
@@ -660,9 +715,18 @@ class PrecioEspecialClienteListCreateView(APIView):
             monto=precio,
             origen="WEB",
         )
+        alerta_ganancia = _evaluar_alerta_precio_bajo_minimo(
+            producto,
+            request.user,
+            origen_pantalla=f"precio especial ({cliente.nombre})",
+            precio_evaluado=precio,
+        )
         obj = PrecioEspecialCliente.objects.select_related("cliente", "producto", "actualizado_por").get(pk=obj.pk)
+        data = PrecioEspecialClienteSerializer(obj).data
+        if alerta_ganancia:
+            data["alerta_precio_bajo_minimo"] = alerta_ganancia
         return Response(
-            PrecioEspecialClienteSerializer(obj).data,
+            data,
             status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
         )
 
@@ -724,7 +788,16 @@ class PrecioEspecialClienteDetailView(APIView):
             monto=obj.precio_especial,
             origen="WEB",
         )
-        return Response(PrecioEspecialClienteSerializer(obj).data)
+        alerta_ganancia = _evaluar_alerta_precio_bajo_minimo(
+            obj.producto,
+            request.user,
+            origen_pantalla=f"precio especial ({obj.cliente.nombre})",
+            precio_evaluado=obj.precio_especial,
+        )
+        data = PrecioEspecialClienteSerializer(obj).data
+        if alerta_ganancia:
+            data["alerta_precio_bajo_minimo"] = alerta_ganancia
+        return Response(data)
 
     def delete(self, request, pk):
         obj = get_object_or_404(PrecioEspecialCliente.objects.select_related("cliente", "producto"), pk=pk)

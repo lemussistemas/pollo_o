@@ -3,6 +3,7 @@ from datetime import date
 from decimal import Decimal
 
 from django.db import IntegrityError
+from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status
@@ -276,15 +277,19 @@ def _pendientes(punto, cliente):
             }
         )
 
-    from bodega.models import Existencia
+    from bodega.models import Existencia, TipoUbicacion
 
     pos_stock = (
-        Existencia.objects.filter(ubicacion__punto_venta=punto, cantidad__gt=0)
+        Existencia.objects.filter(
+            Q(ubicacion__punto_venta=punto) | Q(ubicacion__tipo=TipoUbicacion.BODEGA_SECA),
+            cantidad__gt=0,
+        )
         .select_related("producto__categoria", "ubicacion")
         .order_by("producto__nombre", "fecha_vencimiento")
     )
     for ex in pos_stock:
         precio = ex.producto.precio_para(cliente) if cliente is not None else None
+        es_bodega_seca = bool(ex.ubicacion_id and ex.ubicacion.tipo == TipoUbicacion.BODEGA_SECA)
         pendientes.append(
             {
                 "id": ex.id,
@@ -294,6 +299,10 @@ def _pendientes(punto, cliente):
                 "existencia_id": ex.id,
                 "punto_id": punto.id,
                 "punto_name": punto.name,
+                "ubicacion_id": ex.ubicacion_id,
+                "ubicacion_nombre": ex.ubicacion.nombre if ex.ubicacion_id else "",
+                "ubicacion_tipo": ex.ubicacion.tipo if ex.ubicacion_id else "",
+                "solo_pollolandia": es_bodega_seca,
                 "codigo_articulo": ex.producto.codigo or "",
                 "producto_nombre": ex.producto.nombre,
                 "categoria_nombre": ex.producto.categoria.nombre if ex.producto.categoria_id else "",
@@ -301,13 +310,14 @@ def _pendientes(punto, cliente):
                 "unidad_medida": "LB" if ex.producto.unidad == "libra" else "UN",
                 "lote": ex.lote,
                 "fecha_vencimiento": ex.fecha_vencimiento,
-                "vehiculo_nombre": "Traslado directo desde Bodega",
+                "vehiculo_nombre": "Bodega Seca (Solo Pollolandia)" if es_bodega_seca else "Traslado directo desde Bodega",
                 "fecha": timezone.localdate(),
                 "despachado": ex.cantidad,
                 "facturado": Decimal("0"),
                 "pendiente": ex.cantidad,
                 "precio": precio,
                 "precio_base": ex.producto.precio_base,
+                "precio_minimo_ganancia": ex.producto.precio_minimo_ganancia_efectivo,
                 "tipo_impuesto": ex.producto.tipo_impuesto,
                 "tasa_impuesto": f"{ex.producto.tasa_impuesto:.2f}",
             }
@@ -652,11 +662,28 @@ def _puede_ruta(user, factura):
     return level == "own" and factura.cliente.vendedor_id == user.id
 
 
-def _ruta(user, vehiculo_id, fecha, cliente_id):
+def _ruta(user, vehiculo_id, fecha, cliente_id, zona=None, dias_ventana=None):
+    from distribucion.ruta_analytics import (
+        normalizar_dias_ventana,
+        obtener_configuracion_vendedor,
+        obtener_zonas_activas,
+        priorizar_clientes_zona,
+        zona_nombre_map,
+    )
+
     vehicles = vehiculos_ruta(user)
+    cfg_user = obtener_configuracion_vendedor(user)
+    dias_default = cfg_user.dias_ventana if cfg_user else 45
+    dias = normalizar_dias_ventana(dias_ventana if dias_ventana is not None else dias_default)
+    zonas_activas = obtener_zonas_activas()
+
     payload = {
         "vehiculos": VehiculoSerializer(vehicles, many=True).data,
         "clientes": [],
+        "zonas": zonas_activas,
+        "zona_configurada": cfg_user.zona_codigo if cfg_user else "",
+        "zona_activa": "",
+        "dias_ventana": dias,
         "carga": None,
         "facturas": [],
         "facturas_recientes": [],
@@ -700,19 +727,43 @@ def _ruta(user, vehiculo_id, fecha, cliente_id):
     if not vehiculo_id:
         return payload
     vehicle = get_object_or_404(vehicles, pk=vehiculo_id)
+    cfg_vendedor = obtener_configuracion_vendedor(vehicle.vendedor) if vehicle.vendedor_id else cfg_user
+    if cfg_vendedor:
+        payload["zona_configurada"] = cfg_vendedor.zona_codigo
+        if dias_ventana is None:
+            dias = normalizar_dias_ventana(cfg_vendedor.dias_ventana)
+            payload["dias_ventana"] = dias
+
+    raw_zona = (zona or "").strip()
+    if raw_zona == "all":
+        zona_activa = ""
+    elif raw_zona:
+        zona_activa = raw_zona
+    else:
+        zona_activa = (cfg_vendedor.zona_codigo if cfg_vendedor else "") or ""
+    payload["zona_activa"] = zona_activa
+
     if vehicle.vendedor_id:
-        clientes = Cliente.objects.filter(vendedor=vehicle.vendedor, activo=True).order_by("nombre")
+        clientes = Cliente.objects.filter(vendedor=vehicle.vendedor, activo=True)
+        if zona_activa:
+            clientes = clientes.filter(zona=zona_activa)
     else:
         clientes = Cliente.objects.none()
+
+    z_map = zona_nombre_map()
+    priorizados = priorizar_clientes_zona(clientes, dias_ventana=dias)
     payload["clientes"] = [
         {
             "id": item.id,
             "nombre": item.nombre,
+            "zona": item.zona,
+            "zona_nombre": z_map.get(item.zona, item.zona) if item.zona else "",
             "credito_habilitado": item.credito_habilitado,
             "limite_credito": item.limite_credito,
             "credito_usado": saldos_de(item),
+            **metrics,
         }
-        for item in clientes
+        for item, metrics in priorizados
     ]
     carga_query = (
         Carga.objects.filter(vehiculo=vehicle)
@@ -778,7 +829,14 @@ class RutaFacturaView(APIView):
 
     def get(self, request):
         return Response(
-            _ruta(request.user, request.query_params.get("vehiculo"), request.query_params.get("fecha"), request.query_params.get("cliente"))
+            _ruta(
+                request.user,
+                request.query_params.get("vehiculo"),
+                request.query_params.get("fecha"),
+                request.query_params.get("cliente"),
+                zona=request.query_params.get("zona"),
+                dias_ventana=request.query_params.get("dias_ventana"),
+            )
         )
 
     def post(self, request):
@@ -975,6 +1033,35 @@ class RangoFiscalView(APIView):
             },
         )
         return Response(_dia(punto.id, request.data.get("cliente_id")), status=status.HTTP_201_CREATED)
+
+
+class ConfigFiscalCaiView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        rangos = RangoFiscal.objects.select_related("punto").filter(activo=True).order_by("punto_id", "-id")
+        data = [
+            {
+                "id": r.id,
+                "punto_emision_id": r.punto_id,
+                "punto_codigo": r.punto.code if r.punto_id else "",
+                "punto_nombre": r.punto.name if r.punto_id else "",
+                "tipo": r.tipo,
+                "cai": r.cai,
+                "prefijo": r.serie,
+                "serie": r.serie,
+                "rango_inicial": r.desde,
+                "rango_final": r.hasta,
+                "desde": r.desde,
+                "hasta": r.hasta,
+                "correlativo_actual": r.siguiente,
+                "siguiente": r.siguiente,
+                "fecha_limite_emision": r.fecha_limite.isoformat() if r.fecha_limite else None,
+                "activo": r.activo,
+            }
+            for r in rangos
+        ]
+        return Response(data)
 
 
 class FacturaHistoricoView(APIView):

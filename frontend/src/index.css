@@ -25,6 +25,8 @@ html,
 body,
 #root {
   min-height: 100%;
+  max-width: 100%;
+  overflow-x: clip;
 }
 
 body {
@@ -82,8 +84,14 @@ button {
 
 .shell {
   display: grid;
-  grid-template-columns: 250px 1fr;
+  grid-template-columns: 250px minmax(0, 1fr);
   min-height: 100vh;
+  width: 100%;
+  max-width: 100%;
+}
+
+.sidebar-backdrop {
+  display: none;
 }
 
 .sidebar {
@@ -233,13 +241,30 @@ button {
 }
 
 .content {
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
   padding: 2rem 2.2rem 4rem;
 }
 
 .page {
   display: grid;
   gap: 1.4rem;
-  max-width: 1080px;
+  width: 100%;
+  min-width: 0;
+  max-width: 1200px;
+}
+
+.page > *,
+.panel,
+.split > *,
+.kpi-grid > *,
+.users-layout > * {
+  min-width: 0;
+}
+
+.panel {
+  max-width: 100%;
 }
 
 .page-head {
@@ -638,7 +663,11 @@ tr.void td {
 }
 
 .table-wrap {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   border: 1px solid var(--line);
   border-radius: 1rem;
   background: var(--card);
@@ -1581,14 +1610,67 @@ select {
 }
 
 @media (max-width: 960px) {
+  .sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(10, 22, 40, 0.55);
+    backdrop-filter: blur(2px);
+    z-index: 1450;
+  }
+
+  .shell {
+    display: block;
+    min-width: 0;
+  }
+
   .sidebar {
+    position: sticky;
+    top: 0;
+    z-index: 1500;
+    max-height: none;
+    gap: 0;
+    padding: 0.65rem 0.75rem;
+  }
+
+  .menu-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    min-height: 2.75rem;
+  }
+
+  .brand-partners,
+  .nav,
+  .sidebar-user {
+    display: none;
+  }
+
+  .sidebar.nav-open {
+    position: fixed;
+    inset: 0 0 auto 0;
+    max-height: 100dvh;
+    overflow-y: auto;
     z-index: 1500;
   }
-  .sidebar.nav-open {
-    max-height: none;
+
+  .sidebar.nav-open .brand-partners {
+    display: grid;
+    margin-top: 0.65rem;
   }
+
   .sidebar.nav-open .nav {
-    padding-bottom: 1.5rem;
+    display: flex;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    margin-top: 0.75rem;
+    overflow: visible;
+    padding-bottom: 1rem;
+  }
+
+  .sidebar.nav-open .sidebar-user {
+    display: grid;
+    margin-top: 0.75rem;
   }
 }
 
@@ -1711,7 +1793,10 @@ select {
 
 .table-scroll {
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .num {

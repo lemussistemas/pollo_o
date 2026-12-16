@@ -15,6 +15,7 @@ from .caja_cxc_views import (
 )
 from .reports import ReporteVentasCategoriasExcelView, ReporteVentasCategoriasView
 from .views import (
+    ConfigFiscalCaiView,
     ConsumidorFinalView,
     FacturaAbonoView,
     FacturaAnularView,
@@ -32,6 +33,7 @@ urlpatterns = [
     path("facturacion/facturas/", FacturaListCreateView.as_view(), name="facturas"),
     path("facturacion/consumidor-final/", ConsumidorFinalView.as_view(), name="facturas-consumidor-final"),
     path("facturacion/rangos/", RangoFiscalView.as_view(), name="rangos-fiscales"),
+    path("config-fiscal-cai/", ConfigFiscalCaiView.as_view(), name="config-fiscal-cai"),
     path("facturacion/facturas/<int:factura_id>/abonos/", FacturaAbonoView.as_view(), name="factura-abono"),
     path("facturacion/facturas/<int:factura_id>/anular/", FacturaAnularView.as_view(), name="factura-anular"),
     path("facturacion/facturas/<int:factura_id>/notas/", NotaCreditoView.as_view(), name="factura-nota"),

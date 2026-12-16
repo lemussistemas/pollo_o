@@ -103,6 +103,8 @@ export type Cliente = {
   actualizado_por?: { id: number; full_name: string } | null
   latitud: string | null
   longitud: string | null
+  categoria_precio?: number
+  categoria_precio_label?: string
   credito_habilitado: boolean
   limite_credito: string | null
   credito_autorizado_por: { id: number; full_name: string } | null
@@ -247,6 +249,7 @@ export type PrecioEspecialCliente = {
   producto_nombre: string
   precio_base: string
   precio_minimo: string
+  precio_minimo_ganancia?: string
   precio_especial: string
   activo: boolean
   autorizado_bajo_minimo: boolean
@@ -292,6 +295,11 @@ export type Producto = {
   ganancia_base?: string | null
   margen_base_porcentaje?: string | null
   precio_minimo?: string | null
+  precio_minimo_ganancia?: string | null
+  precio_minimo_ganancia_efectivo?: string
+  bodega_asignada_id?: number | null
+  bodega_asignada_nombre?: string
+  bodega_asignada_tipo?: string
   precio_piso?: string
   descuento_maximo_porcentaje?: string
   precios_niveles?: PrecioNivelProtegido[]
@@ -323,12 +331,17 @@ export type Existencia = {
   fecha_vencimiento: string | null
   codigo_barra?: string
   cantidad: string
+  stock_minimo?: string
+  bajo_stock_minimo?: boolean
 }
 
 export type MovimientoBodega = {
   id: number
   tipo: string
   tipo_label: string
+  ubicacion_id?: number | null
+  ubicacion_nombre?: string
+  ubicacion_tipo?: string
   producto: number
   producto_nombre: string
   unidad_label: string
@@ -375,6 +388,39 @@ export type Carga = {
   creado_en: string
 }
 
+export type BodegaUbicacion = {
+  id: number
+  codigo: string
+  nombre: string
+  tipo: string
+  tipo_label?: string
+}
+
+export type ManifiestoBodegaSecaLinea = {
+  id: number
+  producto: number
+  producto_nombre: string
+  producto_codigo: string
+  unidad_label: string
+  cantidad: string
+  costo_unitario: string
+  lote: string
+  fecha_vencimiento: string | null
+}
+
+export type ManifiestoBodegaSeca = {
+  id: number
+  numero_manifiesto: string
+  fecha: string
+  proveedor_origen: string
+  ubicacion: number
+  ubicacion_nombre: string
+  nota: string
+  creado_por_nombre: string
+  creado_en: string
+  lineas: ManifiestoBodegaSecaLinea[]
+}
+
 export type BodegaProducto = {
   id: number
   nombre: string
@@ -382,6 +428,9 @@ export type BodegaProducto = {
   unidad: string
   unidad_label: string
   controla_lote: boolean
+  bodega_asignada_id?: number | null
+  bodega_asignada_nombre?: string
+  bodega_asignada_tipo?: string
 }
 
 export type ProductoOpciones = {

@@ -22,15 +22,31 @@ type Linea = {
   precio: string | null
 }
 
+type ClienteRuta = {
+  id: number
+  nombre: string
+  zona?: string
+  zona_nombre?: string
+  credito_habilitado: boolean
+  limite_credito: string | null
+  credito_usado: string
+  es_top_cliente?: boolean
+  etiqueta_prioridad?: string
+  monto_promedio?: string
+  monto_ultimos_dias?: string
+  volumen_ultimos_dias?: string
+  compras_ultimos_dias?: number
+  ranking_zona?: number | null
+  dias_ventana?: number
+}
+
 type Dia = {
   vehiculos: Vehiculo[]
-  clientes: {
-    id: number
-    nombre: string
-    credito_habilitado: boolean
-    limite_credito: string | null
-    credito_usado: string
-  }[]
+  clientes: ClienteRuta[]
+  zonas?: { code: string; name: string }[]
+  zona_configurada?: string
+  zona_activa?: string
+  dias_ventana?: number
   carga: { id: number; vehiculo_nombre: string; fecha: string; lineas: Linea[] } | null
   facturas: Documento[]
   facturas_recientes?: Documento[]
@@ -78,6 +94,9 @@ export function RouteInvoicePage() {
   // Por defecto vacío para mostrar siempre la última carga y facturas recientes sin bloquear por fecha
   const [day, setDay] = useState("")
   const [vehicleId, setVehicleId] = useState("")
+  const [zonaFilter, setZonaFilter] = useState("")
+  const [diasVentana, setDiasVentana] = useState("45")
+  const [savingZona, setSavingZona] = useState(false)
   const [clienteId, setClienteId] = useState("")
   const [dia, setDia] = useState<Dia | null>(null)
   const [amounts, setAmounts] = useState<Record<string, string>>({})
@@ -95,12 +114,17 @@ export function RouteInvoicePage() {
     if (vehicleId) params.set("vehiculo", vehicleId)
     if (day) params.set("fecha", day)
     if (clienteId) params.set("cliente", clienteId)
+    if (zonaFilter) params.set("zona", zonaFilter)
+    if (diasVentana) params.set("dias_ventana", diasVentana)
     const query = params.toString()
     api<Dia>(`/api/facturacion/ruta/${query ? `?${query}` : ""}`)
       .then((data) => {
         if (cancel) return
         setDia(data)
         setVehicleId((current) => current || (data.vehiculos[0] ? String(data.vehiculos[0].id) : ""))
+        if (!zonaFilter && data.zona_configurada) {
+          setZonaFilter(data.zona_configurada)
+        }
       })
       .catch((cause: unknown) => {
         if (!cancel) setError(cause instanceof ApiError ? cause.message : "No se pudo leer la ruta.")
@@ -108,7 +132,33 @@ export function RouteInvoicePage() {
     return () => {
       cancel = true
     }
-  }, [can, vehicleId, day, clienteId, revision])
+  }, [can, vehicleId, day, clienteId, zonaFilter, diasVentana, revision])
+
+  async function guardarZonaPredeterminada() {
+    setSavingZona(true)
+    setError("")
+    setNotice("")
+    try {
+      const zonaToSave = zonaFilter === "all" ? "" : zonaFilter
+      await api("/api/distribucion/mi-ruta/", {
+        method: "PUT",
+        body: JSON.stringify({
+          zona_codigo: zonaToSave,
+          dias_ventana: Number(diasVentana) || 45,
+        }),
+      })
+      setNotice(
+        zonaToSave
+          ? "Zona predeterminada guardada para tu ruta."
+          : "Configuración guardada: mostrando todas las zonas."
+      )
+      setRevision((r) => r + 1)
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo guardar la zona.")
+    } finally {
+      setSavingZona(false)
+    }
+  }
 
   if (!can("facturacion.ruta")) return <Navigate to="/" replace />
 
@@ -260,17 +310,108 @@ export function RouteInvoicePage() {
           </div>
         </label>
         <label>
-          Cliente
+          Zona de ruta
+          <div style={{ display: "flex", gap: "0.35rem", alignItems: "center" }}>
+            <select
+              value={zonaFilter || "all"}
+              onChange={(event) => {
+                setZonaFilter(event.target.value)
+                setClienteId("")
+              }}
+            >
+              <option value="all">Todas las zonas</option>
+              {(dia?.zonas ?? []).map((z) => (
+                <option key={z.code} value={z.code}>
+                  {z.name}
+                </option>
+              ))}
+            </select>
+            {canSell ? (
+              <button
+                type="button"
+                className="button button-quiet"
+                disabled={savingZona}
+                onClick={guardarZonaPredeterminada}
+                title="Guardar como zona predeterminada para mi ruta"
+              >
+                {savingZona ? "Guardando..." : "Fijar zona"}
+              </button>
+            ) : null}
+          </div>
+        </label>
+        <label>
+          Prioridad (últimos días)
+          <select value={diasVentana} onChange={(event) => setDiasVentana(event.target.value)}>
+            <option value="30">30 días</option>
+            <option value="45">45 días</option>
+            <option value="60">60 días</option>
+          </select>
+        </label>
+        <label>
+          Cliente (ordenado por volumen/monto)
           <select value={clienteId} onChange={(event) => setClienteId(event.target.value)}>
             <option value="">Elige un cliente</option>
             {(dia?.clientes ?? []).map((item) => (
               <option key={item.id} value={item.id}>
+                {item.es_top_cliente ? "★ TOP · " : item.etiqueta_prioridad ? `${item.etiqueta_prioridad} · ` : ""}
                 {item.nombre}
+                {Number(item.monto_promedio || 0) > 0 ? ` (Prom: ${lempiras(item.monto_promedio || 0)})` : ""}
               </option>
             ))}
           </select>
         </label>
       </form>
+      {(dia?.clientes ?? []).some((c) => Number(c.monto_ultimos_dias || 0) > 0) ? (
+        <section className="panel" style={{ marginBottom: "1rem", padding: "0.75rem 1rem" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.5rem", flexWrap: "wrap", gap: "0.5rem" }}>
+            <strong style={{ fontSize: "0.92rem" }}>
+              Clientes prioritarios {dia?.zona_activa ? `· Zona ${(dia?.zonas ?? []).find((z) => z.code === dia.zona_activa)?.name || dia.zona_activa}` : ""} (últimos {dia?.dias_ventana || diasVentana} días)
+            </strong>
+            <span className="muted" style={{ fontSize: "0.8rem" }}>Haz clic para seleccionar</span>
+          </div>
+          <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+            {(dia?.clientes ?? [])
+              .filter((c) => Number(c.monto_ultimos_dias || 0) > 0)
+              .slice(0, 8)
+              .map((c) => {
+                const selected = String(c.id) === clienteId
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => setClienteId(String(c.id))}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "0.45rem",
+                      padding: "0.4rem 0.7rem",
+                      borderRadius: "8px",
+                      border: selected ? "2px solid #0f766e" : c.es_top_cliente ? "1px solid #f59e0b" : "1px solid #cbd5e1",
+                      background: selected ? "#f0fdfa" : c.es_top_cliente ? "#fffbeb" : "#fff",
+                      cursor: "pointer",
+                      fontSize: "0.84rem",
+                      textAlign: "left",
+                    }}
+                  >
+                    {c.es_top_cliente ? (
+                      <span style={{ background: "#f59e0b", color: "#fff", fontWeight: 700, fontSize: "0.72rem", padding: "0.1rem 0.4rem", borderRadius: "999px" }}>
+                        Top cliente
+                      </span>
+                    ) : c.etiqueta_prioridad ? (
+                      <span style={{ background: "#e0f2fe", color: "#0369a1", fontWeight: 600, fontSize: "0.72rem", padding: "0.1rem 0.4rem", borderRadius: "999px" }}>
+                        {c.etiqueta_prioridad}
+                      </span>
+                    ) : null}
+                    <span style={{ fontWeight: 600 }}>{c.nombre}</span>
+                    <span className="muted" style={{ fontSize: "0.78rem" }}>
+                      Prom: {lempiras(c.monto_promedio || 0)} · {c.compras_ultimos_dias || 0} comp.
+                    </span>
+                  </button>
+                )
+              })}
+          </div>
+        </section>
+      ) : null}
       <div className={canSell && dia?.carga && !dia.regreso ? "users-layout" : "users-layout single"}>
         <section>
           <div className="table-wrap">

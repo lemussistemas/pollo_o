@@ -23,6 +23,7 @@ from .models import (
     SolicitudCarga,
     SolicitudCargaLinea,
     TipoMovimientoVehiculo,
+    Vehiculo,
 )
 from .services import agregar_linea
 
@@ -870,18 +871,19 @@ def estado_unico_vehiculo(vehiculo):
 def _devolver_inventario_carga(carga, usuario, nota_motivo):
     from bodega.models import Movimiento, TipoMovimiento
     from bodega.services import aplicar_movimiento
+    from facturacion.services import en_camion
 
+    vehiculo_nombre = (carga.vehiculo.nombre or f"Vehículo #{carga.vehiculo_id}").strip()
     for linea in carga.lineas.select_related("producto").all():
-        repartido = linea.repartos.aggregate(total=Sum("cantidad"))["total"] or Decimal("0")
-        restante = linea.cantidad - repartido
+        _despachado, _vendido, restante = en_camion(linea)
         if restante > Decimal("0"):
             mov = Movimiento.objects.create(
                 tipo=TipoMovimiento.RETORNO,
                 producto=linea.producto,
-                lote=linea.lote,
+                lote=linea.lote or "",
                 fecha_vencimiento=linea.fecha_vencimiento,
                 cantidad=restante,
-                nota=f"{carga.vehiculo.nombre} · {nota_motivo}"[:200],
+                nota=f"{vehiculo_nombre} · {nota_motivo}"[:200],
                 creado_por=usuario,
             )
             aplicar_movimiento(mov)
@@ -923,9 +925,9 @@ def decidir_salida_carga(*, carga, decision, usuario, motivo=""):
     carga.save(update_fields=["estado", "nota"])
     SolicitudCarga.objects.filter(carga=carga).update(
         estado=EstadoSolicitudCarga.RECHAZADA,
-        comentario_gerencia=motivo_limpio[:240],
-        revisado_por=usuario,
-        revisado_en=timezone.now(),
+        instrucciones_gerencia=motivo_limpio[:240],
+        aprobado_por=usuario,
+        aprobado_en=timezone.now(),
     )
     registrar_transicion(
         entidad="carga",
@@ -941,6 +943,8 @@ def decidir_salida_carga(*, carga, decision, usuario, motivo=""):
 
 @transaction.atomic
 def restablecer_vehiculo_disponible(*, vehiculo, usuario, motivo="Cancelación operativa por Gerencia"):
+    from .models import LiquidacionRuta, Retorno
+
     vehiculo = Vehiculo.objects.select_for_update().get(pk=vehiculo.pk)
     motivo_limpio = (motivo or "Cancelación operativa por Gerencia").strip()[:200]
 
@@ -956,20 +960,47 @@ def restablecer_vehiculo_disponible(*, vehiculo, usuario, motivo="Cancelación o
         )
     )
     for carga in cargas_abiertas:
-        estado_ant = carga.estado
-        _devolver_inventario_carga(carga, usuario, f"Restablecimiento Gerencia: {motivo_limpio}")
-        carga.estado = EstadoCarga.CANCELADA
-        carga.nota = f"{carga.nota} | Restablecida: {motivo_limpio}".strip(" |")[:200]
-        carga.save(update_fields=["estado", "nota"])
-        registrar_transicion(
-            entidad="carga",
-            entidad_id=carga.id,
-            estado_anterior=estado_ant,
-            estado_nuevo=EstadoCarga.CANCELADA,
-            usuario=usuario,
-            origen="web",
-            observaciones=f"Vehículo restablecido a Disponible por Gerencia: {motivo_limpio}",
-        )
+        estado_ant = carga.estado or ""
+        ya_descargada = Retorno.objects.filter(carga=carga).exists()
+        if ya_descargada:
+            carga.estado = EstadoCarga.CERRADA
+            carga.nota = f"{carga.nota or ''} | Liberada: {motivo_limpio}".strip(" |")[:200]
+            carga.save(update_fields=["estado", "nota"])
+            LiquidacionRuta.objects.filter(carga=carga, estado="pendiente_aprobacion").update(
+                estado="aprobada",
+                autorizado_por=usuario,
+                autorizado_en=timezone.now(),
+                motivo_gerencia=motivo_limpio[:240],
+            )
+            registrar_transicion(
+                entidad="carga",
+                entidad_id=carga.id,
+                estado_anterior=estado_ant,
+                estado_nuevo=EstadoCarga.CERRADA,
+                usuario=usuario,
+                origen="web",
+                observaciones=f"Vehículo descargado y chequeado liberado a Disponible por Gerencia: {motivo_limpio}",
+            )
+        else:
+            _devolver_inventario_carga(carga, usuario, f"Restablecimiento Gerencia: {motivo_limpio}")
+            carga.estado = EstadoCarga.CANCELADA
+            carga.nota = f"{carga.nota or ''} | Restablecida: {motivo_limpio}".strip(" |")[:200]
+            carga.save(update_fields=["estado", "nota"])
+            LiquidacionRuta.objects.filter(carga=carga, estado="pendiente_aprobacion").update(
+                estado="rechazada",
+                autorizado_por=usuario,
+                autorizado_en=timezone.now(),
+                motivo_gerencia=motivo_limpio[:240],
+            )
+            registrar_transicion(
+                entidad="carga",
+                entidad_id=carga.id,
+                estado_anterior=estado_ant,
+                estado_nuevo=EstadoCarga.CANCELADA,
+                usuario=usuario,
+                origen="web",
+                observaciones=f"Vehículo restablecido a Disponible por Gerencia: {motivo_limpio}",
+            )
 
     SolicitudCarga.objects.select_for_update().filter(
         vehiculo=vehiculo,
@@ -982,9 +1013,9 @@ def restablecer_vehiculo_disponible(*, vehiculo, usuario, motivo="Cancelación o
         ],
     ).update(
         estado=EstadoSolicitudCarga.CANCELADA,
-        comentario_gerencia=f"Restablecido a Disponible: {motivo_limpio}"[:240],
-        revisado_por=usuario,
-        revisado_en=timezone.now(),
+        instrucciones_gerencia=f"Restablecido a Disponible: {motivo_limpio}"[:240],
+        aprobado_por=usuario,
+        aprobado_en=timezone.now(),
     )
 
     EncargoGerencia.objects.select_for_update().filter(
@@ -992,7 +1023,7 @@ def restablecer_vehiculo_disponible(*, vehiculo, usuario, motivo="Cancelación o
         estado__in=[EstadoEncargo.RECIBIDO, EstadoEncargo.EN_EJECUCION],
     ).update(estado=EstadoEncargo.CANCELADO)
 
-    if vehiculo.en_mantenimiento:
+    if vehiculo.en_mantenimiento or vehiculo.motivo_mantenimiento or vehiculo.mantenimiento_desde is not None:
         vehiculo.en_mantenimiento = False
         vehiculo.motivo_mantenimiento = ""
         vehiculo.mantenimiento_desde = None

@@ -7,8 +7,9 @@ from django.utils import timezone
 
 
 class TipoUbicacion(models.TextChoices):
-    BODEGA_PRINCIPAL = "bodega_principal", "Bodega Principal"
+    BODEGA_PRINCIPAL = "bodega_principal", "Bodega Normal"
     CUARTO_FRIO = "cuarto_frio", "Cuarto Frío"
+    BODEGA_SECA = "bodega_seca", "Bodega Seca"
     PUNTO_VENTA = "punto_venta", "Punto de Venta (POS)"
     VEHICULO = "vehiculo", "Vehículo"
 
@@ -541,3 +542,117 @@ class JornadaBodega(models.Model):
 
     def __str__(self):
         return f"Jornada Bodega {self.fecha:%Y-%m-%d} ({self.estado})"
+
+
+class StockBodega(models.Model):
+    producto = models.ForeignKey(
+        "productos.Producto",
+        verbose_name="producto",
+        related_name="stocks_bodega",
+        on_delete=models.CASCADE,
+    )
+    ubicacion = models.ForeignKey(
+        Ubicacion,
+        verbose_name="bodega / ubicación",
+        related_name="stocks_bodega",
+        on_delete=models.CASCADE,
+    )
+    stock_minimo = models.DecimalField("stock mínimo", max_digits=14, decimal_places=3, default=0)
+    actualizado_en = models.DateTimeField("actualizado en", auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["producto", "ubicacion"],
+                name="unique_stock_bodega_producto_ubicacion",
+            ),
+        ]
+        ordering = ["ubicacion__nombre", "producto__nombre"]
+        verbose_name = "stock mínimo por bodega"
+        verbose_name_plural = "stocks mínimos por bodega"
+
+    def __str__(self):
+        return f"{self.producto} @ {self.ubicacion} (mín. {self.stock_minimo})"
+
+
+class AlertaStockMinimo(models.Model):
+    producto = models.ForeignKey(
+        "productos.Producto",
+        verbose_name="producto",
+        related_name="alertas_stock_minimo",
+        on_delete=models.CASCADE,
+    )
+    ubicacion = models.ForeignKey(
+        Ubicacion,
+        verbose_name="bodega / ubicación",
+        related_name="alertas_stock_minimo",
+        on_delete=models.CASCADE,
+    )
+    existencia_actual = models.DecimalField("existencia actual", max_digits=14, decimal_places=3, default=0)
+    stock_minimo = models.DecimalField("stock mínimo", max_digits=14, decimal_places=3, default=0)
+    origen = models.CharField("origen", max_length=32, blank=True, default="")
+    referencia = models.CharField("referencia", max_length=80, blank=True, default="")
+    mensaje = models.CharField("mensaje", max_length=255)
+    resuelta = models.BooleanField("resuelta", default=False)
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+    resuelta_en = models.DateTimeField("resuelta en", null=True, blank=True)
+
+    class Meta:
+        ordering = ["-creado_en", "-id"]
+        verbose_name = "alerta de stock mínimo"
+        verbose_name_plural = "alertas de stock mínimo"
+
+    def __str__(self):
+        return self.mensaje
+
+
+class ManifiestoBodegaSeca(models.Model):
+    numero_manifiesto = models.CharField("número de manifiesto", max_length=60, unique=True)
+    fecha = models.DateField("fecha", default=timezone.localdate)
+    proveedor_origen = models.CharField("proveedor / origen", max_length=160)
+    ubicacion = models.ForeignKey(
+        Ubicacion,
+        verbose_name="bodega",
+        on_delete=models.PROTECT,
+        related_name="manifiestos_seca",
+    )
+    nota = models.CharField("nota", max_length=255, blank=True, default="")
+    creado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="manifiestos_seca_registrados",
+    )
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+
+    class Meta:
+        ordering = ["-fecha", "-id"]
+        verbose_name = "manifiesto de bodega seca"
+        verbose_name_plural = "manifiestos de bodega seca"
+
+    def save(self, *args, **kwargs):
+        self.numero_manifiesto = (self.numero_manifiesto or "").strip()
+        self.proveedor_origen = (self.proveedor_origen or "").strip()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"Manifiesto {self.numero_manifiesto} · {self.proveedor_origen}"
+
+
+class ManifiestoBodegaSecaLinea(models.Model):
+    manifiesto = models.ForeignKey(
+        ManifiestoBodegaSeca,
+        related_name="lineas",
+        on_delete=models.CASCADE,
+    )
+    producto = models.ForeignKey("productos.Producto", on_delete=models.PROTECT)
+    cantidad = models.DecimalField("cantidad", max_digits=14, decimal_places=3)
+    costo_unitario = models.DecimalField("costo unitario", max_digits=12, decimal_places=4, default=0)
+    lote = models.CharField("lote", max_length=40, blank=True, default="")
+    fecha_vencimiento = models.DateField("vencimiento", null=True, blank=True)
+
+    class Meta:
+        ordering = ["id"]
+        verbose_name = "línea de manifiesto de bodega seca"
+        verbose_name_plural = "líneas de manifiesto de bodega seca"

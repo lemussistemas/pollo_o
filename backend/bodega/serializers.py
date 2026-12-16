@@ -5,7 +5,16 @@ from rest_framework import serializers
 
 from productos.models import Producto
 
-from .models import Existencia, Movimiento, TipoMovimiento
+from .models import (
+    AlertaStockMinimo,
+    Existencia,
+    ManifiestoBodegaSeca,
+    ManifiestoBodegaSecaLinea,
+    Movimiento,
+    StockBodega,
+    TipoMovimiento,
+    Ubicacion,
+)
 
 
 class ExistenciaSerializer(serializers.ModelSerializer):
@@ -14,8 +23,10 @@ class ExistenciaSerializer(serializers.ModelSerializer):
     unidad = serializers.CharField(source="producto.unidad", read_only=True)
     unidad_label = serializers.CharField(source="producto.get_unidad_display", read_only=True)
     ubicacion_id = serializers.IntegerField(read_only=True)
-    ubicacion_nombre = serializers.CharField(source="ubicacion.nombre", read_only=True, default="Bodega Principal")
+    ubicacion_nombre = serializers.CharField(source="ubicacion.nombre", read_only=True, default="Bodega Normal")
     ubicacion_tipo = serializers.CharField(source="ubicacion.tipo", read_only=True, default="bodega_principal")
+    stock_minimo = serializers.SerializerMethodField()
+    bajo_stock_minimo = serializers.SerializerMethodField()
 
     class Meta:
         model = Existencia
@@ -33,13 +44,44 @@ class ExistenciaSerializer(serializers.ModelSerializer):
             "fecha_vencimiento",
             "codigo_barra",
             "cantidad",
+            "stock_minimo",
+            "bajo_stock_minimo",
         ]
+
+    def _stock_minimo_val(self, obj):
+        stock_map = self.context.get("stock_minimo_map")
+        if stock_map is not None:
+            val = stock_map.get((obj.producto_id, obj.ubicacion_id))
+            if val is not None:
+                return val
+        else:
+            sb = StockBodega.objects.filter(producto_id=obj.producto_id, ubicacion_id=obj.ubicacion_id).first()
+            if sb is not None:
+                return sb.stock_minimo
+        return obj.producto.minima or Decimal("0.000")
+
+    def get_stock_minimo(self, obj):
+        return f"{self._stock_minimo_val(obj):.3f}"
+
+    def get_bajo_stock_minimo(self, obj):
+        minimo = self._stock_minimo_val(obj)
+        if minimo <= Decimal("0"):
+            return False
+        total_map = self.context.get("total_ubicacion_map")
+        if total_map is not None:
+            total = total_map.get((obj.producto_id, obj.ubicacion_id), obj.cantidad)
+        else:
+            total = obj.cantidad
+        return total <= minimo
 
 
 class MovimientoSerializer(serializers.ModelSerializer):
     producto_nombre = serializers.CharField(source="producto.nombre", read_only=True)
     unidad_label = serializers.CharField(source="producto.get_unidad_display", read_only=True)
     tipo_label = serializers.CharField(source="get_tipo_display", read_only=True)
+    ubicacion_id = serializers.IntegerField(read_only=True)
+    ubicacion_nombre = serializers.CharField(source="ubicacion.nombre", read_only=True, default="Bodega Normal")
+    ubicacion_tipo = serializers.CharField(source="ubicacion.tipo", read_only=True, default="bodega_principal")
     creado_por_nombre = serializers.SerializerMethodField()
 
     class Meta:
@@ -48,6 +90,9 @@ class MovimientoSerializer(serializers.ModelSerializer):
             "id",
             "tipo",
             "tipo_label",
+            "ubicacion_id",
+            "ubicacion_nombre",
+            "ubicacion_tipo",
             "producto",
             "producto_nombre",
             "unidad_label",
@@ -72,10 +117,16 @@ class MovimientoWriteSerializer(serializers.ModelSerializer):
         source="producto",
         queryset=Producto.objects.filter(activo=True),
     )
+    ubicacion_id = serializers.PrimaryKeyRelatedField(
+        source="ubicacion",
+        queryset=Ubicacion.objects.filter(activa=True),
+        required=False,
+        allow_null=True,
+    )
 
     class Meta:
         model = Movimiento
-        fields = ["tipo", "producto_id", "lote", "fecha_vencimiento", "codigo_barra", "cantidad", "nota"]
+        fields = ["tipo", "ubicacion_id", "producto_id", "lote", "fecha_vencimiento", "codigo_barra", "cantidad", "nota"]
         extra_kwargs = {
             "lote": {"required": False, "allow_blank": True},
             "fecha_vencimiento": {"required": False, "allow_null": True},
@@ -114,3 +165,97 @@ class MovimientoWriteSerializer(serializers.ModelSerializer):
         attrs["fecha_vencimiento"] = fecha
         attrs["codigo_barra"] = codigo_barra
         return attrs
+
+
+class StockBodegaSerializer(serializers.ModelSerializer):
+    producto_nombre = serializers.CharField(source="producto.nombre", read_only=True)
+    producto_codigo = serializers.CharField(source="producto.codigo", read_only=True)
+    ubicacion_nombre = serializers.CharField(source="ubicacion.nombre", read_only=True)
+    ubicacion_tipo = serializers.CharField(source="ubicacion.tipo", read_only=True)
+
+    class Meta:
+        model = StockBodega
+        fields = [
+            "id",
+            "producto",
+            "producto_nombre",
+            "producto_codigo",
+            "ubicacion",
+            "ubicacion_nombre",
+            "ubicacion_tipo",
+            "stock_minimo",
+            "actualizado_en",
+        ]
+
+
+class ManifiestoBodegaSecaLineaSerializer(serializers.ModelSerializer):
+    producto_nombre = serializers.CharField(source="producto.nombre", read_only=True)
+    producto_codigo = serializers.CharField(source="producto.codigo", read_only=True)
+    unidad_label = serializers.CharField(source="producto.get_unidad_display", read_only=True)
+
+    class Meta:
+        model = ManifiestoBodegaSecaLinea
+        fields = [
+            "id",
+            "producto",
+            "producto_nombre",
+            "producto_codigo",
+            "unidad_label",
+            "cantidad",
+            "costo_unitario",
+            "lote",
+            "fecha_vencimiento",
+        ]
+
+
+class ManifiestoBodegaSecaSerializer(serializers.ModelSerializer):
+    ubicacion_nombre = serializers.CharField(source="ubicacion.nombre", read_only=True)
+    creado_por_nombre = serializers.SerializerMethodField()
+    lineas = ManifiestoBodegaSecaLineaSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = ManifiestoBodegaSeca
+        fields = [
+            "id",
+            "numero_manifiesto",
+            "fecha",
+            "proveedor_origen",
+            "ubicacion",
+            "ubicacion_nombre",
+            "nota",
+            "creado_por_nombre",
+            "creado_en",
+            "lineas",
+        ]
+
+    def get_creado_por_nombre(self, obj):
+        user = obj.creado_por
+        if user is None:
+            return ""
+        return user.get_full_name().strip() or user.username
+
+
+class AlertaStockMinimoSerializer(serializers.ModelSerializer):
+    producto_nombre = serializers.CharField(source="producto.nombre", read_only=True)
+    producto_codigo = serializers.CharField(source="producto.codigo", read_only=True)
+    ubicacion_nombre = serializers.CharField(source="ubicacion.nombre", read_only=True)
+    ubicacion_tipo = serializers.CharField(source="ubicacion.tipo", read_only=True)
+
+    class Meta:
+        model = AlertaStockMinimo
+        fields = [
+            "id",
+            "producto",
+            "producto_nombre",
+            "producto_codigo",
+            "ubicacion",
+            "ubicacion_nombre",
+            "ubicacion_tipo",
+            "existencia_actual",
+            "stock_minimo",
+            "origen",
+            "referencia",
+            "mensaje",
+            "resuelta",
+            "creado_en",
+        ]

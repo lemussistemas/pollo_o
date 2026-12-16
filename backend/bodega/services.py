@@ -6,6 +6,8 @@ from django.db import OperationalError, transaction
 from django.db.models import F, Q, Sum
 from django.utils import timezone
 
+from accounts.audit import registrar_auditoria
+
 from .kardex import (
     _d2,
     costo_vigente_producto,
@@ -14,10 +16,12 @@ from .kardex import (
     registrar_kardex_traslado,
 )
 from .models import (
+    AlertaStockMinimo,
     EstadoJornadaBodega,
     Existencia,
     JornadaBodega,
     Movimiento,
+    StockBodega,
     TipoKardex,
     TipoMovimiento,
     TipoUbicacion,
@@ -43,9 +47,92 @@ def exigir_bodega_abierta(accion="introducir o sacar productos"):
 def ubicacion_default():
     ub, _ = Ubicacion.objects.get_or_create(
         codigo="bodega-principal",
-        defaults={"nombre": "Bodega Principal", "tipo": TipoUbicacion.BODEGA_PRINCIPAL},
+        defaults={"nombre": "Bodega Normal", "tipo": TipoUbicacion.BODEGA_PRINCIPAL, "activa": True},
     )
     return ub
+
+
+def ubicacion_cuarto_frio():
+    ub, _ = Ubicacion.objects.get_or_create(
+        codigo="cuarto-frio",
+        defaults={"nombre": "Cuarto Frío", "tipo": TipoUbicacion.CUARTO_FRIO, "activa": True},
+    )
+    return ub
+
+
+def ubicacion_bodega_seca():
+    ub, _ = Ubicacion.objects.get_or_create(
+        codigo="bodega-seca",
+        defaults={"nombre": "Bodega Seca", "tipo": TipoUbicacion.BODEGA_SECA, "activa": True},
+    )
+    return ub
+
+
+def asegurar_tres_bodegas():
+    return [ubicacion_default(), ubicacion_cuarto_frio(), ubicacion_bodega_seca()]
+
+
+def es_cliente_pollolandia(cliente) -> bool:
+    if cliente is None:
+        return False
+    nombre = (getattr(cliente, "nombre", "") or "").strip().lower()
+    return "pollolandia" in nombre
+
+
+def verificar_stock_minimo(producto, ubicacion, *, origen="", referencia="", usuario=None):
+    """Evalúa existencia <= stock_minimo por producto y bodega; genera o resuelve alerta a Gerencia."""
+    if producto is None or ubicacion is None:
+        return None
+    sb = StockBodega.objects.filter(producto=producto, ubicacion=ubicacion).first()
+    stock_min = sb.stock_minimo if sb is not None else (producto.minima or Decimal("0.000"))
+    if stock_min <= Decimal("0"):
+        return None
+
+    existencia_actual = (
+        Existencia.objects.filter(producto=producto, ubicacion=ubicacion).aggregate(t=Sum("cantidad"))["t"]
+        or Decimal("0.000")
+    )
+    abierta = AlertaStockMinimo.objects.filter(producto=producto, ubicacion=ubicacion, resuelta=False).first()
+
+    if existencia_actual <= stock_min:
+        mensaje = (
+            f"Stock crítico en {ubicacion.nombre}: {producto.nombre} "
+            f"(existencia {existencia_actual:.3f} <= mínimo {stock_min:.3f})."
+        )[:255]
+        if abierta is not None:
+            abierta.existencia_actual = existencia_actual
+            abierta.stock_minimo = stock_min
+            abierta.origen = (origen or abierta.origen)[:32]
+            abierta.referencia = (referencia or abierta.referencia)[:80]
+            abierta.mensaje = mensaje
+            abierta.save(update_fields=["existencia_actual", "stock_minimo", "origen", "referencia", "mensaje"])
+            alerta = abierta
+        else:
+            alerta = AlertaStockMinimo.objects.create(
+                producto=producto,
+                ubicacion=ubicacion,
+                existencia_actual=existencia_actual,
+                stock_minimo=stock_min,
+                origen=(origen or "")[:32],
+                referencia=(referencia or "")[:80],
+                mensaje=mensaje,
+            )
+            registrar_auditoria(
+                usuario=usuario,
+                modulo="BODEGA",
+                accion="ALERTA_STOCK_MINIMO",
+                detalle=mensaje,
+                referencia=referencia or (producto.codigo or f"PROD-{producto.id}"),
+                origen="WEB",
+            )
+        return alerta
+
+    if abierta is not None:
+        abierta.existencia_actual = existencia_actual
+        abierta.resuelta = True
+        abierta.resuelta_en = timezone.now()
+        abierta.save(update_fields=["existencia_actual", "resuelta", "resuelta_en"])
+    return None
 
 
 def run_with_sqlite_retry(fn, *args, max_attempts=5, **kwargs):
@@ -210,6 +297,13 @@ def aplicar_movimiento(
             movimiento.costo_total = _d2(movimiento.cantidad * movimiento.costo_unitario)
             movimiento.save(update_fields=["costo_total"])
 
+    verificar_stock_minimo(
+        movimiento.producto,
+        movimiento.ubicacion,
+        origen=movimiento.tipo,
+        referencia=documento or (f"MOV-{movimiento.id:05d}" if movimiento.pk else ""),
+        usuario=movimiento.creado_por,
+    )
     return existencia
 
 
@@ -308,5 +402,19 @@ def _trasladar_ubicacion_atomic(*, existencia_id, cantidad, ubicacion_destino, u
         fallback_global_qty=prev_global_qty,
         fallback_orig_qty=prev_orig_qty,
         fallback_dest_qty=prev_dest_qty,
+    )
+    verificar_stock_minimo(
+        origen.producto,
+        ub_origen,
+        origen="traslado",
+        referencia=doc_ref,
+        usuario=usuario,
+    )
+    verificar_stock_minimo(
+        origen.producto,
+        ubicacion_destino,
+        origen="traslado",
+        referencia=doc_ref,
+        usuario=usuario,
     )
     return origen, destino, mov_salida, mov_entrada
