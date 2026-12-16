@@ -629,3 +629,234 @@ class DevolucionClienteLinea(TransactionalModelMixin):
         ordering = ["id"]
         verbose_name = "línea de devolución de cliente"
         verbose_name_plural = "líneas de devolución de cliente"
+
+
+class CategoriaGastoCajaChica(models.TextChoices):
+    COMBUSTIBLE = "combustible", "Combustible y lubricantes"
+    PAPELERIA = "papeleria", "Papelería y útiles de oficina"
+    LIMPIEZA = "limpieza", "Limpieza y aseo"
+    VIATICOS = "viaticos", "Viáticos y alimentación"
+    MANTENIMIENTO = "mantenimiento", "Mantenimiento y reparaciones"
+    SERVICIOS_BASICOS = "servicios_basicos", "Servicios básicos"
+    OTROS = "otros", "Otros gastos generales"
+
+
+class EstadoReposicionCajaChica(models.TextChoices):
+    PENDIENTE = "pendiente", "Pendiente de aprobación"
+    APROBADA = "aprobada", "Aprobada y contabilizada"
+    RECHAZADA = "rechazada", "Rechazada"
+
+
+class FondoCajaChica(models.Model):
+    nombre = models.CharField("nombre", max_length=120)
+    responsable = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        related_name="fondos_caja_chica",
+        on_delete=models.PROTECT,
+    )
+    monto_fijo = models.DecimalField("monto fijo", max_digits=14, decimal_places=2)
+    saldo_actual = models.DecimalField("saldo actual", max_digits=14, decimal_places=2)
+    cuenta_contable = models.ForeignKey(
+        "libros.CuentaContable",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="fondos_caja_chica",
+    )
+    activo = models.BooleanField("activo", default=True)
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+    actualizado_en = models.DateTimeField("actualizado en", auto_now=True)
+
+    class Meta:
+        ordering = ["-activo", "nombre", "id"]
+        verbose_name = "fondo de caja chica"
+        verbose_name_plural = "fondos de caja chica"
+
+    def __str__(self):
+        return f"{self.nombre} (L {self.saldo_actual:.2f} / L {self.monto_fijo:.2f})"
+
+
+class ReposicionCajaChica(TransactionalModelMixin):
+    codigo = models.CharField("código", max_length=24, unique=True, blank=True)
+    fondo = models.ForeignKey(FondoCajaChica, related_name="reposiciones", on_delete=models.PROTECT)
+    fecha = models.DateField("fecha", default=timezone.localdate)
+    monto_repuesto = models.DecimalField("monto repuesto", max_digits=14, decimal_places=2)
+    banco_origen = models.CharField(
+        "banco de origen",
+        max_length=40,
+        choices=BancoHonduras.choices,
+        blank=True,
+        default="",
+    )
+    estado = models.CharField(
+        "estado",
+        max_length=20,
+        choices=EstadoReposicionCajaChica.choices,
+        default=EstadoReposicionCajaChica.PENDIENTE,
+    )
+    solicitado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="reposiciones_caja_chica_solicitadas",
+    )
+    aprobado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="reposiciones_caja_chica_aprobadas",
+    )
+    aprobado_en = models.DateTimeField("aprobado en", null=True, blank=True)
+    partida_contable = models.ForeignKey(
+        "libros.PartidaContable",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="reposiciones_caja_chica",
+    )
+    observacion = models.TextField("observación", blank=True, default="")
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+
+    class Meta:
+        ordering = ["-fecha", "-id"]
+        verbose_name = "reposición de caja chica"
+        verbose_name_plural = "reposiciones de caja chica"
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        if not self.codigo:
+            self.codigo = f"RCC-{self.pk:05d}"
+            super().save(update_fields=["codigo"])
+
+    def __str__(self):
+        return f"{self.codigo or self.pk} · {self.fondo.nombre} (L {self.monto_repuesto:.2f})"
+
+
+class EgresoCajaChica(TransactionalModelMixin):
+    fondo = models.ForeignKey(FondoCajaChica, related_name="egresos", on_delete=models.PROTECT)
+    fecha = models.DateField("fecha", default=timezone.localdate)
+    concepto = models.CharField("concepto", max_length=200)
+    monto = models.DecimalField("monto", max_digits=14, decimal_places=2)
+    comprobante_ref = models.CharField("comprobante / referencia", max_length=80, blank=True, default="")
+    categoria_gasto = models.CharField(
+        "categoría de gasto",
+        max_length=32,
+        choices=CategoriaGastoCajaChica.choices,
+        default=CategoriaGastoCajaChica.OTROS,
+    )
+    registrado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="egresos_caja_chica",
+    )
+    repuesto = models.BooleanField("repuesto", default=False)
+    reposicion = models.ForeignKey(
+        ReposicionCajaChica,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="egresos_cubiertos",
+    )
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+
+    class Meta:
+        ordering = ["-fecha", "-id"]
+        verbose_name = "egreso de caja chica"
+        verbose_name_plural = "egresos de caja chica"
+
+    def __str__(self):
+        return f"{self.fecha} · {self.concepto} (L {self.monto:.2f})"
+
+
+class EstadoExtractoBancario(models.TextChoices):
+    ABIERTO = "abierto", "Abierto"
+    CONCILIADO = "conciliado", "Conciliado"
+
+
+class TipoMovimientoExtracto(models.TextChoices):
+    CREDITO = "credito", "Crédito (Ingreso)"
+    DEBITO = "debito", "Débito (Egreso)"
+
+
+class ExtractoBancario(TransactionalModelMixin):
+    banco = models.CharField("banco", max_length=40, choices=BancoHonduras.choices)
+    periodo_mes = models.PositiveSmallIntegerField("mes del periodo")
+    periodo_anio = models.PositiveSmallIntegerField("año del periodo")
+    saldo_inicial_banco = models.DecimalField("saldo inicial banco", max_digits=14, decimal_places=2, default=0)
+    saldo_final_banco = models.DecimalField("saldo final banco", max_digits=14, decimal_places=2, default=0)
+    estado = models.CharField(
+        "estado",
+        max_length=20,
+        choices=EstadoExtractoBancario.choices,
+        default=EstadoExtractoBancario.ABIERTO,
+    )
+    nombre_archivo = models.CharField("archivo importado", max_length=200, blank=True, default="")
+    creado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="extractos_bancarios_creados",
+    )
+    cerrado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="extractos_bancarios_cerrados",
+    )
+    cerrado_en = models.DateTimeField("cerrado en", null=True, blank=True)
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+
+    class Meta:
+        ordering = ["-periodo_anio", "-periodo_mes", "-id"]
+        verbose_name = "extracto bancario"
+        verbose_name_plural = "extractos bancarios"
+
+    def __str__(self):
+        return f"{self.get_banco_display()} {self.periodo_mes:02d}/{self.periodo_anio}"
+
+
+class LineaExtractoBancario(TransactionalModelMixin):
+    extracto = models.ForeignKey(ExtractoBancario, related_name="lineas", on_delete=models.CASCADE)
+    fecha = models.DateField("fecha")
+    descripcion = models.CharField("descripción", max_length=255)
+    referencia = models.CharField("referencia", max_length=100, blank=True, default="")
+    monto = models.DecimalField("monto", max_digits=14, decimal_places=2)
+    tipo = models.CharField("tipo", max_length=16, choices=TipoMovimientoExtracto.choices)
+    conciliado = models.BooleanField("conciliado", default=False)
+    pago_vinculado = models.ForeignKey(
+        Pago,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="lineas_extracto",
+    )
+    pago_proveedor_vinculado = models.ForeignKey(
+        "bodega.PagoProveedor",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="lineas_extracto",
+    )
+    nota_conciliacion = models.CharField("nota de conciliación", max_length=200, blank=True, default="")
+    conciliado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="lineas_extracto_conciliadas",
+    )
+    conciliado_en = models.DateTimeField("conciliado en", null=True, blank=True)
+
+    class Meta:
+        ordering = ["fecha", "id"]
+        verbose_name = "línea de extracto bancario"
+        verbose_name_plural = "líneas de extracto bancario"
+
+    def __str__(self):
+        return f"{self.fecha} · {self.tipo} L {self.monto:.2f}"

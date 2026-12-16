@@ -4,6 +4,8 @@ import type { FormEvent } from "react"
 import { ApiError, api } from "../api.ts"
 import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
 import { useAuth } from "../auth/useAuth.ts"
+import { CajaChicaPanel } from "../components/CajaChicaPanel.tsx"
+import { ConciliacionBancariaPanel } from "../components/ConciliacionBancariaPanel.tsx"
 import { VouchersBancosPanel } from "../components/VouchersBancosPanel.tsx"
 import { BANCOS_HONDURAS, TIPOS_PAGO_BANCO } from "../constants/bancos.ts"
 import { formatMoneyBlur, sanitizeMoneyInput } from "../money.ts"
@@ -113,7 +115,7 @@ export function CashPage() {
   const canOperateCaja = can("caja.operar", "operate")
   const isGerenciaOrContabilidad = roleCode === "admin" || roleCode === "gerencia" || roleCode === "contador"
 
-  const [tab, setTab] = useState<"caja" | "cxc">("caja")
+  const [tab, setTab] = useState<"caja" | "cxc" | "caja_chica" | "conciliacion">("caja")
   const [caja, setCaja] = useState<CajaPayload | null>(null)
   const [cxc, setCxc] = useState<CxCPayload | null>(null)
   const [error, setError] = useState("")
@@ -494,12 +496,26 @@ export function CashPage() {
         </div>
       </section>
 
-      <div className="tabs-bar" style={{ marginBottom: "1rem" }}>
+      <div className="tabs-bar" style={{ marginBottom: "1rem", flexWrap: "wrap" }}>
         <button type="button" className={tab === "caja" ? "tab-btn tab-active" : "tab-btn"} onClick={() => setTab("caja")}>
           Caja y Billetes ({caja?.turnos.length ?? 0})
         </button>
         <button type="button" className={tab === "cxc" ? "tab-btn tab-active" : "tab-btn"} onClick={() => setTab("cxc")}>
           Cuentas por Cobrar ({cxc?.cuentas.length ?? 0})
+        </button>
+        <button
+          type="button"
+          className={tab === "caja_chica" ? "tab-btn tab-active" : "tab-btn"}
+          onClick={() => setTab("caja_chica")}
+        >
+          Caja Chica
+        </button>
+        <button
+          type="button"
+          className={tab === "conciliacion" ? "tab-btn tab-active" : "tab-btn"}
+          onClick={() => setTab("conciliacion")}
+        >
+          Conciliación Bancaria
         </button>
       </div>
 
@@ -812,6 +828,10 @@ export function CashPage() {
           </div>
         </section>
       ) : null}
+
+      {tab === "caja_chica" ? <CajaChicaPanel /> : null}
+
+      {tab === "conciliacion" ? <ConciliacionBancariaPanel /> : null}
 
       {/* Modal bloqueante: Abrir turno de caja con desglose de billetes */}
       {showOpenModal && caja ? (

@@ -32,6 +32,7 @@ CATALOGO_BASE_HONDURAS = [
     ("1101", "Caja y Efectivo", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, False, "11", 3),
     ("1101.01", "Caja General", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, True, "1101", 4),
     ("1101.02", "Cajas Puntos de Venta", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, True, "1101", 4),
+    ("1101.03", "Caja Chica (Fondo Fijo)", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, True, "1101", 4),
     ("1102", "Bancos", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, False, "11", 3),
     ("1102.01", "Banco Atlántida", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, True, "1102", 4),
     ("1102.02", "Banco de Occidente", TipoCuenta.ACTIVO, NaturalezaCuenta.DEUDORA, True, "1102", 4),
@@ -74,6 +75,12 @@ CATALOGO_BASE_HONDURAS = [
     ("61", "Gastos Operativos", TipoCuenta.GASTOS, NaturalezaCuenta.DEUDORA, False, "6", 2),
     ("6101.01", "Mermas y Faltantes", TipoCuenta.GASTOS, NaturalezaCuenta.DEUDORA, True, "61", 3),
     ("6102.01", "Gastos Generales y Depreciaciones", TipoCuenta.GASTOS, NaturalezaCuenta.DEUDORA, True, "61", 3),
+    ("6102.02", "Combustibles y Lubricantes", TipoCuenta.GASTOS, NaturalezaCuenta.DEUDORA, True, "61", 3),
+    ("6102.03", "Papelería y Útiles de Oficina", TipoCuenta.GASTOS, NaturalezaCuenta.DEUDORA, True, "61", 3),
+    ("6102.04", "Limpieza y Aseo", TipoCuenta.GASTOS, NaturalezaCuenta.DEUDORA, True, "61", 3),
+    ("6102.05", "Viáticos y Alimentación", TipoCuenta.GASTOS, NaturalezaCuenta.DEUDORA, True, "61", 3),
+    ("6102.06", "Mantenimiento y Reparaciones", TipoCuenta.GASTOS, NaturalezaCuenta.DEUDORA, True, "61", 3),
+    ("6102.07", "Servicios Básicos", TipoCuenta.GASTOS, NaturalezaCuenta.DEUDORA, True, "61", 3),
 ]
 
 
@@ -1087,5 +1094,92 @@ def contabilizar_devolucion_cliente(
         origen_evento=f"devolucion_cliente_{decision}",
         origen_objeto=devolucion,
         clave_unica=f"devolucion_cliente:{devolucion.pk}",
+        validar_periodo=False,
+    )
+
+
+CUENTA_GASTO_CAJA_CHICA_MAP = {
+    "combustible": "6102.02",
+    "papeleria": "6102.03",
+    "limpieza": "6102.04",
+    "viaticos": "6102.05",
+    "mantenimiento": "6102.06",
+    "servicios_basicos": "6102.07",
+    "otros": "6102.01",
+}
+
+
+def contabilizar_reposicion_caja_chica(reposicion, egresos, usuario=None):
+    """Genera la partida contable automática balanceada para una reposición de caja chica."""
+    seed_catalogo_y_reglas()
+
+    totales_por_categoria = {}
+    for egreso in egresos:
+        monto = _d2(egreso.monto)
+        if monto <= ZERO:
+            continue
+        cat = egreso.categoria_gasto or "otros"
+        totales_por_categoria[cat] = totales_por_categoria.get(cat, ZERO) + monto
+
+    if not totales_por_categoria:
+        return None
+
+    lineas = []
+    total_general = ZERO
+    cat_labels = dict(egresos[0]._meta.get_field("categoria_gasto").choices) if egresos else {}
+
+    for cat, subtotal in totales_por_categoria.items():
+        subtotal = _d2(subtotal)
+        if subtotal <= ZERO:
+            continue
+        codigo_cta = CUENTA_GASTO_CAJA_CHICA_MAP.get(cat, "6102.01")
+        cuenta_gasto = (
+            CuentaContable.objects.filter(codigo=codigo_cta, activo=True, es_movimiento=True).first()
+            or CuentaContable.objects.filter(codigo="6102.01", activo=True, es_movimiento=True).first()
+        )
+        if cuenta_gasto is None:
+            raise ValidationError({"cuenta": f"No se encontró la cuenta de gasto {codigo_cta} en el catálogo contable."})
+        etiqueta = cat_labels.get(cat, cat)
+        lineas.append(
+            {
+                "cuenta": cuenta_gasto,
+                "descripcion": f"Gastos caja chica ({etiqueta}) · {reposicion.codigo}",
+                "debe": subtotal,
+                "haber": ZERO,
+            }
+        )
+        total_general += subtotal
+
+    banco_origen = (reposicion.banco_origen or "").strip()
+    if banco_origen:
+        cuenta_origen = _cuenta_haber_regla(_clave_banco("COMPRA_BANCO", banco_origen))
+        origen_desc = f"Reposición caja chica desde {reposicion.get_banco_origen_display()}"
+    else:
+        cuenta_origen = _cuenta_haber_regla("COMPRA_CONTADO_EFECTIVO")
+        origen_desc = "Reposición caja chica desde Caja General"
+
+    if cuenta_origen is None:
+        raise ValidationError({"cuenta": "No se encontró la cuenta contable de origen (Banco o Caja General)."})
+
+    lineas.append(
+        {
+            "cuenta": cuenta_origen,
+            "descripcion": f"{origen_desc} · {reposicion.codigo}",
+            "debe": ZERO,
+            "haber": _d2(total_general),
+        }
+    )
+
+    return crear_partida_contable(
+        fecha=reposicion.fecha or timezone.localdate(),
+        tipo=TipoPartida.AUTOMATICA,
+        concepto=f"Reposición Caja Chica {reposicion.codigo} · {reposicion.fondo.nombre}",
+        lineas=lineas,
+        usuario=usuario or reposicion.aprobado_por,
+        referencia=reposicion.codigo,
+        origen_modulo="facturacion",
+        origen_evento="reposicion_caja_chica",
+        origen_objeto=reposicion,
+        clave_unica=f"reposicion_caja_chica:{reposicion.pk}",
         validar_periodo=False,
     )

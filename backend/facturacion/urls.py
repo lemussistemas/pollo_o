@@ -1,5 +1,13 @@
 from django.urls import path
 
+from .caja_chica_views import (
+    CajaChicaResumenView,
+    EgresoCajaChicaCreateView,
+    FondoCajaChicaCreateView,
+    ReposicionCajaChicaAprobarView,
+    ReposicionCajaChicaCreateView,
+    ReposicionCajaChicaRechazarView,
+)
 from .caja_cxc_views import (
     CajaAlertasView,
     CxCListView,
@@ -12,6 +20,14 @@ from .caja_cxc_views import (
     UmbralDenominacionView,
     VouchersClientesView,
     VouchersProveedoresView,
+)
+from .conciliacion_views import (
+    ExtractoAutoConciliarView,
+    ExtractoBancarioDetailView,
+    ExtractoBancarioListCreateView,
+    ExtractoCerrarView,
+    ExtractoPrevisualizarView,
+    LineaExtractoConciliarView,
 )
 from .devoluciones_views import DevolucionClienteDecidirView, DevolucionClienteListCreateView
 from .reports import ReporteVentasCategoriasExcelView, ReporteVentasCategoriasView
@@ -53,6 +69,19 @@ urlpatterns = [
     path("caja/vouchers-clientes/<int:pago_id>/", VouchersClientesView.as_view(), name="caja-vouchers-clientes-detail"),
     path("caja/vouchers-proveedores/", VouchersProveedoresView.as_view(), name="caja-vouchers-proveedores"),
     path("caja/vouchers-proveedores/<int:pago_id>/", VouchersProveedoresView.as_view(), name="caja-vouchers-proveedores-detail"),
+    path("caja/caja-chica/", CajaChicaResumenView.as_view(), name="caja-chica-resumen"),
+    path("caja/caja-chica/fondos/", FondoCajaChicaCreateView.as_view(), name="caja-chica-fondos"),
+    path("caja/caja-chica/fondos/<int:pk>/", FondoCajaChicaCreateView.as_view(), name="caja-chica-fondos-detail"),
+    path("caja/caja-chica/egresos/", EgresoCajaChicaCreateView.as_view(), name="caja-chica-egresos"),
+    path("caja/caja-chica/reposiciones/", ReposicionCajaChicaCreateView.as_view(), name="caja-chica-reposiciones"),
+    path("caja/caja-chica/reposiciones/<int:pk>/aprobar/", ReposicionCajaChicaAprobarView.as_view(), name="caja-chica-reposicion-aprobar"),
+    path("caja/caja-chica/reposiciones/<int:pk>/rechazar/", ReposicionCajaChicaRechazarView.as_view(), name="caja-chica-reposicion-rechazar"),
+    path("caja/conciliacion/previsualizar/", ExtractoPrevisualizarView.as_view(), name="conciliacion-previsualizar"),
+    path("caja/conciliacion/extractos/", ExtractoBancarioListCreateView.as_view(), name="conciliacion-extractos"),
+    path("caja/conciliacion/extractos/<int:pk>/", ExtractoBancarioDetailView.as_view(), name="conciliacion-extracto-detail"),
+    path("caja/conciliacion/extractos/<int:pk>/auto-conciliar/", ExtractoAutoConciliarView.as_view(), name="conciliacion-auto"),
+    path("caja/conciliacion/extractos/<int:pk>/cerrar/", ExtractoCerrarView.as_view(), name="conciliacion-cerrar"),
+    path("caja/conciliacion/lineas/<int:linea_id>/conciliar/", LineaExtractoConciliarView.as_view(), name="conciliacion-linea"),
     path("cxc/", CxCListView.as_view(), name="cxc-list"),
     path("reportes/categorias/", ReporteVentasCategoriasView.as_view(), name="reportes-categorias"),
     path("reportes/categorias/excel/", ReporteVentasCategoriasExcelView.as_view(), name="reportes-categorias-excel"),
