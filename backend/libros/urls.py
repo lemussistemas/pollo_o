@@ -27,6 +27,7 @@ from .kardex_views import (
     KardexValorizadoExcelView,
     KardexValorizadoListView,
 )
+from .respaldo_cierre_views import RespaldoContableZipView
 from .importaciones_views import (
     ImportacionEjecutarView,
     ImportacionHistorialView,
@@ -69,6 +70,7 @@ urlpatterns = [
     path("contabilidad/kardex/csv/", KardexValorizadoCsvView.as_view(), name="contabilidad-kardex-csv"),
     path("contabilidad/cierre-dia/", CierreResumenDiaView.as_view(), name="contabilidad-cierre-dia"),
     path("contabilidad/cierre-dia/apertura/", CapturarAperturaDiaView.as_view(), name="contabilidad-cierre-dia-apertura"),
+    path("cierre-dia/respaldo-contable/", RespaldoContableZipView.as_view(), name="cierre-dia-respaldo-contable"),
     path("contabilidad/catalogo/", CuentaContableListCreateView.as_view(), name="contabilidad-catalogo"),
     path("contabilidad/catalogo/<int:pk>/", CuentaContableDetailView.as_view(), name="contabilidad-catalogo-detail"),
     path("contabilidad/reglas/", ReglaContableListView.as_view(), name="contabilidad-reglas"),

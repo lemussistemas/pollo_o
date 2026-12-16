@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react"
 import { Link, Navigate } from "react-router-dom"
 
-import { ApiError, api } from "../api.ts"
+import { ApiError, api, downloadAuthorized } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { DENOMINACIONES, type DesgloseBilletes } from "../components/BillDenominationInputs.tsx"
 import { ExportBar } from "../components/ExportBar.tsx"
@@ -185,6 +185,7 @@ export function DailySummaryPage() {
   const roleCode = user?.role?.code || ""
   const allowed = roleCode === "admin" || roleCode === "gerencia" || roleCode === "contador" || roleCode === "chequeo"
   const canExecuteClose = roleCode === "admin" || roleCode === "gerencia" || roleCode === "contador"
+  const canDownloadBackup = roleCode === "admin" || roleCode === "gerencia"
 
   const [fecha, setFecha] = useState(() => new Date().toISOString().slice(0, 10))
   const [data, setData] = useState<CierreDiaPayload | null>(null)
@@ -192,6 +193,7 @@ export function DailySummaryPage() {
   const [capturing, setCapturing] = useState(false)
   const [closingDay, setClosingDay] = useState(false)
   const [exporting, setExporting] = useState(false)
+  const [downloadingBackup, setDownloadingBackup] = useState(false)
   const [error, setError] = useState("")
   const [success, setSuccess] = useState("")
 
@@ -358,6 +360,23 @@ export function DailySummaryPage() {
     )
   }
 
+  async function onDownloadBackup() {
+    setDownloadingBackup(true)
+    setError("")
+    setSuccess("")
+    try {
+      await downloadAuthorized(
+        `/api/cierre-dia/respaldo-contable/?fecha=${fecha}`,
+        `respaldo_deposito_olanchito_${fecha}.zip`,
+      )
+      setSuccess(`Respaldo contable (${fecha}) descargado correctamente.`)
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo descargar el respaldo contable.")
+    } finally {
+      setDownloadingBackup(false)
+    }
+  }
+
   async function onCloseDay() {
     setClosingDay(true)
     setError("")
@@ -410,6 +429,16 @@ export function DailySummaryPage() {
                 {closingDay ? "Cerrando…" : "Cerrar el día"}
               </button>
             </>
+          ) : null}
+          {canDownloadBackup ? (
+            <button
+              type="button"
+              className="button button-quiet"
+              disabled={downloadingBackup}
+              onClick={() => void onDownloadBackup()}
+            >
+              {downloadingBackup ? "Generando respaldo…" : "Descargar Respaldo Contable (.ZIP)"}
+            </button>
           ) : null}
           <ExportBar excel={() => void onExportExcel()} pdf={onExportPdf} busy={exporting || !data} />
         </div>
