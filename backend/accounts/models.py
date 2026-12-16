@@ -36,6 +36,8 @@ class UserManager(DjangoUserManager):
         return self.select_related("role", "vehiculo_asignado").prefetch_related(
             "role__grants__permission",
             "user_permissions_custom__permission",
+            "permisos_ubicacion__ubicacion",
+            "permisos_ubicacion__punto_venta",
         )
 
 
@@ -291,3 +293,160 @@ class SessionTakeoverRequest(models.Model):
 
     def __str__(self):
         return f"Takeover {self.user.username} ({self.status})"
+
+
+class CategoriaAlerta(models.TextChoices):
+    INVENTARIO = "inventario", "Inventario"
+    VENCIMIENTO = "vencimiento", "Vencimiento de lotes"
+    TEMPERATURA = "temperatura", "Temperatura"
+    CXC = "cxc", "Cuentas por Cobrar"
+    CXP = "cxp", "Cuentas por Pagar"
+    RUTAS = "rutas", "Rutas y Flota"
+    RRHH = "rrhh", "Recursos Humanos"
+    SEGURIDAD = "seguridad", "Seguridad"
+
+
+class SeveridadAlerta(models.TextChoices):
+    CRITICA = "critica", "Crítica"
+    ADVERTENCIA = "advertencia", "Advertencia"
+    INFO = "info", "Informativa"
+
+
+class AlertaSistema(models.Model):
+    clave_unica = models.CharField("clave única", max_length=160, unique=True)
+    categoria = models.CharField(
+        "categoría",
+        max_length=32,
+        choices=CategoriaAlerta.choices,
+        db_index=True,
+    )
+    severidad = models.CharField(
+        "severidad",
+        max_length=16,
+        choices=SeveridadAlerta.choices,
+        default=SeveridadAlerta.ADVERTENCIA,
+        db_index=True,
+    )
+    titulo = models.CharField("título", max_length=160)
+    mensaje = models.TextField("mensaje")
+    referencia_tipo = models.CharField("tipo de referencia", max_length=64, blank=True, default="")
+    referencia_id = models.PositiveIntegerField("ID de referencia", null=True, blank=True)
+    enlace = models.CharField("enlace", max_length=160, blank=True, default="")
+    leida = models.BooleanField("leída", default=False)
+    leida_por = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="alertas_leidas",
+    )
+    leida_en = models.DateTimeField("leída en", null=True, blank=True)
+    resuelta = models.BooleanField("resuelta", default=False, db_index=True)
+    resuelta_por = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="alertas_resueltas",
+    )
+    resuelta_en = models.DateTimeField("resuelta en", null=True, blank=True)
+    nota_resolucion = models.CharField("nota de resolución", max_length=255, blank=True, default="")
+    metadata = models.JSONField("metadatos", default=dict, blank=True)
+    creada_en = models.DateTimeField("creada en", auto_now_add=True)
+    actualizada_en = models.DateTimeField("actualizada en", auto_now=True)
+
+    class Meta:
+        verbose_name = "alerta del sistema"
+        verbose_name_plural = "alertas del sistema"
+        ordering = ["resuelta", "-creada_en", "-id"]
+        indexes = [
+            models.Index(fields=["resuelta", "severidad"], name="alerta_resuelta_sev_idx"),
+            models.Index(fields=["categoria", "resuelta"], name="alerta_cat_resuelta_idx"),
+        ]
+
+    def __str__(self):
+        return f"[{self.severidad}] {self.titulo}"
+
+
+class PermisoUbicacionUsuario(models.Model):
+    user = models.ForeignKey(
+        User,
+        verbose_name="usuario",
+        related_name="permisos_ubicacion",
+        on_delete=models.CASCADE,
+    )
+    ubicacion = models.ForeignKey(
+        "bodega.Ubicacion",
+        verbose_name="ubicación / bodega",
+        related_name="permisos_usuario",
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+    )
+    punto_venta = models.ForeignKey(
+        "clientes.PuntoVenta",
+        verbose_name="punto de venta",
+        related_name="permisos_usuario",
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+    )
+    puede_ver = models.BooleanField("puede consultar", default=True)
+    puede_operar = models.BooleanField("puede operar", default=False)
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+    actualizado_en = models.DateTimeField("actualizado en", auto_now=True)
+
+    class Meta:
+        verbose_name = "permiso de ubicación de usuario"
+        verbose_name_plural = "permisos de ubicación de usuarios"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "ubicacion"],
+                condition=models.Q(ubicacion__isnull=False),
+                name="unique_user_ubicacion_perm",
+            ),
+            models.UniqueConstraint(
+                fields=["user", "punto_venta"],
+                condition=models.Q(punto_venta__isnull=False),
+                name="unique_user_puntoventa_perm",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(ubicacion__isnull=False) | models.Q(punto_venta__isnull=False),
+                name="perm_ubicacion_o_pdv_requerido",
+            ),
+        ]
+
+    def __str__(self):
+        destino = self.ubicacion or self.punto_venta
+        return f"{self.user.username} -> {destino}"
+
+
+class PasswordResetToken(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        User,
+        verbose_name="usuario",
+        related_name="password_reset_tokens",
+        on_delete=models.CASCADE,
+    )
+    token_hash = models.CharField("hash del token", max_length=128, unique=True, db_index=True)
+    creado_por = models.ForeignKey(
+        User,
+        verbose_name="generado por",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="password_resets_generados",
+    )
+    ip_solicitud = models.CharField("IP de solicitud", max_length=64, blank=True, default="")
+    expira_en = models.DateTimeField("expira en")
+    usado_en = models.DateTimeField("usado en", null=True, blank=True)
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "token de recuperación de contraseña"
+        verbose_name_plural = "tokens de recuperación de contraseña"
+        ordering = ["-creado_en"]
+
+    def __str__(self):
+        return f"Reset {self.user.username} ({self.id})"

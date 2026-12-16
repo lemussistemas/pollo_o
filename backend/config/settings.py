@@ -226,6 +226,7 @@ REST_FRAMEWORK = {
     ),
     "DEFAULT_THROTTLE_RATES": {
         "login": "5/minute",
+        "password_reset": "10/hour",
     },
     "EXCEPTION_HANDLER": "config.exceptions.custom_exception_handler",
 }
@@ -257,3 +258,16 @@ if _env_bool("DJANGO_BEHIND_PROXY", default=False):
 
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
+
+# Correo electrónico / SMTP opcional para recuperación de contraseña
+EMAIL_HOST = _env("EMAIL_HOST", default="")
+EMAIL_PORT = int(_env("EMAIL_PORT", default="587") or 587)
+EMAIL_HOST_USER = _env("EMAIL_HOST_USER", default="")
+EMAIL_HOST_PASSWORD = _env("EMAIL_HOST_PASSWORD", default="")
+EMAIL_USE_TLS = _env_bool("EMAIL_USE_TLS", default=True)
+DEFAULT_FROM_EMAIL = _env("DEFAULT_FROM_EMAIL", default="no-reply@depositoolanchito.hn")
+FRONTEND_BASE_URL = _env("FRONTEND_BASE_URL", default="http://localhost:5173").rstrip("/")
+if EMAIL_HOST:
+    EMAIL_BACKEND = _env("EMAIL_BACKEND", default="django.core.mail.backends.smtp.EmailBackend")
+else:
+    EMAIL_BACKEND = _env("EMAIL_BACKEND", default="django.core.mail.backends.console.EmailBackend")

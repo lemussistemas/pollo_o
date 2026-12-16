@@ -42,6 +42,7 @@ export type User = {
   vehiculo_asignado_nombre?: string
   permissions: Grant[]
   custom_permissions?: Record<string, AccessLevel>
+  permisos_ubicacion?: PermisoUbicacionItem[]
   last_login: string | null
   date_joined: string
 }
@@ -457,6 +458,80 @@ export type TakeoverPendingResponse = {
   request_id: string
   challenge_token: string
   expires_in: number
+}
+
+export type AlertaSeveridad = "critica" | "advertencia" | "info"
+
+export type AlertaCategoria =
+  | "inventario"
+  | "vencimiento"
+  | "temperatura"
+  | "cxc"
+  | "cxp"
+  | "rutas"
+  | "rrhh"
+  | "seguridad"
+
+export type AlertaSistemaItem = {
+  id: number
+  clave_unica: string
+  categoria: AlertaCategoria
+  categoria_label: string
+  severidad: AlertaSeveridad
+  severidad_label: string
+  titulo: string
+  mensaje: string
+  referencia_tipo: string
+  referencia_id: number | null
+  enlace: string
+  leida: boolean
+  leida_en: string | null
+  resuelta: boolean
+  resuelta_en: string | null
+  nota_resolucion: string
+  metadata: Record<string, unknown>
+  creada_en: string
+  actualizada_en: string
+}
+
+export type AlertasResumen = {
+  total_activas: number
+  no_leidas: number
+  criticas: number
+  advertencias: number
+  info: number
+  por_categoria?: Record<string, number>
+}
+
+export type AlertasCentroResponse = {
+  resumen: AlertasResumen
+  alertas: AlertaSistemaItem[]
+}
+
+export type PermisoUbicacionItem = {
+  id?: number
+  ubicacion_id: number | null
+  ubicacion_nombre?: string
+  ubicacion_tipo?: string
+  punto_venta_id: number | null
+  punto_venta_nombre?: string
+  puede_ver: boolean
+  puede_operar: boolean
+}
+
+export type UbicacionMatrizItem = {
+  id: number
+  codigo: string
+  nombre: string
+  tipo: string
+  tipo_label: string
+  punto_venta_id: number | null
+}
+
+export type MatrizUbicacionesResponse = {
+  ubicaciones: UbicacionMatrizItem[]
+  puntos_venta: { id: number; code: string; name: string }[]
+  usuarios: User[]
 }
 
 const RANK: Record<AccessLevel, number> = {

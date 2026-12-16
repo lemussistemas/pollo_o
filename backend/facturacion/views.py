@@ -418,7 +418,18 @@ class FacturaListCreateView(APIView):
     permission_classes = [IsAuthenticated, require_access("facturacion.pdv")]
 
     def get(self, request):
-        return Response(_dia(request.query_params.get("punto"), request.query_params.get("cliente")))
+        from accounts.permissions import filtrar_queryset_por_punto_venta, validar_acceso_punto_venta
+
+        punto_param = request.query_params.get("punto")
+        if punto_param and str(punto_param).isdigit():
+            validar_acceso_punto_venta(request.user, int(punto_param), operar=False)
+        data = _dia(punto_param, request.query_params.get("cliente"))
+        allowed_ids = set(
+            filtrar_queryset_por_punto_venta(PuntoVenta.objects.filter(activo=True), request.user, "id")
+            .values_list("id", flat=True)
+        )
+        data["puntos"] = [p for p in data["puntos"] if p["id"] in allowed_ids]
+        return Response(data)
 
     def post(self, request):
         if not request.user.has_access("facturacion.pdv", "operate"):
@@ -432,6 +443,9 @@ class FacturaListCreateView(APIView):
                 raise ValidationError({"client_uuid": "UUID de cliente inválido."}) from exc
         is_offline_sync = bool(request.data.get("is_offline_sync", False))
         punto = get_object_or_404(PuntoVenta, pk=request.data.get("punto_id"))
+        from accounts.permissions import validar_acceso_punto_venta
+
+        validar_acceso_punto_venta(request.user, punto.id, operar=True)
         cliente = get_object_or_404(Cliente, pk=request.data.get("cliente_id"))
         if client_uuid is not None:
             existing = Factura.objects.filter(client_uuid=client_uuid).first()

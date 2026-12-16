@@ -60,6 +60,7 @@ class UserSerializer(serializers.ModelSerializer):
     is_admin = serializers.SerializerMethodField()
 
     vehiculo_asignado_nombre = serializers.SerializerMethodField()
+    permisos_ubicacion = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -78,6 +79,7 @@ class UserSerializer(serializers.ModelSerializer):
             "vehiculo_asignado_nombre",
             "permissions",
             "custom_permissions",
+            "permisos_ubicacion",
             "last_login",
             "date_joined",
         )
@@ -89,6 +91,23 @@ class UserSerializer(serializers.ModelSerializer):
         if not getattr(user, "pk", None):
             return {}
         return {cp.permission.code: cp.level for cp in user.user_permissions_custom.all()}
+
+    def get_permisos_ubicacion(self, user):
+        if not getattr(user, "pk", None):
+            return []
+        return [
+            {
+                "id": p.id,
+                "ubicacion_id": p.ubicacion_id,
+                "ubicacion_nombre": p.ubicacion.nombre if p.ubicacion_id else "",
+                "ubicacion_tipo": p.ubicacion.tipo if p.ubicacion_id else "",
+                "punto_venta_id": p.punto_venta_id,
+                "punto_venta_nombre": p.punto_venta.name if p.punto_venta_id else "",
+                "puede_ver": p.puede_ver,
+                "puede_operar": p.puede_operar,
+            }
+            for p in user.permisos_ubicacion.all()
+        ]
 
     def get_vehiculo_asignado_nombre(self, user):
         if not user.vehiculo_asignado_id:

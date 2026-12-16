@@ -235,10 +235,17 @@ class UbicacionListView(APIView):
     def get(self, request):
         if not (request.user.has_access("compras.ver") or request.user.has_access("inventario.ingreso")):
             raise PermissionDenied("No tienes permiso para consultar ubicaciones de bodega.")
+        from accounts.permissions import filtrar_queryset_por_ubicacion
         from .services import asegurar_tres_bodegas
 
         asegurar_tres_bodegas()
-        ubicaciones = list(Ubicacion.objects.filter(activa=True).order_by("tipo", "nombre"))
+        qs = Ubicacion.objects.filter(activa=True).order_by("tipo", "nombre")
+        if not (
+            request.query_params.get("todas") == "1"
+            and (request.user.is_superuser or (request.user.role_id and request.user.role.code in ("admin", "gerencia")))
+        ):
+            qs = filtrar_queryset_por_ubicacion(qs, request.user, "id")
+        ubicaciones = list(qs)
         totales = {
             row["ubicacion_id"]: row["total"]
             for row in Existencia.objects.filter(cantidad__gt=0)

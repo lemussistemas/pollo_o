@@ -54,7 +54,9 @@ class BodegaOpcionesView(APIView):
     permission_classes = [IsAuthenticated, require_access("inventario.ingreso")]
 
     def get(self, request):
-        bodegas = asegurar_tres_bodegas()
+        from accounts.permissions import filtrar_queryset_por_ubicacion
+
+        bodegas = filtrar_queryset_por_ubicacion(asegurar_tres_bodegas(), request.user, "id")
         products = Producto.objects.filter(activo=True).select_related("bodega_asignada").order_by("nombre")
         return Response(
             {
@@ -93,10 +95,14 @@ class ExistenciaListView(generics.ListAPIView):
     pagination_class = None
 
     def get_queryset(self):
+        from accounts.permissions import filtrar_queryset_por_ubicacion, validar_acceso_ubicacion
+
         qs = Existencia.objects.select_related("producto", "ubicacion").filter(cantidad__gt=0)
+        qs = filtrar_queryset_por_ubicacion(qs, self.request.user, "ubicacion_id")
         params = self.request.query_params
         ubicacion_id = (params.get("ubicacion") or params.get("ubicacion_id") or "").strip()
         if ubicacion_id.isdigit():
+            validar_acceso_ubicacion(self.request.user, int(ubicacion_id), operar=False)
             return qs.filter(ubicacion_id=int(ubicacion_id))
         ubicacion_tipo = (params.get("ubicacion_tipo") or "").strip()
         if ubicacion_tipo:
@@ -147,11 +153,13 @@ class ExistenciaDetailView(APIView):
 
         with transaction.atomic():
             from django.db.models import Sum
+            from accounts.permissions import validar_acceso_ubicacion
 
             existencia = get_object_or_404(
                 Existencia.objects.select_for_update().select_related("producto", "ubicacion"), pk=pk
             )
             ub_ex = existencia.ubicacion or ubicacion_default()
+            validar_acceso_ubicacion(request.user, ub_ex.id, operar=True)
             prev_global_qty = (
                 Existencia.objects.filter(producto=existencia.producto).aggregate(t=Sum("cantidad"))["t"]
                 or Decimal("0.000")
@@ -307,7 +315,10 @@ class MovimientoListCreateView(generics.ListCreateAPIView):
         return [IsAuthenticated(), require_access("inventario.ingreso")()]
 
     def get_queryset(self):
-        return Movimiento.objects.select_related("producto", "creado_por", "ubicacion")
+        from accounts.permissions import filtrar_queryset_por_ubicacion
+
+        qs = Movimiento.objects.select_related("producto", "creado_por", "ubicacion")
+        return filtrar_queryset_por_ubicacion(qs, self.request.user, "ubicacion_id")
 
     def get_serializer_class(self):
         if self.request.method == "POST":
@@ -336,6 +347,10 @@ class MovimientoListCreateView(generics.ListCreateAPIView):
             raise PermissionDenied("No tienes permiso para esta acción.")
         if tipo == TipoMovimiento.SALIDA_DANADO and not request.user.has_access("inventario.mal_estado", "operate"):
             raise PermissionDenied("No tienes permiso para esta acción.")
+        from accounts.permissions import validar_acceso_ubicacion
+
+        ubic_obj = write.validated_data.get("ubicacion") or ubicacion_default()
+        validar_acceso_ubicacion(request.user, ubic_obj.id, operar=True)
         try:
             exigir_bodega_abierta("registrar ingresos o salidas en bodega")
         except StockError as exc:
@@ -840,3 +855,84 @@ class ManifiestoBodegaSecaListCreateView(APIView):
             .get(pk=manifiesto.pk)
         )
         return Response(ManifiestoBodegaSecaSerializer(manifiesto).data, status=status.HTTP_201_CREATED)
+
+
+class RegistroTemperaturaListCreateView(APIView):
+    def get_permissions(self):
+        if self.request.method == "POST":
+            return [IsAuthenticated(), require_access("inventario.ingreso", "operate")()]
+        return [IsAuthenticated(), require_access("inventario.ingreso", "view")()]
+
+    def get(self, request):
+        from .models import RegistroTemperatura
+
+        qs = RegistroTemperatura.objects.select_related("ubicacion", "registrado_por").all()
+        ubicacion_id = (request.query_params.get("ubicacion_id") or "").strip()
+        if ubicacion_id.isdigit():
+            qs = qs.filter(ubicacion_id=int(ubicacion_id))
+        return Response(
+            [
+                {
+                    "id": r.id,
+                    "ubicacion_id": r.ubicacion_id,
+                    "ubicacion_nombre": r.ubicacion.nombre,
+                    "temperatura_c": str(r.temperatura_c),
+                    "rango_min": str(r.rango_min),
+                    "rango_max": str(r.rango_max),
+                    "fuera_de_rango": r.fuera_de_rango,
+                    "observacion": r.observacion,
+                    "registrado_por": (
+                        (r.registrado_por.get_full_name().strip() or r.registrado_por.username)
+                        if r.registrado_por_id
+                        else ""
+                    ),
+                    "registrado_en": r.registrado_en.isoformat(),
+                }
+                for r in qs[:100]
+            ]
+        )
+
+    def post(self, request):
+        from decimal import Decimal, InvalidOperation
+        from django.shortcuts import get_object_or_404
+        from accounts.alertas_service import evaluar_alertas_sistema
+        from accounts.permissions import validar_acceso_ubicacion
+        from .models import RegistroTemperatura, Ubicacion
+
+        ubicacion_id = request.data.get("ubicacion_id")
+        if not ubicacion_id:
+            raise ValidationError({"ubicacion_id": "La ubicación es obligatoria."})
+        ubicacion = get_object_or_404(Ubicacion, pk=ubicacion_id, activa=True)
+        validar_acceso_ubicacion(request.user, ubicacion.id, operar=True)
+
+        try:
+            temperatura_c = Decimal(str(request.data.get("temperatura_c")))
+            rango_min = Decimal(str(request.data.get("rango_min", "-2.00")))
+            rango_max = Decimal(str(request.data.get("rango_max", "4.00")))
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise ValidationError({"temperatura_c": "Ingresa valores numéricos válidos."}) from exc
+
+        reg = RegistroTemperatura.objects.create(
+            ubicacion=ubicacion,
+            temperatura_c=temperatura_c,
+            rango_min=rango_min,
+            rango_max=rango_max,
+            observacion=str(request.data.get("observacion") or "").strip()[:255],
+            registrado_por=request.user,
+        )
+        if reg.fuera_de_rango:
+            evaluar_alertas_sistema()
+        return Response(
+            {
+                "id": reg.id,
+                "ubicacion_id": reg.ubicacion_id,
+                "ubicacion_nombre": ubicacion.nombre,
+                "temperatura_c": str(reg.temperatura_c),
+                "rango_min": str(reg.rango_min),
+                "rango_max": str(reg.rango_max),
+                "fuera_de_rango": reg.fuera_de_rango,
+                "observacion": reg.observacion,
+                "registrado_en": reg.registrado_en.isoformat(),
+            },
+            status=status.HTTP_201_CREATED,
+        )

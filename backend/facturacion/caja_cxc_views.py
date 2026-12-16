@@ -127,12 +127,17 @@ class TurnoCajaListCreateView(APIView):
         from libros.cierre_automatico import asegurar_cierre_automatico_al_dia
 
         asegurar_cierre_automatico_al_dia(request.user)
-        turnos = (
+        from accounts.permissions import filtrar_queryset_por_punto_venta
+
+        turnos = filtrar_queryset_por_punto_venta(
             TurnoCaja.objects.select_related("punto", "usuario_apertura", "usuario_cierre")
             .prefetch_related("movimientos")
-            .order_by("-fecha_apertura", "-id")[:30]
-        )
-        puntos = [{"id": p.id, "code": p.code, "name": p.name} for p in PuntoVenta.objects.filter(activo=True)]
+            .order_by("-fecha_apertura", "-id"),
+            request.user,
+            "punto_id",
+        )[:30]
+        puntos_qs = filtrar_queryset_por_punto_venta(PuntoVenta.objects.filter(activo=True), request.user, "id")
+        puntos = [{"id": p.id, "code": p.code, "name": p.name} for p in puntos_qs]
         return Response(
             {
                 "denominaciones": list(DENOMINACIONES_BILLETES),
@@ -147,6 +152,9 @@ class TurnoCajaListCreateView(APIView):
         if not request.user.has_access("caja.operar", "operate"):
             raise PermissionDenied("No tienes permiso para abrir caja.")
         punto = get_object_or_404(PuntoVenta, pk=request.data.get("punto_id"))
+        from accounts.permissions import validar_acceso_punto_venta
+
+        validar_acceso_punto_venta(request.user, punto.id, operar=True)
 
         raw_desglose = request.data.get("desglose_inicial")
         desglose = normalizar_desglose(raw_desglose)

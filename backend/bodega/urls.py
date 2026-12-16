@@ -42,6 +42,7 @@ from .views import (
     ManifiestoBodegaSecaListCreateView,
     MermasDanadosView,
     MovimientoListCreateView,
+    RegistroTemperaturaListCreateView,
     StockMinimoListUpsertView,
 )
 
@@ -56,6 +57,7 @@ urlpatterns = [
     path("bodega/stock-minimo/", StockMinimoListUpsertView.as_view(), name="bodega-stock-minimo"),
     path("bodega/manifiestos-seca/", ManifiestoBodegaSecaListCreateView.as_view(), name="bodega-manifiestos-seca"),
     path("bodega/mermas-danados/", MermasDanadosView.as_view(), name="bodega-mermas-danados"),
+    path("bodega/temperaturas/", RegistroTemperaturaListCreateView.as_view(), name="bodega-temperaturas"),
     path("ubicaciones/", UbicacionListView.as_view(), name="ubicaciones"),
     path("bodega/traslados/", TrasladoUbicacionView.as_view(), name="bodega-traslados"),
     path("bodega/traslado-punto/", TrasladoAPuntoView.as_view(), name="bodega-traslado-punto"),

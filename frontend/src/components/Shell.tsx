@@ -4,6 +4,7 @@ import { NavLink, Outlet, useLocation } from "react-router-dom"
 
 import { api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import { AlertsBell } from "./AlertsBell.tsx"
 import { ConnectivityBadge, ConnectivityToast, useConnectivity } from "./ConnectivityStatus.tsx"
 import { GerenciaApprovalGate } from "./GerenciaApprovalGate.tsx"
 import { InstallPwaButton } from "./InstallPwaButton.tsx"
@@ -134,6 +135,12 @@ const ICONS = {
       <circle cx="12" cy="12" r="10" />
       <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
       <path d="M12 17h.01" />
+    </>
+  ),
+  alerts: (
+    <>
+      <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+      <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
     </>
   ),
   roles: (
@@ -460,6 +467,10 @@ export function Shell() {
 
           <div className="nav-group">
             <p className="nav-label">Soporte</p>
+            <NavLink to="/alertas" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
+              <NavIcon>{ICONS.alerts}</NavIcon>
+              <span className="nav-text">Centro de Alertas</span>
+            </NavLink>
             <NavLink to="/guias" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
               <NavIcon>{ICONS.help}</NavIcon>
               <span className="nav-text">Guías de Ayuda</span>
@@ -516,8 +527,18 @@ export function Shell() {
             />
             <span className="mobile-topbar-title">Depósito Olanchito</span>
           </div>
-          <ConnectivityBadge state={connectivity} compact />
+          <div className="mobile-topbar-actions">
+            <AlertsBell compact />
+            <ConnectivityBadge state={connectivity} compact />
+          </div>
         </header>
+        <div className="desktop-topbar">
+          <div className="desktop-topbar-user">
+            <span>{user?.full_name}</span>
+            <span className="muted">· {user?.role?.name ?? "Sin rol"}</span>
+          </div>
+          <AlertsBell />
+        </div>
         <main className="content">
           <Outlet />
         </main>

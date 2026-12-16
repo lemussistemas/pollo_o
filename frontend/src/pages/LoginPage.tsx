@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 import type { FormEvent } from "react"
+import { useSearchParams } from "react-router-dom"
 
 import { ApiError, SESSION_REPLACED_NOTICE_KEY, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
@@ -44,9 +45,17 @@ const PILLARS = [
 
 export function LoginPage() {
   const { login, completeTakeoverLogin } = useAuth()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const urlResetToken = searchParams.get("reset_token") || ""
+  const [mode, setMode] = useState<"login" | "forgot" | "reset">(urlResetToken ? "reset" : "login")
   const [username, setUsername] = useState("")
   const [password, setPassword] = useState("")
   const [showPassword, setShowPassword] = useState(false)
+  const [resetIdentifier, setResetIdentifier] = useState("")
+  const [resetToken, setResetToken] = useState(urlResetToken)
+  const [newPassword, setNewPassword] = useState("")
+  const [confirmPassword, setConfirmPassword] = useState("")
+  const [resetInfo, setResetInfo] = useState("")
   const [error, setError] = useState("")
   const [sessionNotice, setSessionNotice] = useState("")
   const [pending, setPending] = useState(false)
@@ -148,6 +157,60 @@ export function LoginPage() {
     }
   }
 
+  async function onRequestReset(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setError("")
+    setResetInfo("")
+    setPending(true)
+    try {
+      const res = await api<{ ok: boolean; smtp_configured: boolean; email_sent: boolean; detail: string }>(
+        "/api/auth/password-reset/request/",
+        {
+          method: "POST",
+          body: JSON.stringify({ identifier: resetIdentifier }),
+        },
+      )
+      setResetInfo(res.detail)
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo procesar la solicitud.")
+    } finally {
+      setPending(false)
+    }
+  }
+
+  async function onConfirmReset(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setError("")
+    setResetInfo("")
+    if (newPassword !== confirmPassword) {
+      setError("La confirmación de contraseña no coincide.")
+      return
+    }
+    setPending(true)
+    try {
+      const res = await api<{ ok: boolean; detail: string }>("/api/auth/password-reset/confirm/", {
+        method: "POST",
+        body: JSON.stringify({
+          token: resetToken,
+          new_password: newPassword,
+          confirm_password: confirmPassword,
+        }),
+      })
+      setSessionNotice(res.detail)
+      setNewPassword("")
+      setConfirmPassword("")
+      setResetToken("")
+      if (urlResetToken) {
+        setSearchParams({})
+      }
+      setMode("login")
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo restablecer la contraseña.")
+    } finally {
+      setPending(false)
+    }
+  }
+
   return (
     <div className="login-shell">
       <section className="login-hero">
@@ -199,6 +262,144 @@ export function LoginPage() {
 
       <section className="login-form-side">
         <div className="login-form-wrapper">
+          {mode === "forgot" ? (
+            <form className="login-access-card" onSubmit={onRequestReset}>
+              <div className="login-card-header">
+                <span className="login-welcome-eyebrow">Seguridad</span>
+                <h2 className="login-card-title">¿Olvidaste tu contraseña?</h2>
+                <p className="login-card-subtitle">
+                  Ingresa tu usuario o correo electrónico para solicitar un enlace de recuperación.
+                </p>
+              </div>
+              <div className="login-field-group">
+                <label className="login-field-label" htmlFor="reset-identifier">
+                  Usuario o correo
+                </label>
+                <div className="login-input-wrap">
+                  <input
+                    id="reset-identifier"
+                    value={resetIdentifier}
+                    onChange={(e) => setResetIdentifier(e.target.value)}
+                    placeholder="Ej. vendedor1 o usuario@empresa.hn"
+                    className="login-input"
+                    required
+                  />
+                </div>
+              </div>
+              {error ? (
+                <div className="login-error-alert" role="alert">
+                  {error}
+                </div>
+              ) : null}
+              {resetInfo ? (
+                <div className="notice" role="status" style={{ marginBottom: "0.75rem" }}>
+                  {resetInfo}
+                </div>
+              ) : null}
+              <button className="login-submit-btn" type="submit" disabled={pending}>
+                <span>{pending ? "Enviando solicitud…" : "Solicitar recuperación"}</span>
+              </button>
+              <div style={{ display: "flex", justifyContent: "space-between", marginTop: "0.85rem", fontSize: "0.85rem" }}>
+                <button
+                  type="button"
+                  className="button button-quiet"
+                  onClick={() => {
+                    setError("")
+                    setMode("login")
+                  }}
+                >
+                  Volver al inicio
+                </button>
+                <button
+                  type="button"
+                  className="button button-quiet"
+                  onClick={() => {
+                    setError("")
+                    setMode("reset")
+                  }}
+                >
+                  Ya tengo un token
+                </button>
+              </div>
+            </form>
+          ) : mode === "reset" ? (
+            <form className="login-access-card" onSubmit={onConfirmReset}>
+              <div className="login-card-header">
+                <span className="login-welcome-eyebrow">Restablecimiento</span>
+                <h2 className="login-card-title">Nueva contraseña</h2>
+                <p className="login-card-subtitle">
+                  Define una contraseña segura (mínimo 8 caracteres, al menos una letra y un número). Todas las sesiones activas se cerrarán.
+                </p>
+              </div>
+              <div className="login-field-group">
+                <label className="login-field-label" htmlFor="reset-token-input">
+                  Token de recuperación
+                </label>
+                <div className="login-input-wrap">
+                  <input
+                    id="reset-token-input"
+                    value={resetToken}
+                    onChange={(e) => setResetToken(e.target.value)}
+                    placeholder="Pega el token o usa el enlace"
+                    className="login-input"
+                    required
+                  />
+                </div>
+              </div>
+              <div className="login-field-group">
+                <label className="login-field-label" htmlFor="reset-new-pw">
+                  Nueva contraseña
+                </label>
+                <div className="login-input-wrap">
+                  <input
+                    id="reset-new-pw"
+                    type="password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="login-input"
+                    required
+                  />
+                </div>
+              </div>
+              <div className="login-field-group">
+                <label className="login-field-label" htmlFor="reset-confirm-pw">
+                  Confirmar contraseña
+                </label>
+                <div className="login-input-wrap">
+                  <input
+                    id="reset-confirm-pw"
+                    type="password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="login-input"
+                    required
+                  />
+                </div>
+              </div>
+              {error ? (
+                <div className="login-error-alert" role="alert">
+                  {error}
+                </div>
+              ) : null}
+              <button className="login-submit-btn" type="submit" disabled={pending}>
+                <span>{pending ? "Actualizando…" : "Restablecer contraseña"}</span>
+              </button>
+              <div style={{ marginTop: "0.85rem", textAlign: "center" }}>
+                <button
+                  type="button"
+                  className="button button-quiet"
+                  onClick={() => {
+                    setError("")
+                    setMode("login")
+                  }}
+                >
+                  Volver al inicio de sesión
+                </button>
+              </div>
+            </form>
+          ) : (
           <form className="login-access-card" onSubmit={onSubmit}>
             <div className="login-card-header">
               <span className="login-welcome-eyebrow">Bienvenido</span>
@@ -306,7 +507,22 @@ export function LoginPage() {
                 <span>Iniciar sesión</span>
               )}
             </button>
+            <div style={{ marginTop: "0.75rem", textAlign: "center" }}>
+              <button
+                type="button"
+                className="button button-quiet"
+                style={{ fontSize: "0.85rem" }}
+                onClick={() => {
+                  setError("")
+                  setResetInfo("")
+                  setMode("forgot")
+                }}
+              >
+                ¿Olvidaste tu contraseña?
+              </button>
+            </div>
           </form>
+          )}
 
           <p className="login-security-footnote">
             Acceso exclusivo para personal autorizado de Depósito Olanchito.

@@ -37,6 +37,8 @@ from .models import (
     DEFAULT_APK_DOWNLOAD_URL,
     AccessLevel,
     AppVersionConfig,
+    PasswordResetToken,
+    PermisoUbicacionUsuario,
     Permission,
     Role,
     RoleCode,
@@ -46,7 +48,15 @@ from .models import (
     User,
     UserPermission,
 )
-from .permissions import IsAdminOnly, require_access
+from .password_reset import (
+    build_reset_url,
+    crear_token_recuperacion,
+    enviar_correo_recuperacion,
+    hash_reset_token,
+    smtp_esta_configurado,
+    validar_fortaleza_password,
+)
+from .permissions import IsAdminOnly, IsGerenciaOnly, require_access
 from .serializers import AppVersionConfigSerializer, RoleSerializer, UserSerializer, UserWriteSerializer
 
 
@@ -698,3 +708,304 @@ class AppVersionGithubLatestView(APIView):
         }
         cache.set(GITHUB_LATEST_CACHE_KEY, payload, timeout=GITHUB_LATEST_CACHE_TTL)
         return Response(payload)
+
+
+class PermisoUbicacionMatrizView(APIView):
+    permission_classes = [IsAuthenticated, IsGerenciaOnly]
+
+    def get(self, request):
+        from bodega.models import Ubicacion
+        from clientes.models import PuntoVenta
+
+        ubicaciones = [
+            {
+                "id": u.id,
+                "codigo": u.codigo,
+                "nombre": u.nombre,
+                "tipo": u.tipo,
+                "tipo_label": u.get_tipo_display(),
+                "punto_venta_id": u.punto_venta_id,
+            }
+            for u in Ubicacion.objects.filter(activa=True).order_by("tipo", "nombre")
+        ]
+        puntos_venta = [
+            {"id": pv.id, "code": pv.code, "name": pv.name}
+            for pv in PuntoVenta.objects.filter(activo=True).order_by("sort_order", "name")
+        ]
+        usuarios = User.objects.with_access().order_by("first_name", "last_name", "username")
+        return Response(
+            {
+                "ubicaciones": ubicaciones,
+                "puntos_venta": puntos_venta,
+                "usuarios": UserSerializer(usuarios, many=True).data,
+            }
+        )
+
+
+class UserLocationPermissionsUpdateView(APIView):
+    permission_classes = [IsAuthenticated, IsAdminOnly]
+
+    def put(self, request, pk):
+        from bodega.models import Ubicacion
+        from clientes.models import PuntoVenta
+
+        target = get_object_or_404(User.objects.with_access(), pk=pk)
+        if target.is_admin_role() or (target.role_id and target.role.code == RoleCode.GERENCIA):
+            raise ValidationError(
+                {"detail": "Los roles Administrador y Gerencia tienen acceso global sin restricciones de ubicación."}
+            )
+
+        if request.data.get("limpiar"):
+            PermisoUbicacionUsuario.objects.filter(user=target).delete()
+            registrar_auditoria(
+                usuario=request.user,
+                modulo="USUARIOS",
+                accion="PERMISOS_UBICACION_LIMPIADOS",
+                detalle=f"Restricciones por ubicación eliminadas para '{target.username}' (acceso general).",
+                referencia=target.username,
+                origen="WEB",
+            )
+            target = User.objects.with_access().get(pk=target.pk)
+            return Response(UserSerializer(target).data)
+
+        raw_items = request.data.get("permisos")
+        if not isinstance(raw_items, list):
+            raise ValidationError({"permisos": "Envía una lista de permisos de ubicación/punto de venta."})
+
+        valid_ubics = set(Ubicacion.objects.filter(activa=True).values_list("id", flat=True))
+        valid_pdvs = set(PuntoVenta.objects.filter(activo=True).values_list("id", flat=True))
+
+        to_create = []
+        seen_ubics = set()
+        seen_pdvs = set()
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            ubic_id = item.get("ubicacion_id")
+            pdv_id = item.get("punto_venta_id")
+            puede_operar = bool(item.get("puede_operar"))
+            puede_ver = bool(item.get("puede_ver")) or puede_operar
+            if not puede_ver and not puede_operar:
+                continue
+            if ubic_id and pdv_id:
+                raise ValidationError(
+                    {"permisos": "Cada fila debe especificar ubicacion_id o punto_venta_id, no ambos."}
+                )
+            if ubic_id:
+                uid = int(ubic_id)
+                if uid not in valid_ubics:
+                    raise ValidationError({"permisos": f"Ubicación inválida o inactiva: {uid}"})
+                if uid in seen_ubics:
+                    continue
+                seen_ubics.add(uid)
+                to_create.append(
+                    PermisoUbicacionUsuario(
+                        user=target,
+                        ubicacion_id=uid,
+                        puede_ver=puede_ver,
+                        puede_operar=puede_operar,
+                    )
+                )
+            elif pdv_id:
+                pid = int(pdv_id)
+                if pid not in valid_pdvs:
+                    raise ValidationError({"permisos": f"Punto de venta inválido o inactivo: {pid}"})
+                if pid in seen_pdvs:
+                    continue
+                seen_pdvs.add(pid)
+                to_create.append(
+                    PermisoUbicacionUsuario(
+                        user=target,
+                        punto_venta_id=pid,
+                        puede_ver=puede_ver,
+                        puede_operar=puede_operar,
+                    )
+                )
+
+        with transaction.atomic():
+            PermisoUbicacionUsuario.objects.filter(user=target).delete()
+            if to_create:
+                PermisoUbicacionUsuario.objects.bulk_create(to_create)
+
+        registrar_auditoria(
+            usuario=request.user,
+            modulo="USUARIOS",
+            accion="PERMISOS_UBICACION_ACTUALIZADOS",
+            detalle=(
+                f"Permisos por ubicación actualizados para '{target.username}' "
+                f"({len(to_create)} asignación(es)) por {request.user.username}."
+            ),
+            referencia=target.username,
+            origen="WEB",
+        )
+        target = User.objects.with_access().get(pk=target.pk)
+        return Response(UserSerializer(target).data)
+
+
+class PasswordResetRequestView(APIView):
+    permission_classes = [AllowAny]
+    authentication_classes = []
+    throttle_scope = "password_reset"
+
+    def post(self, request):
+        identifier = str(request.data.get("identifier") or request.data.get("username") or "").strip()
+        if not identifier:
+            raise ValidationError({"identifier": "Ingresa tu usuario o correo electrónico."})
+
+        ip = client_ip_from_request(request) or ""
+        user = (
+            User.objects.filter(is_active=True)
+            .filter(Q(username__iexact=identifier) | Q(email__iexact=identifier))
+            .first()
+        )
+        smtp_ok = smtp_esta_configurado()
+        sent = False
+        if user is not None:
+            _tok, raw_token = crear_token_recuperacion(user, ip=ip, minutos=30)
+            reset_url = build_reset_url(raw_token)
+            if smtp_ok and user.email:
+                sent = enviar_correo_recuperacion(user, reset_url)
+            registrar_auditoria(
+                usuario=user,
+                modulo="AUTH",
+                accion="PASSWORD_RESET_SOLICITADO",
+                detalle=f"Solicitud de recuperación para '{user.username}' desde IP {ip or 'desconocida'} (SMTP enviado: {sent}).",
+                referencia=user.username,
+                origen="WEB",
+            )
+
+        return Response(
+            {
+                "ok": True,
+                "smtp_configured": smtp_ok,
+                "email_sent": sent,
+                "detail": (
+                    "Si la cuenta existe y tiene correo configurado, enviamos un enlace temporal de recuperación."
+                    if smtp_ok
+                    else "El servidor no tiene correo SMTP configurado. Solicita al Administrador que genere tu enlace seguro de recuperación en Usuarios."
+                ),
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class PasswordResetVerifyView(APIView):
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def get(self, request):
+        raw_token = str(request.query_params.get("token") or "").strip()
+        if not raw_token:
+            return Response({"valid": False, "detail": "Falta el token."}, status=status.HTTP_400_BAD_REQUEST)
+        tok = (
+            PasswordResetToken.objects.select_related("user")
+            .filter(
+                token_hash=hash_reset_token(raw_token),
+                usado_en__isnull=True,
+                expira_en__gt=timezone.now(),
+                user__is_active=True,
+            )
+            .first()
+        )
+        if tok is None:
+            return Response(
+                {"valid": False, "detail": "El enlace o token es inválido o ya expiró."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(
+            {
+                "valid": True,
+                "username": tok.user.username,
+                "expira_en": tok.expira_en.isoformat(),
+            }
+        )
+
+
+class PasswordResetConfirmView(APIView):
+    permission_classes = [AllowAny]
+    authentication_classes = []
+    throttle_scope = "password_reset"
+
+    def post(self, request):
+        raw_token = str(request.data.get("token") or "").strip()
+        new_password = request.data.get("new_password") or ""
+        confirm_password = request.data.get("confirm_password") or ""
+
+        if not raw_token:
+            raise ValidationError({"token": "El token de recuperación es obligatorio."})
+        if new_password != confirm_password:
+            raise ValidationError({"confirm_password": "La confirmación de contraseña no coincide."})
+
+        now = timezone.now()
+        with transaction.atomic():
+            tok = (
+                PasswordResetToken.objects.select_for_update()
+                .select_related("user")
+                .filter(
+                    token_hash=hash_reset_token(raw_token),
+                    usado_en__isnull=True,
+                    expira_en__gt=now,
+                    user__is_active=True,
+                )
+                .first()
+            )
+            if tok is None:
+                raise ValidationError({"token": "El enlace o token de recuperación es inválido o ya expiró."})
+
+            user = tok.user
+            validar_fortaleza_password(new_password, user)
+            user.set_password(new_password)
+            user.save(update_fields=["password"])
+            tok.usado_en = now
+            tok.save(update_fields=["usado_en"])
+            PasswordResetToken.objects.filter(user=user, usado_en__isnull=True).exclude(pk=tok.pk).update(
+                expira_en=now
+            )
+
+        invalidate_user_tokens(user.pk)
+        registrar_auditoria(
+            usuario=user,
+            modulo="AUTH",
+            accion="PASSWORD_RESET_COMPLETADO",
+            detalle=f"Contraseña restablecida para '{user.username}' y sesiones activas cerradas.",
+            referencia=user.username,
+            origen="WEB",
+        )
+        return Response(
+            {
+                "ok": True,
+                "detail": "Contraseña actualizada correctamente. Todas tus sesiones anteriores fueron cerradas.",
+            }
+        )
+
+
+class AdminGenerateResetLinkView(APIView):
+    permission_classes = [IsAuthenticated, IsAdminOnly]
+
+    def post(self, request, pk):
+        target = get_object_or_404(User, pk=pk, is_active=True)
+        ip = client_ip_from_request(request) or ""
+        tok, raw_token = crear_token_recuperacion(target, creado_por=request.user, ip=ip, minutos=60)
+        reset_url = build_reset_url(raw_token)
+        smtp_sent = False
+        if request.data.get("enviar_correo") and target.email:
+            smtp_sent = enviar_correo_recuperacion(target, reset_url)
+
+        registrar_auditoria(
+            usuario=request.user,
+            modulo="AUTH",
+            accion="PASSWORD_RESET_ENLACE_ADMIN",
+            detalle=f"Administrador {request.user.username} generó enlace de recuperación para '{target.username}'.",
+            referencia=target.username,
+            origen="WEB",
+        )
+        return Response(
+            {
+                "username": target.username,
+                "token": raw_token,
+                "reset_url": reset_url,
+                "expira_en": tok.expira_en.isoformat(),
+                "smtp_sent": smtp_sent,
+            },
+            status=status.HTTP_201_CREATED,
+        )

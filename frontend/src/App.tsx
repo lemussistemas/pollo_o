@@ -43,6 +43,9 @@ const RentabilidadPage = lazy(() =>
 const CargasMasivasPage = lazy(() =>
   import("./pages/CargasMasivasPage.tsx").then((m) => ({ default: m.CargasMasivasPage })),
 )
+const AlertsCenterPage = lazy(() =>
+  import("./pages/AlertsCenterPage.tsx").then((m) => ({ default: m.AlertsCenterPage })),
+)
 
 function RequireAuth() {
   const { user, ready } = useAuth()
@@ -135,6 +138,14 @@ export function App() {
             element={
               <Suspense fallback={<p className="boot">Cargando Cargas Masivas…</p>}>
                 <CargasMasivasPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="/alertas"
+            element={
+              <Suspense fallback={<p className="boot">Cargando Centro de Alertas…</p>}>
+                <AlertsCenterPage />
               </Suspense>
             }
           />

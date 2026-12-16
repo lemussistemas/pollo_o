@@ -5,7 +5,13 @@ import { Navigate } from "react-router-dom"
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { Modal } from "../components/Modal.tsx"
-import type { AccessLevel, Role, User } from "../types.ts"
+import type {
+  AccessLevel,
+  MatrizUbicacionesResponse,
+  PermisoUbicacionItem,
+  Role,
+  User,
+} from "../types.ts"
 
 const ACCESS_OPTIONS: { value: AccessLevel; label: string }[] = [
   { value: "none", label: "Sin acceso" },
@@ -77,6 +83,35 @@ export function UsersPage() {
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
   const [pending, setPending] = useState(false)
+  const [activeTab, setActiveTab] = useState<"usuarios" | "ubicaciones">("usuarios")
+  const [matriz, setMatriz] = useState<MatrizUbicacionesResponse | null>(null)
+  const [locDrafts, setLocDrafts] = useState<Record<number, PermisoUbicacionItem[]>>({})
+  const [resetLinkModal, setResetLinkModal] = useState<{
+    username: string
+    reset_url: string
+    token: string
+    expira_en: string
+  } | null>(null)
+
+  async function loadMatriz() {
+    if (!isAdmin && actor?.role?.code !== "gerencia") return
+    try {
+      const res = await api<MatrizUbicacionesResponse>("/api/usuarios/permisos-ubicacion/matriz/")
+      setMatriz(res)
+      const drafts: Record<number, PermisoUbicacionItem[]> = {}
+      for (const u of res.usuarios) {
+        drafts[u.id] = (u.permisos_ubicacion ?? []).map((p) => ({
+          ubicacion_id: p.ubicacion_id,
+          punto_venta_id: p.punto_venta_id,
+          puede_ver: p.puede_ver,
+          puede_operar: p.puede_operar,
+        }))
+      }
+      setLocDrafts(drafts)
+    } catch {
+      // Silencioso si no tiene acceso
+    }
+  }
 
   async function load() {
     const [nextUsers, nextRoles] = await Promise.all([
@@ -230,8 +265,104 @@ export function UsersPage() {
       await api(`/api/usuarios/${target.id}/`, { method: "DELETE" })
       setNotice(`Usuario ${target.username} eliminado correctamente.`)
       await load()
+      await loadMatriz()
     } catch (cause) {
       setError(cause instanceof ApiError ? cause.message : "No se pudo eliminar el usuario.")
+    } finally {
+      setPending(false)
+    }
+  }
+
+  function getLocState(userId: number, kind: "ubicacion" | "pdv", targetId: number) {
+    const items = locDrafts[userId] ?? []
+    const found = items.find((i) =>
+      kind === "ubicacion" ? i.ubicacion_id === targetId : i.punto_venta_id === targetId,
+    )
+    return {
+      ver: Boolean(found?.puede_ver || found?.puede_operar),
+      operar: Boolean(found?.puede_operar),
+    }
+  }
+
+  function toggleLocPerm(
+    userId: number,
+    kind: "ubicacion" | "pdv",
+    targetId: number,
+    field: "ver" | "operar",
+    checked: boolean,
+  ) {
+    setLocDrafts((prev) => {
+      const current = [...(prev[userId] ?? [])]
+      const idx = current.findIndex((i) =>
+        kind === "ubicacion" ? i.ubicacion_id === targetId : i.punto_venta_id === targetId,
+      )
+      const existing: PermisoUbicacionItem =
+        idx >= 0
+          ? { ...current[idx] }
+          : {
+              ubicacion_id: kind === "ubicacion" ? targetId : null,
+              punto_venta_id: kind === "pdv" ? targetId : null,
+              puede_ver: false,
+              puede_operar: false,
+            }
+      if (field === "operar") {
+        existing.puede_operar = checked
+        if (checked) existing.puede_ver = true
+      } else {
+        existing.puede_ver = checked
+        if (!checked) existing.puede_operar = false
+      }
+      const next = current.filter((_, i) => i !== idx)
+      if (existing.puede_ver || existing.puede_operar) {
+        next.push(existing)
+      }
+      return { ...prev, [userId]: next }
+    })
+  }
+
+  async function saveLocationPerms(userId: number, limpiar = false) {
+    setPending(true)
+    setError("")
+    setNotice("")
+    try {
+      const payload = limpiar ? { limpiar: true } : { permisos: locDrafts[userId] ?? [] }
+      const updated = await api<User>(`/api/usuarios/${userId}/permisos-ubicacion/`, {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      })
+      if (updated.id === actor?.id) await refreshUser()
+      setNotice(
+        limpiar
+          ? `Se eliminaron las restricciones por ubicación de ${updated.full_name}.`
+          : `Permisos por ubicación guardados para ${updated.full_name}.`,
+      )
+      await load()
+      await loadMatriz()
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudieron guardar los permisos por ubicación.")
+    } finally {
+      setPending(false)
+    }
+  }
+
+  async function onGenerateResetLink(target: User) {
+    setPending(true)
+    setError("")
+    setNotice("")
+    try {
+      const res = await api<{
+        username: string
+        token: string
+        reset_url: string
+        expira_en: string
+        smtp_sent: boolean
+      }>(`/api/usuarios/${target.id}/generar-enlace-recuperacion/`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      })
+      setResetLinkModal(res)
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo generar el enlace de recuperación.")
     } finally {
       setPending(false)
     }
@@ -262,6 +393,167 @@ export function UsersPage() {
         </p>
       ) : null}
       {notice ? <p className="ok">{notice}</p> : null}
+
+      {(isAdmin || actor?.role?.code === "gerencia") ? (
+        <div className="tabs-bar">
+          <button
+            type="button"
+            className={activeTab === "usuarios" ? "tab-btn active" : "tab-btn"}
+            onClick={() => setActiveTab("usuarios")}
+          >
+            Usuarios y Roles
+          </button>
+          <button
+            type="button"
+            className={activeTab === "ubicaciones" ? "tab-btn active" : "tab-btn"}
+            onClick={() => {
+              setActiveTab("ubicaciones")
+              void loadMatriz()
+            }}
+          >
+            Matriz de Permisos por Ubicación
+          </button>
+        </div>
+      ) : null}
+
+      {activeTab === "ubicaciones" ? (
+        <section className="card">
+          <div className="page-head" style={{ marginBottom: "0.75rem" }}>
+            <div>
+              <h2>Matriz de Permisos por Ubicación</h2>
+              <p className="muted">
+                Si un usuario no tiene restricciones asignadas, accede según su rol. Al asignar al menos una ubicación o punto de venta, el servidor restringe estrictamente sus consultas y operaciones a lo marcado.
+              </p>
+            </div>
+            <button type="button" className="button button-quiet" onClick={() => void loadMatriz()}>
+              Actualizar matriz
+            </button>
+          </div>
+          {!matriz ? (
+            <p className="muted">Cargando matriz de ubicaciones…</p>
+          ) : (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Usuario</th>
+                    <th>Rol</th>
+                    {matriz.ubicaciones.map((u) => (
+                      <th key={`u-${u.id}`}>{u.nombre}</th>
+                    ))}
+                    {matriz.puntos_venta.map((pv) => (
+                      <th key={`pv-${pv.id}`}>PDV: {pv.name}</th>
+                    ))}
+                    {isAdmin ? <th>Acciones</th> : null}
+                  </tr>
+                </thead>
+                <tbody>
+                  {matriz.usuarios.map((u) => {
+                    const globalRole = Boolean(u.is_admin || u.role?.code === "admin" || u.role?.code === "gerencia")
+                    return (
+                      <tr key={u.id}>
+                        <td>
+                          <strong>{u.full_name}</strong>
+                          <div className="cell-sub">{u.username}</div>
+                        </td>
+                        <td>{u.role?.name ?? "Sin rol"}</td>
+                        {matriz.ubicaciones.map((ub) => {
+                          const st = getLocState(u.id, "ubicacion", ub.id)
+                          return (
+                            <td key={`u-${u.id}-${ub.id}`}>
+                              {globalRole ? (
+                                <span className="pill">Global</span>
+                              ) : (
+                                <div style={{ display: "flex", flexDirection: "column", gap: "0.2rem", fontSize: "0.78rem" }}>
+                                  <label style={{ display: "flex", alignItems: "center", gap: "0.25rem" }}>
+                                    <input
+                                      type="checkbox"
+                                      disabled={!isAdmin}
+                                      checked={st.ver}
+                                      onChange={(e) => toggleLocPerm(u.id, "ubicacion", ub.id, "ver", e.target.checked)}
+                                    />
+                                    Ver
+                                  </label>
+                                  <label style={{ display: "flex", alignItems: "center", gap: "0.25rem" }}>
+                                    <input
+                                      type="checkbox"
+                                      disabled={!isAdmin}
+                                      checked={st.operar}
+                                      onChange={(e) => toggleLocPerm(u.id, "ubicacion", ub.id, "operar", e.target.checked)}
+                                    />
+                                    Operar
+                                  </label>
+                                </div>
+                              )}
+                            </td>
+                          )
+                        })}
+                        {matriz.puntos_venta.map((pv) => {
+                          const st = getLocState(u.id, "pdv", pv.id)
+                          return (
+                            <td key={`pv-${u.id}-${pv.id}`}>
+                              {globalRole ? (
+                                <span className="pill">Global</span>
+                              ) : (
+                                <div style={{ display: "flex", flexDirection: "column", gap: "0.2rem", fontSize: "0.78rem" }}>
+                                  <label style={{ display: "flex", alignItems: "center", gap: "0.25rem" }}>
+                                    <input
+                                      type="checkbox"
+                                      disabled={!isAdmin}
+                                      checked={st.ver}
+                                      onChange={(e) => toggleLocPerm(u.id, "pdv", pv.id, "ver", e.target.checked)}
+                                    />
+                                    Ver
+                                  </label>
+                                  <label style={{ display: "flex", alignItems: "center", gap: "0.25rem" }}>
+                                    <input
+                                      type="checkbox"
+                                      disabled={!isAdmin}
+                                      checked={st.operar}
+                                      onChange={(e) => toggleLocPerm(u.id, "pdv", pv.id, "operar", e.target.checked)}
+                                    />
+                                    Operar
+                                  </label>
+                                </div>
+                              )}
+                            </td>
+                          )
+                        })}
+                        {isAdmin ? (
+                          <td>
+                            {globalRole ? (
+                              <span className="muted">Sin restricciones</span>
+                            ) : (
+                              <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem" }}>
+                                <button
+                                  type="button"
+                                  className="button"
+                                  disabled={pending}
+                                  onClick={() => void saveLocationPerms(u.id, false)}
+                                >
+                                  Guardar
+                                </button>
+                                <button
+                                  type="button"
+                                  className="button button-quiet"
+                                  disabled={pending}
+                                  onClick={() => void saveLocationPerms(u.id, true)}
+                                >
+                                  Sin restricciones
+                                </button>
+                              </div>
+                            )}
+                          </td>
+                        ) : null}
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      ) : (
       <div className={canManage ? "users-layout" : "users-layout single"}>
         <section>
           <div className="toolbar">
@@ -333,6 +625,16 @@ export function UsersPage() {
                               onClick={() => openPermsModal(item)}
                             >
                               Permisos
+                            </button>
+                          ) : null}
+                          {isAdmin && item.is_active ? (
+                            <button
+                              type="button"
+                              className="button button-quiet"
+                              disabled={pending}
+                              onClick={() => void onGenerateResetLink(item)}
+                            >
+                              Recuperación
                             </button>
                           ) : null}
                           {isAdmin && item.id !== actor?.id ? (
@@ -537,6 +839,45 @@ export function UsersPage() {
           ) : null}
         </Modal>
       </div>
+      )}
+
+      <Modal
+        open={Boolean(resetLinkModal)}
+        title={resetLinkModal ? `Enlace de recuperación: ${resetLinkModal.username}` : "Enlace de recuperación"}
+        onClose={() => setResetLinkModal(null)}
+      >
+        {resetLinkModal ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
+            <p className="muted" style={{ margin: 0 }}>
+              Comparte este enlace o token temporal con el usuario. Expira el{" "}
+              <strong>{new Date(resetLinkModal.expira_en).toLocaleString()}</strong>.
+            </p>
+            <label>
+              Enlace seguro
+              <input type="text" readOnly value={resetLinkModal.reset_url} onFocus={(e) => e.target.select()} />
+            </label>
+            <label>
+              Token directo
+              <input type="text" readOnly value={resetLinkModal.token} onFocus={(e) => e.target.select()} />
+            </label>
+            <div className="actions" style={{ justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                className="button"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(resetLinkModal.reset_url)
+                  setNotice("Enlace de recuperación copiado al portapapeles.")
+                }}
+              >
+                Copiar enlace
+              </button>
+              <button type="button" className="button button-quiet" onClick={() => setResetLinkModal(null)}>
+                Cerrar
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </Modal>
     </div>
   )
 }

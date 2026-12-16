@@ -933,3 +933,37 @@ class ProgramacionPagoCxPLinea(TransactionalModelMixin):
         ordering = ["id"]
         verbose_name = "línea de programación de pago CxP"
         verbose_name_plural = "líneas de programación de pago CxP"
+
+
+class RegistroTemperatura(models.Model):
+    ubicacion = models.ForeignKey(
+        Ubicacion,
+        verbose_name="ubicación",
+        related_name="registros_temperatura",
+        on_delete=models.CASCADE,
+    )
+    temperatura_c = models.DecimalField("temperatura (°C)", max_digits=6, decimal_places=2)
+    rango_min = models.DecimalField("rango mínimo (°C)", max_digits=6, decimal_places=2, default=Decimal("-2.00"))
+    rango_max = models.DecimalField("rango máximo (°C)", max_digits=6, decimal_places=2, default=Decimal("4.00"))
+    fuera_de_rango = models.BooleanField("fuera de rango", default=False)
+    observacion = models.CharField("observación", max_length=255, blank=True, default="")
+    registrado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="registros_temperatura",
+    )
+    registrado_en = models.DateTimeField("registrado en", auto_now_add=True)
+
+    class Meta:
+        ordering = ["-registrado_en", "-id"]
+        verbose_name = "registro de temperatura"
+        verbose_name_plural = "registros de temperatura"
+
+    def save(self, *args, **kwargs):
+        self.fuera_de_rango = bool(self.temperatura_c < self.rango_min or self.temperatura_c > self.rango_max)
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.ubicacion} · {self.temperatura_c}°C"
