@@ -269,10 +269,14 @@ class Compra(TransactionalModelMixin):
         agg = self.pagos.aggregate(m=Sum("monto"), r=Sum("monto_retencion"))
         return (agg["m"] or Decimal("0.00")) + (agg["r"] or Decimal("0.00"))
 
+    def devuelto(self):
+        agg = self.devoluciones.filter(estado="confirmada").aggregate(t=Sum("total"))
+        return agg["t"] or Decimal("0.00")
+
     def saldo_pendiente(self):
         if self.estado == EstadoCompra.ANULADA:
             return Decimal("0.00")
-        return max(self.neto_a_pagar() - self.pagado(), Decimal("0.00"))
+        return max(self.neto_a_pagar() - self.pagado() - self.devuelto(), Decimal("0.00"))
 
     def __str__(self):
         return f"{self.codigo} · {self.proveedor} ({self.numero_factura})"
@@ -474,6 +478,8 @@ class TipoKardex(models.TextChoices):
     TRASLADO_ENTRADA = "traslado_entrada", "Traslado interno (Entrada)"
     AJUSTE_ENTRADA = "ajuste_entrada", "Ajuste de inventario (+)"
     AJUSTE_SALIDA = "ajuste_salida", "Ajuste de inventario (-)"
+    DEVOLUCION_PROVEEDOR = "devolucion_proveedor", "Devolución a proveedor"
+    DEVOLUCION_CLIENTE = "devolucion_cliente", "Devolución de cliente"
 
 
 class KardexMovimiento(TransactionalModelMixin):
@@ -687,3 +693,243 @@ class ManifiestoBodegaSecaLinea(models.Model):
         ordering = ["id"]
         verbose_name = "línea de manifiesto de bodega seca"
         verbose_name_plural = "líneas de manifiesto de bodega seca"
+
+
+class EstadoConteoFisico(models.TextChoices):
+    BORRADOR = "borrador", "Borrador"
+    EN_CONTEO = "en_conteo", "En conteo"
+    CONCILIADO = "conciliado", "Conciliado"
+    ANULADO = "anulado", "Anulado"
+
+
+class ConteoFisico(TransactionalModelMixin):
+    codigo = models.CharField("código", max_length=24, unique=True, blank=True)
+    ubicacion = models.ForeignKey(
+        Ubicacion,
+        verbose_name="ubicación / bodega",
+        on_delete=models.PROTECT,
+        related_name="conteos_fisicos",
+    )
+    fecha = models.DateField("fecha", default=timezone.localdate)
+    estado = models.CharField(
+        "estado",
+        max_length=20,
+        choices=EstadoConteoFisico.choices,
+        default=EstadoConteoFisico.BORRADOR,
+    )
+    modo_ciego = models.BooleanField("modo conteo ciego", default=True)
+    nota = models.CharField("nota", max_length=255, blank=True, default="")
+    comentario_aprobacion = models.TextField("comentario de aprobación", blank=True, default="")
+    creado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="conteos_fisicos_creados",
+    )
+    cerrado_conteo_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="conteos_fisicos_cerrados",
+    )
+    aprobado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="conteos_fisicos_aprobados",
+    )
+    cerrado_conteo_en = models.DateTimeField("conteo cerrado en", null=True, blank=True)
+    aprobado_en = models.DateTimeField("aprobado en", null=True, blank=True)
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+
+    class Meta:
+        ordering = ["-fecha", "-id"]
+        verbose_name = "conteo físico"
+        verbose_name_plural = "conteos físicos"
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        if not self.codigo:
+            self.codigo = f"CNT-{self.pk:05d}"
+            super().save(update_fields=["codigo"])
+
+    def __str__(self):
+        return f"{self.codigo} · {self.ubicacion.nombre} ({self.get_estado_display()})"
+
+
+class ConteoFisicoLinea(models.Model):
+    conteo = models.ForeignKey(ConteoFisico, related_name="lineas", on_delete=models.CASCADE)
+    producto = models.ForeignKey("productos.Producto", on_delete=models.PROTECT)
+    lote = models.CharField("lote", max_length=40, blank=True, default="")
+    fecha_vencimiento = models.DateField("vencimiento", null=True, blank=True)
+    existencia_sistema = models.DecimalField("existencia sistema", max_digits=14, decimal_places=3, default=0)
+    existencia_fisica = models.DecimalField("existencia física", max_digits=14, decimal_places=3, null=True, blank=True)
+    diferencia = models.DecimalField("diferencia", max_digits=14, decimal_places=3, default=0)
+    costo_unitario = models.DecimalField("costo unitario", max_digits=12, decimal_places=4, default=0)
+    valor_diferencia = models.DecimalField("valor diferencia", max_digits=14, decimal_places=2, default=0)
+    nota = models.CharField("nota", max_length=200, blank=True, default="")
+
+    class Meta:
+        ordering = ["producto__nombre", "id"]
+        verbose_name = "línea de conteo físico"
+        verbose_name_plural = "líneas de conteo físico"
+
+
+class EstadoDevolucionCompra(models.TextChoices):
+    CONFIRMADA = "confirmada", "Confirmada"
+    ANULADA = "anulada", "Anulada"
+
+
+class DevolucionCompra(TransactionalModelMixin):
+    codigo = models.CharField("código", max_length=24, unique=True, blank=True)
+    compra = models.ForeignKey(Compra, related_name="devoluciones", on_delete=models.PROTECT)
+    proveedor = models.ForeignKey("libros.Proveedor", related_name="devoluciones_compra", on_delete=models.PROTECT)
+    ubicacion = models.ForeignKey(Ubicacion, related_name="devoluciones_compra", on_delete=models.PROTECT)
+    fecha = models.DateField("fecha", default=timezone.localdate)
+    numero_nota_proveedor = models.CharField("número de nota crédito/débito proveedor", max_length=60)
+    motivo = models.TextField("motivo de devolución")
+    estado = models.CharField(
+        "estado",
+        max_length=20,
+        choices=EstadoDevolucionCompra.choices,
+        default=EstadoDevolucionCompra.CONFIRMADA,
+    )
+    subtotal = models.DecimalField("subtotal", max_digits=14, decimal_places=2, default=0)
+    impuesto = models.DecimalField("ISV", max_digits=14, decimal_places=2, default=0)
+    total = models.DecimalField("total", max_digits=14, decimal_places=2, default=0)
+    creado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="devoluciones_compra_creadas",
+    )
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+
+    class Meta:
+        ordering = ["-fecha", "-id"]
+        verbose_name = "devolución a proveedor"
+        verbose_name_plural = "devoluciones a proveedores"
+
+    def save(self, *args, **kwargs):
+        self.numero_nota_proveedor = (self.numero_nota_proveedor or "").strip()
+        super().save(*args, **kwargs)
+        if not self.codigo:
+            self.codigo = f"DVC-{self.pk:05d}"
+            super().save(update_fields=["codigo"])
+
+    def __str__(self):
+        return f"{self.codigo} · {self.compra.codigo} ({self.numero_nota_proveedor})"
+
+
+class DevolucionCompraLinea(TransactionalModelMixin):
+    devolucion = models.ForeignKey(DevolucionCompra, related_name="lineas", on_delete=models.CASCADE)
+    compra_linea = models.ForeignKey(CompraLinea, related_name="devoluciones", on_delete=models.PROTECT)
+    producto = models.ForeignKey("productos.Producto", on_delete=models.PROTECT)
+    lote = models.CharField("lote", max_length=40, blank=True, default="")
+    fecha_vencimiento = models.DateField("vencimiento", null=True, blank=True)
+    cantidad = models.DecimalField("cantidad devuelta", max_digits=14, decimal_places=3)
+    costo_unitario = models.DecimalField("costo unitario", max_digits=12, decimal_places=4)
+    tasa_impuesto = models.DecimalField("tasa ISV (%)", max_digits=5, decimal_places=2, default=0)
+    base_imponible = models.DecimalField("base imponible", max_digits=14, decimal_places=2, default=0)
+    impuesto_monto = models.DecimalField("ISV", max_digits=14, decimal_places=2, default=0)
+    total_linea = models.DecimalField("total línea", max_digits=14, decimal_places=2, default=0)
+
+    class Meta:
+        ordering = ["id"]
+        verbose_name = "línea de devolución a proveedor"
+        verbose_name_plural = "líneas de devolución a proveedor"
+
+
+class EstadoProgramacionPago(models.TextChoices):
+    PENDIENTE_APROBACION = "pendiente_aprobacion", "Pendiente de aprobación"
+    APROBADO = "aprobado", "Aprobado"
+    EJECUTADO = "ejecutado", "Ejecutado"
+    RECHAZADO = "rechazado", "Rechazado"
+
+
+class ProgramacionPagoCxP(TransactionalModelMixin):
+    codigo = models.CharField("código", max_length=24, unique=True, blank=True)
+    fecha_programada = models.DateField("fecha programada de pago")
+    forma_pago = models.CharField(
+        "forma de pago",
+        max_length=20,
+        choices=[
+            ("efectivo", "Efectivo"),
+            ("transferencia", "Transferencia"),
+            ("voucher", "Voucher (POS/Tarjeta)"),
+            ("deposito", "Depósito"),
+            ("cheque", "Cheque"),
+        ],
+        default="transferencia",
+    )
+    banco = models.CharField("banco", max_length=40, blank=True, default="")
+    estado = models.CharField(
+        "estado",
+        max_length=24,
+        choices=EstadoProgramacionPago.choices,
+        default=EstadoProgramacionPago.PENDIENTE_APROBACION,
+    )
+    monto_total = models.DecimalField("monto total", max_digits=14, decimal_places=2, default=0)
+    nota = models.CharField("nota", max_length=255, blank=True, default="")
+    comentario_gerencia = models.TextField("comentario de gerencia", blank=True, default="")
+    referencia_ejecucion = models.CharField("referencia de ejecución", max_length=80, blank=True, default="")
+    creado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="programaciones_cxp_creadas",
+    )
+    aprobado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="programaciones_cxp_aprobadas",
+    )
+    ejecutado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="programaciones_cxp_ejecutadas",
+    )
+    aprobado_en = models.DateTimeField("aprobado en", null=True, blank=True)
+    ejecutado_en = models.DateTimeField("ejecutado en", null=True, blank=True)
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+
+    class Meta:
+        ordering = ["-fecha_programada", "-id"]
+        verbose_name = "programación de pago CxP"
+        verbose_name_plural = "programaciones de pagos CxP"
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        if not self.codigo:
+            self.codigo = f"PRG-{self.pk:05d}"
+            super().save(update_fields=["codigo"])
+
+    def __str__(self):
+        return f"{self.codigo} · {self.fecha_programada} (L {self.monto_total:.2f})"
+
+
+class ProgramacionPagoCxPLinea(TransactionalModelMixin):
+    programacion = models.ForeignKey(ProgramacionPagoCxP, related_name="lineas", on_delete=models.CASCADE)
+    compra = models.ForeignKey(Compra, related_name="programaciones_pago", on_delete=models.PROTECT)
+    monto_programado = models.DecimalField("monto programado", max_digits=14, decimal_places=2)
+    pago_generado = models.OneToOneField(
+        PagoProveedor,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="programacion_linea",
+    )
+
+    class Meta:
+        ordering = ["id"]
+        verbose_name = "línea de programación de pago CxP"
+        verbose_name_plural = "líneas de programación de pago CxP"

@@ -108,6 +108,7 @@ REGLAS_BASE = [
     ("COMPRA_ISV_CREDITO", "ISV Crédito Fiscal en Compras", "compras", "Registro de ISV acreditable en compras confirmadas", "1105.01", "2101.01"),
     ("COMPRA_RETENCION_ISR", "Retención ISR por Pagar en Compras/CxP", "compras", "Retención ISR (12.5%, 1%, etc.) a favor de la SAR", "2101.01", "2102.02"),
     ("COMPRA_RETENCION_ISV", "Retención ISV por Pagar en Compras/CxP", "compras", "Retención ISV a favor de la SAR", "2101.01", "2102.03"),
+    ("DEVOLUCION_COMPRA_PROVEEDOR", "Devolución formal a proveedor (NC/ND)", "compras", "Rebaja de CxP Proveedores contra Inventario de Mercadería", "2101.01", "1104.01"),
     # Cobros CxC y Pagos CxP
     ("COBRO_CXC_EFECTIVO", "Cobro de CxC en efectivo", "cxc", "Ingreso a Caja PDV por abono de cliente", "1101.02", "1103.01"),
     ("COBRO_CXC_BANCO_ATLANTIDA", "Cobro de CxC Banco Atlántida", "cxc", "Abono de cliente en Banco Atlántida", "1102.01", "1103.01"),
@@ -702,5 +703,389 @@ def contabilizar_ajuste_inventario(solicitud, diff, costo_total, usuario=None):
         origen_evento="ajuste_inventario",
         origen_objeto=solicitud,
         clave_unica=f"ajuste_inventario:{solicitud.pk}",
+        validar_periodo=False,
+    )
+
+
+def contabilizar_conteo_fisico(conteo, usuario=None):
+    """
+    Genera la partida contable balanceada por sobrantes y faltantes de un Conteo Físico conciliado.
+    """
+    lineas_conteo = list(conteo.lineas.all())
+    valor_sobrantes = sum((_d2(l.valor_diferencia) for l in lineas_conteo if l.valor_diferencia > ZERO), ZERO)
+    valor_faltantes = sum((_d2(abs(l.valor_diferencia)) for l in lineas_conteo if l.valor_diferencia < ZERO), ZERO)
+
+    if valor_sobrantes <= ZERO and valor_faltantes <= ZERO:
+        return None
+
+    lineas = []
+    if valor_sobrantes > ZERO:
+        regla_sob = _get_regla("AJUSTE_INVENTARIO_SOBRANTE")
+        if regla_sob and regla_sob.cuenta_debe and regla_sob.cuenta_haber:
+            lineas.append(
+                {
+                    "cuenta": regla_sob.cuenta_debe,
+                    "descripcion": f"Sobrante conteo {conteo.codigo} ({conteo.ubicacion.nombre})",
+                    "debe": valor_sobrantes,
+                    "haber": ZERO,
+                }
+            )
+            lineas.append(
+                {
+                    "cuenta": regla_sob.cuenta_haber,
+                    "descripcion": f"Ingreso por sobrante conteo {conteo.codigo}",
+                    "debe": ZERO,
+                    "haber": valor_sobrantes,
+                }
+            )
+
+    if valor_faltantes > ZERO:
+        regla_fal = _get_regla("AJUSTE_INVENTARIO_FALTANTE")
+        if regla_fal and regla_fal.cuenta_debe and regla_fal.cuenta_haber:
+            lineas.append(
+                {
+                    "cuenta": regla_fal.cuenta_debe,
+                    "descripcion": f"Faltante conteo {conteo.codigo} ({conteo.ubicacion.nombre})",
+                    "debe": valor_faltantes,
+                    "haber": ZERO,
+                }
+            )
+            lineas.append(
+                {
+                    "cuenta": regla_fal.cuenta_haber,
+                    "descripcion": f"Baja inventario por faltante {conteo.codigo}",
+                    "debe": ZERO,
+                    "haber": valor_faltantes,
+                }
+            )
+
+    if not lineas:
+        return None
+
+    return crear_partida_contable(
+        fecha=conteo.fecha,
+        tipo=TipoPartida.AJUSTE,
+        concepto=f"Conciliación Conteo Físico {conteo.codigo} · {conteo.ubicacion.nombre}",
+        lineas=lineas,
+        usuario=usuario or conteo.aprobado_por,
+        referencia=conteo.codigo,
+        origen_modulo="bodega",
+        origen_evento="conteo_fisico_conciliado",
+        origen_objeto=conteo,
+        clave_unica=f"conteo_fisico:{conteo.pk}",
+        validar_periodo=False,
+    )
+
+
+def contabilizar_devolucion_compra(devolucion, usuario=None):
+    """
+    Contabiliza una devolución formal a proveedor:
+    Debe: Proveedores CxP (total)
+    Haber: Inventario de Mercadería (subtotal) + ISV Crédito Fiscal (impuesto)
+    """
+    subtotal = _d2(devolucion.subtotal)
+    isv = _d2(devolucion.impuesto)
+    total = _d2(devolucion.total)
+    if total <= ZERO:
+        return None
+
+    regla = _get_regla("DEVOLUCION_COMPRA_PROVEEDOR")
+    cta_cxp = regla.cuenta_debe if regla and regla.cuenta_debe else _cuenta_haber_regla("COMPRA_CREDITO_CXP")
+    cta_inv = regla.cuenta_haber if regla and regla.cuenta_haber else _cuenta_debe_regla("COMPRA_CREDITO_CXP")
+    if not cta_cxp or not cta_inv:
+        return None
+
+    lineas = [
+        {
+            "cuenta": cta_cxp,
+            "descripcion": f"Rebaja CxP {devolucion.proveedor.nombre} ({devolucion.numero_nota_proveedor})",
+            "debe": total,
+            "haber": ZERO,
+        }
+    ]
+    if subtotal > ZERO:
+        lineas.append(
+            {
+                "cuenta": cta_inv,
+                "descripcion": f"Salida inventario devolución {devolucion.codigo}",
+                "debe": ZERO,
+                "haber": subtotal,
+            }
+        )
+    if isv > ZERO:
+        cta_isv = _cuenta_debe_regla("COMPRA_ISV_CREDITO")
+        if cta_isv:
+            lineas.append(
+                {
+                    "cuenta": cta_isv,
+                    "descripcion": f"Reversión ISV Crédito Fiscal {devolucion.numero_nota_proveedor}",
+                    "debe": ZERO,
+                    "haber": isv,
+                }
+            )
+        else:
+            # Fallback si no existe regla ISV: ajustar contra inventario para mantener cuadre
+            lineas[1]["haber"] = _d2(subtotal + isv)
+
+    return crear_partida_contable(
+        fecha=devolucion.fecha,
+        tipo=TipoPartida.AUTOMATICA,
+        concepto=f"Devolución a proveedor {devolucion.codigo} · {devolucion.proveedor.nombre} (NC {devolucion.numero_nota_proveedor})",
+        lineas=lineas,
+        usuario=usuario or devolucion.creado_por,
+        referencia=devolucion.numero_nota_proveedor or devolucion.codigo,
+        origen_modulo="bodega",
+        origen_evento="devolucion_compra",
+        origen_objeto=devolucion,
+        clave_unica=f"devolucion_compra:{devolucion.pk}",
+        validar_periodo=False,
+    )
+
+
+def contabilizar_devolucion_cliente(
+    devolucion,
+    *,
+    fecha_asiento,
+    costo_reingreso=ZERO,
+    costo_perdida=ZERO,
+    costo_reemplazo=ZERO,
+    base_reemplazo=ZERO,
+    isv_reemplazo=ZERO,
+    tasa_reemplazo=Decimal("0.00"),
+    usuario=None,
+):
+    """
+    Contabiliza una devolución de cliente fechada en `fecha_asiento` (hoy) para evitar
+    descuadres en días anteriores cuando `es_dia_diferente` es True.
+    """
+    lineas = []
+    decision = devolucion.decision
+    c_reing = _d2(costo_reingreso)
+    c_perd = _d2(costo_perdida)
+    c_reemp = _d2(costo_reemplazo)
+
+    cta_inv = _cuenta_haber_regla("VENTA_COSTO")
+    cta_costo = _cuenta_debe_regla("VENTA_COSTO")
+    regla_merma = _get_regla("MERMA_INVENTARIO")
+    cta_merma = regla_merma.cuenta_debe if regla_merma and regla_merma.cuenta_debe else None
+
+    if decision == "cambio_mismo_producto":
+        # El cliente devuelve producto dañado/defectuoso y se le entrega uno bueno de inventario.
+        # Si el devuelto es pérdida: Gasto Mermas (Debe) vs Inventario (Haber) por el costo del producto entregado.
+        if c_perd > ZERO and cta_merma and cta_inv:
+            lineas.append(
+                {
+                    "cuenta": cta_merma,
+                    "descripcion": f"Pérdida por cambio de producto {devolucion.codigo}",
+                    "debe": c_perd,
+                    "haber": ZERO,
+                }
+            )
+            lineas.append(
+                {
+                    "cuenta": cta_inv,
+                    "descripcion": f"Salida inventario reemplazo {devolucion.codigo}",
+                    "debe": ZERO,
+                    "haber": c_perd,
+                }
+            )
+    else:
+        # Calcular base e ISV de las líneas devueltas
+        base_dev = ZERO
+        isv_dev = ZERO
+        for dl in devolucion.lineas.select_related("factura_linea").all():
+            tasa = Decimal(dl.factura_linea.tasa_impuesto or 0)
+            imp = _d2(dl.importe)
+            if tasa > ZERO:
+                b = _d2(imp / (Decimal("1") + tasa / Decimal("100")))
+                i = imp - b
+            else:
+                b = imp
+                i = ZERO
+            base_dev += b
+            isv_dev += i
+        monto_dev = _d2(devolucion.monto_devuelto)
+        diff_red = monto_dev - (base_dev + isv_dev)
+        if diff_red != ZERO:
+            base_dev += diff_red
+
+        regla_nc = _get_regla("DEVOLUCION_COMPENSACION_VENTA")
+        cta_dev_ventas = regla_nc.cuenta_debe if regla_nc and regla_nc.cuenta_debe else None
+        cta_cxc = regla_nc.cuenta_haber if regla_nc and regla_nc.cuenta_haber else None
+        cta_isv_debito = _cuenta_haber_regla("VENTA_ISV_DEBITO")
+
+        if decision == "devolver_dinero":
+            if base_dev > ZERO and cta_dev_ventas:
+                lineas.append(
+                    {
+                        "cuenta": cta_dev_ventas,
+                        "descripcion": f"Devolución s/venta {devolucion.codigo} ({devolucion.factura.codigo})",
+                        "debe": base_dev,
+                        "haber": ZERO,
+                    }
+                )
+            if isv_dev > ZERO and cta_isv_debito:
+                lineas.append(
+                    {
+                        "cuenta": cta_isv_debito,
+                        "descripcion": f"Reversión ISV Débito {devolucion.codigo}",
+                        "debe": isv_dev,
+                        "haber": ZERO,
+                    }
+                )
+            if monto_dev > ZERO:
+                if devolucion.forma_reembolso == "efectivo":
+                    cta_reemb = _cta_pago_cliente("efectivo", "")
+                elif devolucion.forma_reembolso == "transferencia":
+                    cta_reemb = _cta_pago_cliente("transferencia", devolucion.banco_reembolso)
+                else:
+                    cta_reemb = cta_cxc
+                if cta_reemb:
+                    lineas.append(
+                        {
+                            "cuenta": cta_reemb,
+                            "descripcion": f"Reembolso / NC {devolucion.codigo} ({devolucion.cliente.nombre})",
+                            "debe": ZERO,
+                            "haber": monto_dev,
+                        }
+                    )
+        elif decision == "cambio_otro_producto":
+            b_reemp = _d2(base_reemplazo)
+            i_reemp = _d2(isv_reemplazo)
+            m_reemp = _d2(b_reemp + i_reemp)
+            # Reversión por Nota de Crédito sobre lo devuelto
+            if base_dev > ZERO and cta_dev_ventas:
+                lineas.append(
+                    {
+                        "cuenta": cta_dev_ventas,
+                        "descripcion": f"NC por cambio producto {devolucion.codigo}",
+                        "debe": base_dev,
+                        "haber": ZERO,
+                    }
+                )
+            if isv_dev > ZERO and cta_isv_debito:
+                lineas.append(
+                    {
+                        "cuenta": cta_isv_debito,
+                        "descripcion": f"Reversión ISV devolución {devolucion.codigo}",
+                        "debe": isv_dev,
+                        "haber": ZERO,
+                    }
+                )
+            # Nuevo ingreso por el producto sustituto
+            if Decimal(tasa_reemplazo or 0) == Decimal("18.00"):
+                cta_venta_reemp = _cuenta_haber_regla("VENTA_INGRESO_GRAVADA_18")
+            elif Decimal(tasa_reemplazo or 0) == Decimal("15.00"):
+                cta_venta_reemp = _cuenta_haber_regla("VENTA_INGRESO_GRAVADA_15")
+            else:
+                cta_venta_reemp = _cuenta_haber_regla("VENTA_INGRESO_EXENTA")
+
+            if b_reemp > ZERO and cta_venta_reemp:
+                lineas.append(
+                    {
+                        "cuenta": cta_venta_reemp,
+                        "descripcion": f"Entrega producto sustituto {devolucion.codigo}",
+                        "debe": ZERO,
+                        "haber": b_reemp,
+                    }
+                )
+            if i_reemp > ZERO and cta_isv_debito:
+                lineas.append(
+                    {
+                        "cuenta": cta_isv_debito,
+                        "descripcion": f"ISV producto sustituto {devolucion.codigo}",
+                        "debe": ZERO,
+                        "haber": i_reemp,
+                    }
+                )
+            # Balancear cualquier diferencia entre monto_dev y m_reemp contra CxC / Devoluciones
+            diff_cambio = monto_dev - m_reemp
+            if diff_cambio > ZERO and cta_cxc:
+                lineas.append(
+                    {
+                        "cuenta": cta_cxc,
+                        "descripcion": f"Saldo a favor / ajuste cambio {devolucion.codigo}",
+                        "debe": ZERO,
+                        "haber": diff_cambio,
+                    }
+                )
+            elif diff_cambio < ZERO and cta_cxc:
+                lineas.append(
+                    {
+                        "cuenta": cta_cxc,
+                        "descripcion": f"Diferencia por cambio producto {devolucion.codigo}",
+                        "debe": abs(diff_cambio),
+                        "haber": ZERO,
+                    }
+                )
+
+            if c_reemp > ZERO and cta_costo and cta_inv:
+                lineas.append(
+                    {
+                        "cuenta": cta_costo,
+                        "descripcion": f"Costo producto sustituto {devolucion.codigo}",
+                        "debe": c_reemp,
+                        "haber": ZERO,
+                    }
+                )
+                lineas.append(
+                    {
+                        "cuenta": cta_inv,
+                        "descripcion": f"Salida inventario sustituto {devolucion.codigo}",
+                        "debe": ZERO,
+                        "haber": c_reemp,
+                    }
+                )
+
+        # Efecto de inventario/costo sobre el producto devuelto por el cliente
+        if c_reing > ZERO and cta_inv and cta_costo:
+            lineas.append(
+                {
+                    "cuenta": cta_inv,
+                    "descripcion": f"Reingreso inventario devolución {devolucion.codigo}",
+                    "debe": c_reing,
+                    "haber": ZERO,
+                }
+            )
+            lineas.append(
+                {
+                    "cuenta": cta_costo,
+                    "descripcion": f"Reversión costo de venta {devolucion.codigo}",
+                    "debe": ZERO,
+                    "haber": c_reing,
+                }
+            )
+        if c_perd > ZERO and cta_merma and cta_costo:
+            lineas.append(
+                {
+                    "cuenta": cta_merma,
+                    "descripcion": f"Pérdida/merma por devolución {devolucion.codigo}",
+                    "debe": c_perd,
+                    "haber": ZERO,
+                }
+            )
+            lineas.append(
+                {
+                    "cuenta": cta_costo,
+                    "descripcion": f"Reclasificación costo a pérdida {devolucion.codigo}",
+                    "debe": ZERO,
+                    "haber": c_perd,
+                }
+            )
+
+    if not lineas:
+        return None
+
+    return crear_partida_contable(
+        fecha=fecha_asiento,
+        tipo=TipoPartida.AUTOMATICA,
+        concepto=f"Devolución Cliente {devolucion.codigo} · {devolucion.cliente.nombre} ({devolucion.get_decision_display()})",
+        lineas=lineas,
+        usuario=usuario or devolucion.resuelto_por,
+        referencia=devolucion.codigo,
+        origen_modulo="facturacion",
+        origen_evento=f"devolucion_cliente_{decision}",
+        origen_objeto=devolucion,
+        clave_unica=f"devolucion_cliente:{devolucion.pk}",
         validar_periodo=False,
     )

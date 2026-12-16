@@ -14,6 +14,7 @@ import {
 import { CheckoutModal } from "../components/CheckoutModal.tsx"
 import { InvoiceSheet, type Documento } from "../components/InvoiceSheet.tsx"
 import { AnularCompensarModal, type AnularCompensarPayload } from "../components/AnularCompensarModal.tsx"
+import { DevolucionClientePanel } from "../components/DevolucionClientePanel.tsx"
 
 type Punto = { id: number; code: string; name: string }
 
@@ -166,7 +167,7 @@ export function InvoicesPage() {
   const roleCode = user?.role?.code || ""
   const isGerenciaOrContabilidad = roleCode === "admin" || roleCode === "gerencia" || roleCode === "contador"
 
-  const [tab, setTab] = useState<"historico" | "nueva">("historico")
+  const [tab, setTab] = useState<"historico" | "nueva" | "devoluciones">("historico")
 
   // Historical global view (no filter required upfront!)
   const [historico, setHistorico] = useState<HistoricoPayload | null>(null)
@@ -690,6 +691,9 @@ export function InvoicesPage() {
             Emitir factura en punto de venta
           </button>
         ) : null}
+        <button type="button" className={tab === "devoluciones" ? "active" : ""} onClick={() => setTab("devoluciones")}>
+          Devoluciones de clientes
+        </button>
       </nav>
 
       {error ? (
@@ -1550,6 +1554,29 @@ export function InvoicesPage() {
             </div>
           ) : null}
         </div>
+      ) : null}
+      {tab === "devoluciones" ? (
+        <DevolucionClientePanel
+          facturasVigentes={(historico?.facturas ?? [])
+            .filter((f) => f.estado === "vigente")
+            .map((f) => ({
+              id: f.id,
+              codigo: f.codigo,
+              fecha: f.fecha,
+              cliente_nombre: f.cliente.nombre,
+              total: f.total,
+              lineas: (f.lineas ?? []).map((l) => ({
+                id: l.id,
+                descripcion: l.producto_nombre,
+                cantidad: l.cantidad,
+                precio: l.precio,
+                importe: l.importe,
+              })),
+            }))}
+          onResolved={() => {
+            void loadHistorico()
+          }}
+        />
       ) : null}
       <AnularCompensarModal
         open={Boolean(histAnularTarget)}

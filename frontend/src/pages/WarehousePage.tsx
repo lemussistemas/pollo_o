@@ -3,6 +3,7 @@ import type { FormEvent } from "react"
 import { Navigate } from "react-router-dom"
 
 import { ApiError, api } from "../api.ts"
+import { ConteoFisicoPanel } from "../components/ConteoFisicoPanel.tsx"
 import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
 import { useAuth } from "../auth/useAuth.ts"
 import type { BodegaUbicacion, Existencia, ManifiestoBodegaSeca, MovimientoBodega, Paginated } from "../types.ts"
@@ -186,7 +187,7 @@ export function WarehousePage() {
   const [codigoBarra, setCodigoBarra] = useState("")
   const [nota, setNota] = useState("")
   const [showAddModal, setShowAddModal] = useState(false)
-  const [tab, setTab] = useState<"existencias" | "manifiestos" | "recepciones" | "mermas" | "movimientos">("existencias")
+  const [tab, setTab] = useState<"existencias" | "conteo" | "manifiestos" | "recepciones" | "mermas" | "movimientos">("existencias")
 
   // Stock mínimo modal
   const [stockMinTarget, setStockMinTarget] = useState<{
@@ -727,6 +728,13 @@ export function WarehousePage() {
           onClick={() => setTab("existencias")}
         >
           Existencias en bodega ({groupedStock.length})
+        </button>
+        <button
+          type="button"
+          className={tab === "conteo" ? "tab-btn tab-active" : "tab-btn"}
+          onClick={() => setTab("conteo")}
+        >
+          Conteo Físico
         </button>
         <button
           type="button"
@@ -1932,6 +1940,14 @@ export function WarehousePage() {
             </div>
           </section>
         </div>
+      ) : null}
+      {tab === "conteo" ? (
+        <ConteoFisicoPanel
+          ubicaciones={ubicaciones}
+          onConciliado={() => {
+            void loadAll()
+          }}
+        />
       ) : null}
     </div>
   )

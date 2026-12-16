@@ -13,6 +13,7 @@ from .caja_cxc_views import (
     VouchersClientesView,
     VouchersProveedoresView,
 )
+from .devoluciones_views import DevolucionClienteDecidirView, DevolucionClienteListCreateView
 from .reports import ReporteVentasCategoriasExcelView, ReporteVentasCategoriasView
 from .views import (
     ConfigFiscalCaiView,
@@ -55,4 +56,6 @@ urlpatterns = [
     path("cxc/", CxCListView.as_view(), name="cxc-list"),
     path("reportes/categorias/", ReporteVentasCategoriasView.as_view(), name="reportes-categorias"),
     path("reportes/categorias/excel/", ReporteVentasCategoriasExcelView.as_view(), name="reportes-categorias-excel"),
+    path("facturacion/devoluciones-clientes/", DevolucionClienteListCreateView.as_view(), name="facturacion-devoluciones-clientes"),
+    path("facturacion/devoluciones-clientes/<int:pk>/decidir/", DevolucionClienteDecidirView.as_view(), name="facturacion-devolucion-cliente-decidir"),
 ]

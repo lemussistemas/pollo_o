@@ -3,6 +3,7 @@ from decimal import Decimal
 from django.conf import settings
 from django.db import models
 from django.db.models import Q
+from django.utils import timezone
 
 from config.models_protection import TransactionalModelMixin
 
@@ -516,3 +517,115 @@ class MovimientoCaja(TransactionalModelMixin):
         ordering = ["-creado_en", "-id"]
         verbose_name = "movimiento de caja"
         verbose_name_plural = "movimientos de caja"
+
+
+class EstadoDevolucionCliente(models.TextChoices):
+    PENDIENTE = "pendiente", "Pendiente de Gerencia"
+    RESUELTA = "resuelta", "Resuelta"
+    RECHAZADA = "rechazada", "Rechazada"
+
+
+class DecisionDevolucionCliente(models.TextChoices):
+    CAMBIO_MISMO_PRODUCTO = "cambio_mismo_producto", "Cambiar por el mismo producto"
+    CAMBIO_OTRO_PRODUCTO = "cambio_otro_producto", "Cambiar por otro producto equivalente"
+    DEVOLVER_DINERO = "devolver_dinero", "Devolver dinero (Nota de Crédito / Reembolso)"
+
+
+class DestinoProductoDevuelto(models.TextChoices):
+    REINGRESO_INVENTARIO = "reingreso_inventario", "Reingresar a inventario (buen estado)"
+    PERDIDA_MERMA = "perdida_merma", "Registrar como pérdida / merma"
+
+
+class DevolucionCliente(TransactionalModelMixin):
+    codigo = models.CharField("código", max_length=24, unique=True, blank=True)
+    factura = models.ForeignKey(Factura, related_name="devoluciones_cliente", on_delete=models.PROTECT)
+    cliente = models.ForeignKey("clientes.Cliente", related_name="devoluciones_cliente", on_delete=models.PROTECT)
+    fecha_solicitud = models.DateField("fecha de solicitud", default=timezone.localdate)
+    es_dia_diferente = models.BooleanField("es día diferente a la factura", default=False)
+    motivo = models.TextField("motivo de devolución")
+    estado = models.CharField(
+        "estado",
+        max_length=20,
+        choices=EstadoDevolucionCliente.choices,
+        default=EstadoDevolucionCliente.PENDIENTE,
+    )
+    decision = models.CharField(
+        "decisión de gerencia",
+        max_length=32,
+        choices=DecisionDevolucionCliente.choices,
+        blank=True,
+        default="",
+    )
+    destino_producto = models.CharField(
+        "destino del producto devuelto",
+        max_length=24,
+        choices=DestinoProductoDevuelto.choices,
+        default=DestinoProductoDevuelto.PERDIDA_MERMA,
+    )
+    tratamiento_contable = models.CharField("tratamiento contable", max_length=32, blank=True, default="")
+    forma_reembolso = models.CharField("forma de reembolso", max_length=24, blank=True, default="")
+    banco_reembolso = models.CharField("banco de reembolso", max_length=40, blank=True, default="")
+    monto_devuelto = models.DecimalField("monto devuelto", max_digits=14, decimal_places=2, default=0)
+    producto_reemplazo = models.ForeignKey(
+        "productos.Producto",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="reemplazos_devoluciones",
+    )
+    cantidad_reemplazo = models.DecimalField("cantidad reemplazo", max_digits=14, decimal_places=3, default=0)
+    monto_reemplazo = models.DecimalField("monto reemplazo", max_digits=14, decimal_places=2, default=0)
+    nota_credito = models.ForeignKey(
+        NotaCredito,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="devoluciones_origen",
+    )
+    comentario_gerencia = models.TextField("comentario de gerencia", blank=True, default="")
+    solicitado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="devoluciones_cliente_solicitadas",
+    )
+    resuelto_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="devoluciones_cliente_resueltas",
+    )
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+    resuelto_en = models.DateTimeField("resuelto en", null=True, blank=True)
+
+    class Meta:
+        ordering = ["-creado_en", "-id"]
+        verbose_name = "devolución de cliente"
+        verbose_name_plural = "devoluciones de clientes"
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        if not self.codigo:
+            self.codigo = f"DCL-{self.pk:05d}"
+            super().save(update_fields=["codigo"])
+
+    def __str__(self):
+        return f"{self.codigo} · {self.factura.codigo} ({self.get_estado_display()})"
+
+
+class DevolucionClienteLinea(TransactionalModelMixin):
+    devolucion = models.ForeignKey(DevolucionCliente, related_name="lineas", on_delete=models.CASCADE)
+    factura_linea = models.ForeignKey(FacturaLinea, related_name="devoluciones_cliente", on_delete=models.PROTECT)
+    producto = models.ForeignKey("productos.Producto", on_delete=models.PROTECT)
+    cantidad = models.DecimalField("cantidad", max_digits=14, decimal_places=3)
+    precio_unitario = models.DecimalField("precio unitario", max_digits=12, decimal_places=2)
+    importe = models.DecimalField("importe", max_digits=14, decimal_places=2)
+    costo_unitario = models.DecimalField("costo unitario", max_digits=12, decimal_places=4, default=0)
+    costo_total = models.DecimalField("costo total", max_digits=14, decimal_places=2, default=0)
+
+    class Meta:
+        ordering = ["id"]
+        verbose_name = "línea de devolución de cliente"
+        verbose_name_plural = "líneas de devolución de cliente"

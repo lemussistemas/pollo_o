@@ -136,6 +136,7 @@ def _parsear_retencion(data, *, base_isr: Decimal, base_isv: Decimal, maximo: De
 
 def _serializar_compra(c):
     pagado = c.pagado()
+    devuelto = c.devuelto()
     saldo = c.saldo_pendiente()
     neto_pagar = c.neto_a_pagar()
     hoy = timezone.localdate()
@@ -176,6 +177,7 @@ def _serializar_compra(c):
         "nota_recepcion": c.nota_recepcion,
         "tiene_discrepancias": c.tiene_discrepancias,
         "pagado": f"{pagado:.2f}",
+        "devuelto": f"{devuelto:.2f}",
         "saldo_pendiente": f"{saldo:.2f}",
         "vencida": vencida,
         "dias_vencidos": dias_vencidos,

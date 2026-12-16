@@ -17,6 +17,21 @@ from .compras_views import (
     TrasladoUbicacionView,
     UbicacionListView,
 )
+from .conteo_views import (
+    ConteoFisicoAnularView,
+    ConteoFisicoCerrarConteoView,
+    ConteoFisicoConciliarView,
+    ConteoFisicoDetailView,
+    ConteoFisicoListCreateView,
+    ConteoFisicoRegistrarConteoView,
+)
+from .devoluciones_cxp_views import (
+    DevolucionCompraCreateView,
+    DevolucionCompraListView,
+    ProgramacionPagoCxPDecidirView,
+    ProgramacionPagoCxPEjecutarView,
+    ProgramacionPagoCxPListCreateView,
+)
 from .views import (
     BodegaOpcionesView,
     ExistenciaDetailView,
@@ -64,4 +79,15 @@ urlpatterns = [
     path("compras/analizar-factura/", CompraAnalizarFacturaView.as_view(), name="compras-analizar-factura"),
     path("cxp/", CxPListView.as_view(), name="cxp-list"),
     path("cxp/<int:compra_id>/abonos/", CxPAbonoCreateView.as_view(), name="cxp-abono"),
+    path("bodega/conteos-fisicos/", ConteoFisicoListCreateView.as_view(), name="bodega-conteos-fisicos"),
+    path("bodega/conteos-fisicos/<int:pk>/", ConteoFisicoDetailView.as_view(), name="bodega-conteo-detail"),
+    path("bodega/conteos-fisicos/<int:pk>/registrar-conteo/", ConteoFisicoRegistrarConteoView.as_view(), name="bodega-conteo-registrar"),
+    path("bodega/conteos-fisicos/<int:pk>/cerrar-conteo/", ConteoFisicoCerrarConteoView.as_view(), name="bodega-conteo-cerrar"),
+    path("bodega/conteos-fisicos/<int:pk>/conciliar/", ConteoFisicoConciliarView.as_view(), name="bodega-conteo-conciliar"),
+    path("bodega/conteos-fisicos/<int:pk>/anular/", ConteoFisicoAnularView.as_view(), name="bodega-conteo-anular"),
+    path("compras/devoluciones/", DevolucionCompraListView.as_view(), name="compras-devoluciones"),
+    path("compras/<int:compra_id>/devoluciones/", DevolucionCompraCreateView.as_view(), name="compra-devolucion-create"),
+    path("cxp/programaciones/", ProgramacionPagoCxPListCreateView.as_view(), name="cxp-programaciones"),
+    path("cxp/programaciones/<int:pk>/decidir/", ProgramacionPagoCxPDecidirView.as_view(), name="cxp-programacion-decidir"),
+    path("cxp/programaciones/<int:pk>/ejecutar/", ProgramacionPagoCxPEjecutarView.as_view(), name="cxp-programacion-ejecutar"),
 ]

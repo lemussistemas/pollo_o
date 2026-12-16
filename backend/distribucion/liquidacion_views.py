@@ -514,4 +514,51 @@ class GerenciaPendientesView(APIView):
                     }
                 )
 
+        # 8. Devoluciones de productos por clientes pendientes de decisión de Gerencia
+        from facturacion.models import DevolucionCliente, EstadoDevolucionCliente
+
+        for dev in (
+            DevolucionCliente.objects.filter(estado=EstadoDevolucionCliente.PENDIENTE)
+            .select_related("factura", "cliente", "solicitado_por")
+            .prefetch_related("lineas__producto")
+            .order_by("creado_en")
+        ):
+            lineas_dev = list(dev.lineas.all())
+            items.append(
+                {
+                    "tipo": "devolucion_cliente",
+                    "id": dev.id,
+                    "solicitado_por_id": dev.solicitado_por_id,
+                    "es_propia": False,
+                    "titulo": f"Devolución de cliente {dev.codigo} · {dev.cliente.nombre}",
+                    "solicitante": (
+                        (dev.solicitado_por.get_full_name().strip() or dev.solicitado_por.username)
+                        if dev.solicitado_por_id
+                        else "Facturación"
+                    ),
+                    "fecha": dev.fecha_solicitud.isoformat(),
+                    "creado_en": dev.creado_en.isoformat(),
+                    "factura_codigo": dev.factura.codigo,
+                    "factura_fecha": dev.factura.fecha.isoformat(),
+                    "es_dia_diferente": dev.es_dia_diferente,
+                    "cliente_nombre": dev.cliente.nombre,
+                    "monto_devuelto": f"{dev.monto_devuelto:.2f}",
+                    "resumen": (
+                        f"Factura {dev.factura.codigo} ({dev.factura.fecha.strftime('%d/%m/%Y')}) · "
+                        f"Monto L {dev.monto_devuelto:.2f}"
+                        + (" · DÍA DIFERENTE (Nota de Crédito/Pérdida)" if dev.es_dia_diferente else "")
+                    ),
+                    "observaciones": dev.motivo,
+                    "lineas": [
+                        {
+                            "producto_id": l.producto_id,
+                            "producto_nombre": l.producto.nombre,
+                            "unidad": l.producto.unidad,
+                            "cantidad_solicitada": f"{l.cantidad:.3f}",
+                        }
+                        for l in lineas_dev
+                    ],
+                }
+            )
+
         return Response({"is_gerencia": True, "count": len(items), "items": items})

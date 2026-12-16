@@ -7,6 +7,7 @@ import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
 import { VouchersBancosPanel } from "../components/VouchersBancosPanel.tsx"
 import { BANCOS_HONDURAS, TIPOS_PAGO_BANCO } from "../constants/bancos.ts"
 import { Modal } from "../components/Modal.tsx"
+import { ProgramacionPagosCxPPanel } from "../components/ProgramacionPagosCxPPanel.tsx"
 import { SearchableSelect } from "../components/SearchableSelect.tsx"
 import { formatMoneyBlur, sanitizeMoneyInput } from "../money.ts"
 
@@ -58,6 +59,16 @@ type CompraItem = {
   vencida: boolean
   dias_vencidos: number
   nota: string
+  lineas?: {
+    id: number
+    producto_id: number
+    producto_nombre: string
+    cantidad: string
+    cantidad_recibida: string | null
+    costo_unitario: string
+    lote: string
+    lote_recibido: string
+  }[]
 }
 
 type ComprasPayload = {
@@ -146,7 +157,7 @@ export function PurchasesPage() {
   const canViewCompras = can("compras.ver")
   const canManageCompras = can("compras.gestionar", "operate")
   const isGerencia = user?.role?.code === "admin" || user?.role?.code === "gerencia"
-  const [tab, setTab] = useState<"compras" | "cxp" | "proveedores">("compras")
+  const [tab, setTab] = useState<"compras" | "cxp" | "programacion" | "proveedores">("compras")
   const [data, setData] = useState<ComprasPayload | null>(null)
   const [cxp, setCxp] = useState<CxPPayload | null>(null)
   const [error, setError] = useState("")
@@ -188,6 +199,13 @@ export function PurchasesPage() {
   const [aiStatus, setAiStatus] = useState<{ tone: "info" | "warn" | "ok"; text: string } | null>(null)
   const [aiProvSugerido, setAiProvSugerido] = useState("")
   const [guardarBajoResponsabilidad, setGuardarBajoResponsabilidad] = useState(false)
+
+  // Modal: Devolución formal a proveedor
+  const [devolucionTarget, setDevolucionTarget] = useState<CompraItem | null>(null)
+  const [devNotaProv, setDevNotaProv] = useState("")
+  const [devMotivo, setDevMotivo] = useState("")
+  const [devCantidades, setDevCantidades] = useState<Record<number, string>>({})
+  const [devError, setDevError] = useState("")
 
   // Modal: Nuevo proveedor
   const [showProvModal, setShowProvModal] = useState(false)
@@ -781,6 +799,9 @@ export function PurchasesPage() {
         <button type="button" className={tab === "cxp" ? "tab-btn tab-active" : "tab-btn"} onClick={() => setTab("cxp")}>
           Cuentas por pagar ({cxp?.facturas.length ?? 0})
         </button>
+        <button type="button" className={tab === "programacion" ? "tab-btn tab-active" : "tab-btn"} onClick={() => setTab("programacion")}>
+          Programación de Pagos
+        </button>
         <button type="button" className={tab === "proveedores" ? "tab-btn tab-active" : "tab-btn"} onClick={() => setTab("proveedores")}>
           Proveedores ({data?.proveedores.length ?? 0})
         </button>
@@ -835,6 +856,7 @@ export function PurchasesPage() {
                   <th>Condición</th>
                   <th className="num">Total</th>
                   <th className="num">Saldo</th>
+                  {canManageCompras ? <th>Acciones</th> : null}
                 </tr>
               </thead>
               <tbody>
@@ -858,7 +880,7 @@ export function PurchasesPage() {
                   if (lista.length === 0) {
                     return (
                       <tr>
-                        <td colSpan={10}>No hay compras que coincidan con los filtros seleccionados.</td>
+                        <td colSpan={canManageCompras ? 11 : 10}>No hay compras que coincidan con los filtros seleccionados.</td>
                       </tr>
                     )
                   }
@@ -895,6 +917,27 @@ export function PurchasesPage() {
                           <span className="badge-pill badge-ok">Pagada</span>
                         )}
                       </td>
+                      {canManageCompras ? (
+                        <td>
+                          {c.estado === "confirmada" ? (
+                            <button
+                              type="button"
+                              className="button button-quiet button-sm"
+                              onClick={() => {
+                                setDevolucionTarget(c)
+                                setDevNotaProv("")
+                                setDevMotivo("")
+                                setDevCantidades({})
+                                setDevError("")
+                              }}
+                            >
+                              Devolver
+                            </button>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                      ) : null}
                     </tr>
                   ))
                 })()}
@@ -1019,6 +1062,16 @@ export function PurchasesPage() {
             </table>
           </div>
         </section>
+      ) : null}
+
+      {tab === "programacion" ? (
+        <ProgramacionPagosCxPPanel
+          facturasPendientes={cxp?.facturas ?? []}
+          canManage={canManageCompras}
+          onExecuted={() => {
+            void loadAll()
+          }}
+        />
       ) : null}
 
       {tab === "proveedores" ? (
@@ -1797,6 +1850,117 @@ export function PurchasesPage() {
             </button>
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(devolucionTarget)}
+        title={devolucionTarget ? `Devolución a proveedor · ${devolucionTarget.codigo}` : "Devolución a proveedor"}
+        onClose={() => setDevolucionTarget(null)}
+      >
+        {devolucionTarget ? (
+          <form
+            className="stack"
+            onSubmit={async (e) => {
+              e.preventDefault()
+              const lineas = (devolucionTarget.lineas ?? [])
+                .filter((l) => Number(devCantidades[l.id] || 0) > 0)
+                .map((l) => ({ compra_linea_id: l.id, cantidad: devCantidades[l.id] }))
+              if (lineas.length === 0) {
+                setDevError("Indica la cantidad a devolver en al menos un producto.")
+                return
+              }
+              setSaving(true)
+              setDevError("")
+              try {
+                await api(`/api/compras/${devolucionTarget.id}/devoluciones/`, {
+                  method: "POST",
+                  body: JSON.stringify({
+                    numero_nota_proveedor: devNotaProv.trim(),
+                    motivo: devMotivo.trim(),
+                    lineas,
+                  }),
+                })
+                setDevolucionTarget(null)
+                setSuccess(`Devolución registrada sobre compra ${devolucionTarget.codigo}. Inventario, Kárdex y CxP actualizados.`)
+                await loadAll()
+              } catch (err) {
+                setDevError(err instanceof ApiError ? err.message : "No se pudo registrar la devolución.")
+              } finally {
+                setSaving(false)
+              }
+            }}
+          >
+            {devError ? <p className="alert-error">{devError}</p> : null}
+            <p className="muted" style={{ margin: 0 }}>
+              Proveedor: <strong>{devolucionTarget.proveedor_nombre}</strong> · Factura:{" "}
+              <strong className="code-mono">{devolucionTarget.numero_factura}</strong> · Ubicación:{" "}
+              <strong>{devolucionTarget.ubicacion_nombre}</strong>
+            </p>
+            <div className="filter-grid">
+              <label>
+                N° Nota de Crédito / Débito del proveedor
+                <input
+                  value={devNotaProv}
+                  onChange={(e) => setDevNotaProv(e.target.value)}
+                  placeholder="Ej. NC-PROV-0012"
+                  required
+                />
+              </label>
+              <label>
+                Motivo de la devolución
+                <input
+                  value={devMotivo}
+                  onChange={(e) => setDevMotivo(e.target.value)}
+                  placeholder="Producto dañado, vencido, discrepancia..."
+                  required
+                />
+              </label>
+            </div>
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Producto</th>
+                    <th>Lote</th>
+                    <th className="num">Recibido</th>
+                    <th className="num">Costo</th>
+                    <th className="num">Cant. a devolver</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(devolucionTarget.lineas ?? []).map((l) => (
+                    <tr key={l.id}>
+                      <td><strong>{l.producto_nombre}</strong></td>
+                      <td className="code-mono">{l.lote_recibido || l.lote || "—"}</td>
+                      <td className="num">{l.cantidad_recibida ?? l.cantidad}</td>
+                      <td className="num">{money(l.costo_unitario)}</td>
+                      <td className="num" style={{ minWidth: 120 }}>
+                        <input
+                          type="number"
+                          step="0.001"
+                          min="0"
+                          max={l.cantidad_recibida ?? l.cantidad}
+                          value={devCantidades[l.id] ?? ""}
+                          onChange={(e) => setDevCantidades((prev) => ({ ...prev, [l.id]: e.target.value }))}
+                          placeholder="0.000"
+                          style={{ width: "100%", textAlign: "right" }}
+                        />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="actions" style={{ justifyContent: "flex-end" }}>
+              <button type="button" className="button button-quiet" onClick={() => setDevolucionTarget(null)}>
+                Cancelar
+              </button>
+              <button type="submit" className="button button-primary" disabled={saving}>
+                {saving ? "Procesando..." : "Confirmar Devolución"}
+              </button>
+            </div>
+          </form>
+        ) : null}
       </Modal>
 
       <VouchersBancosPanel mode="proveedores" title="Vouchers y Transferencias de Pagos a Proveedores" />

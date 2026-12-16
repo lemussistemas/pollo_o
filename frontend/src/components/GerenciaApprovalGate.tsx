@@ -12,6 +12,7 @@ type PendingItem = {
     | "ajuste_inventario"
     | "solicitud_credito"
     | "reabastecimiento_pdv"
+    | "devolucion_cliente"
   id: number
   solicitado_por_id?: number | null
   es_propia?: boolean
@@ -43,6 +44,11 @@ type PendingItem = {
   detalle_diferencia_fisica?: string
   cantidad_propuesta?: string
   monto_solicitado?: string
+  factura_codigo?: string
+  factura_fecha?: string
+  es_dia_diferente?: boolean
+  cliente_nombre?: string
+  monto_devuelto?: string
 }
 
 type PendientesResponse = {
@@ -59,6 +65,7 @@ const TIPO_LABEL: Record<PendingItem["tipo"], string> = {
   ajuste_inventario: "Ajuste de inventario",
   solicitud_credito: "Solicitud de crédito a cliente",
   reabastecimiento_pdv: "Reabastecimiento a Punto de Venta",
+  devolucion_cliente: "Devolución de producto por cliente",
 }
 
 export function GerenciaApprovalGate() {
@@ -75,6 +82,11 @@ export function GerenciaApprovalGate() {
   const [rutaEdit, setRutaEdit] = useState("olanchito")
   const [qtys, setQtys] = useState<Record<number, string>>({})
   const [montoEdit, setMontoEdit] = useState("")
+  const [devDecision, setDevDecision] = useState<"cambio_mismo_producto" | "cambio_otro_producto" | "devolver_dinero">("cambio_mismo_producto")
+  const [devDestino, setDevDestino] = useState<"perdida_merma" | "reingreso_inventario">("perdida_merma")
+  const [devFormaReemb, setDevFormaReemb] = useState("efectivo")
+  const [devProdReempId, setDevProdReempId] = useState("")
+  const [devProductos, setDevProductos] = useState<{ id: number; nombre: string; precio_base: string }[]>([])
 
   const poll = useCallback(async () => {
     if (!isGerencia) return
@@ -115,6 +127,16 @@ export function GerenciaApprovalGate() {
       setMontoEdit(current.monto_solicitado || "")
     } else if (current.tipo === "ajuste_inventario") {
       setMontoEdit(current.cantidad_propuesta || "")
+    } else if (current.tipo === "devolucion_cliente") {
+      setDevDecision("cambio_mismo_producto")
+      setDevDestino("perdida_merma")
+      setDevFormaReemb("efectivo")
+      setDevProdReempId("")
+      void api<{ productos_reemplazo: { id: number; nombre: string; precio_base: string }[] }>(
+        "/api/facturacion/devoluciones-clientes/",
+      )
+        .then((res) => setDevProductos(res.productos_reemplazo || []))
+        .catch(() => {})
     }
   }, [current?.tipo, current?.id])
 
@@ -199,6 +221,18 @@ export function GerenciaApprovalGate() {
             decision,
             comentario,
             lineas: decision === "aprobar" ? lineasPayload : undefined,
+          }),
+        })
+      } else if (current.tipo === "devolucion_cliente") {
+        await api(`/api/facturacion/devoluciones-clientes/${current.id}/decidir/`, {
+          method: "POST",
+          body: JSON.stringify({
+            accion: decision === "aprobar" ? "resolver" : "rechazar",
+            decision: devDecision,
+            destino_producto: devDestino,
+            producto_reemplazo_id: devDecision === "cambio_otro_producto" && devProdReempId ? Number(devProdReempId) : null,
+            forma_reembolso: devDecision === "devolver_dinero" ? devFormaReemb : "",
+            comentario_gerencia: comentario,
           }),
         })
       }
@@ -330,7 +364,67 @@ export function GerenciaApprovalGate() {
                       <td className="num">
                         {Number(l.cantidad_solicitada)} {l.unidad === "libra" ? "LB" : "UN"}
                       </td>
-                      {modifyMode ? (
+                      {current.tipo === "devolucion_cliente" ? (
+            <div style={{ display: "grid", gap: "0.65rem", padding: "0.85rem", background: "#fffbeb", borderRadius: 8, border: "1px solid #f59e0b" }}>
+              {current.es_dia_diferente ? (
+                <p style={{ margin: 0, color: "#92400e", fontWeight: 700, fontSize: "0.9rem" }}>
+                  Factura de fecha anterior ({current.factura_fecha}): se emitirá Nota de Crédito o registro de Pérdida con fecha de hoy para mantener cuadrada la contabilidad.
+                </p>
+              ) : null}
+              <div className="filter-grid">
+                <label>
+                  Decisión de Gerencia
+                  <select
+                    value={devDecision}
+                    onChange={(e) =>
+                      setDevDecision(
+                        e.target.value as "cambio_mismo_producto" | "cambio_otro_producto" | "devolver_dinero",
+                      )
+                    }
+                  >
+                    <option value="cambio_mismo_producto">Cambiar por el mismo producto</option>
+                    <option value="cambio_otro_producto">Cambiar por otro producto equivalente</option>
+                    <option value="devolver_dinero">Devolver dinero (Nota de Crédito / Reembolso)</option>
+                  </select>
+                </label>
+                <label>
+                  Destino del producto devuelto
+                  <select
+                    value={devDestino}
+                    onChange={(e) => setDevDestino(e.target.value as "perdida_merma" | "reingreso_inventario")}
+                  >
+                    <option value="perdida_merma">Pérdida / Merma</option>
+                    <option value="reingreso_inventario">Reingresar a inventario</option>
+                  </select>
+                </label>
+              </div>
+              {devDecision === "cambio_otro_producto" ? (
+                <label>
+                  Producto sustituto (cubre L {Number(current.monto_devuelto || 0).toFixed(2)})
+                  <select value={devProdReempId} onChange={(e) => setDevProdReempId(e.target.value)}>
+                    <option value="">Selecciona producto sustituto...</option>
+                    {devProductos.map((p) => (
+                      <option key={p.id} value={String(p.id)}>
+                        {p.nombre} (L {Number(p.precio_base).toFixed(2)})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+              {devDecision === "devolver_dinero" ? (
+                <label>
+                  Forma de devolución
+                  <select value={devFormaReemb} onChange={(e) => setDevFormaReemb(e.target.value)}>
+                    <option value="efectivo">Efectivo (Egreso de Caja hoy)</option>
+                    <option value="transferencia">Transferencia</option>
+                    <option value="nota_credito_cxc">Nota de Crédito a CxC</option>
+                  </select>
+                </label>
+              ) : null}
+            </div>
+          ) : null}
+
+          {modifyMode ? (
                         <td className="num">
                           <input
                             type="number"
@@ -346,6 +440,66 @@ export function GerenciaApprovalGate() {
                   ))}
                 </tbody>
               </table>
+            </div>
+          ) : null}
+
+          {current.tipo === "devolucion_cliente" ? (
+            <div style={{ display: "grid", gap: "0.65rem", padding: "0.85rem", background: "#fffbeb", borderRadius: 8, border: "1px solid #f59e0b" }}>
+              {current.es_dia_diferente ? (
+                <p style={{ margin: 0, color: "#92400e", fontWeight: 700, fontSize: "0.9rem" }}>
+                  Factura de fecha anterior ({current.factura_fecha}): se emitirá Nota de Crédito o registro de Pérdida con fecha de hoy para mantener cuadrada la contabilidad.
+                </p>
+              ) : null}
+              <div className="filter-grid">
+                <label>
+                  Decisión de Gerencia
+                  <select
+                    value={devDecision}
+                    onChange={(e) =>
+                      setDevDecision(
+                        e.target.value as "cambio_mismo_producto" | "cambio_otro_producto" | "devolver_dinero",
+                      )
+                    }
+                  >
+                    <option value="cambio_mismo_producto">Cambiar por el mismo producto</option>
+                    <option value="cambio_otro_producto">Cambiar por otro producto equivalente</option>
+                    <option value="devolver_dinero">Devolver dinero (Nota de Crédito / Reembolso)</option>
+                  </select>
+                </label>
+                <label>
+                  Destino del producto devuelto
+                  <select
+                    value={devDestino}
+                    onChange={(e) => setDevDestino(e.target.value as "perdida_merma" | "reingreso_inventario")}
+                  >
+                    <option value="perdida_merma">Pérdida / Merma</option>
+                    <option value="reingreso_inventario">Reingresar a inventario</option>
+                  </select>
+                </label>
+              </div>
+              {devDecision === "cambio_otro_producto" ? (
+                <label>
+                  Producto sustituto (cubre L {Number(current.monto_devuelto || 0).toFixed(2)})
+                  <select value={devProdReempId} onChange={(e) => setDevProdReempId(e.target.value)}>
+                    <option value="">Selecciona producto sustituto...</option>
+                    {devProductos.map((p) => (
+                      <option key={p.id} value={String(p.id)}>
+                        {p.nombre} (L {Number(p.precio_base).toFixed(2)})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+              {devDecision === "devolver_dinero" ? (
+                <label>
+                  Forma de devolución
+                  <select value={devFormaReemb} onChange={(e) => setDevFormaReemb(e.target.value)}>
+                    <option value="efectivo">Efectivo (Egreso de Caja hoy)</option>
+                    <option value="transferencia">Transferencia</option>
+                    <option value="nota_credito_cxc">Nota de Crédito a CxC</option>
+                  </select>
+                </label>
+              ) : null}
             </div>
           ) : null}
 
