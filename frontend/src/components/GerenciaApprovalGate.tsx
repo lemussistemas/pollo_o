@@ -13,6 +13,8 @@ type PendingItem = {
     | "solicitud_credito"
     | "reabastecimiento_pdv"
   id: number
+  solicitado_por_id?: number | null
+  es_propia?: boolean
   vehiculo_id?: number
   vehiculo_nombre?: string
   estado_flota?: string
@@ -383,14 +385,20 @@ export function GerenciaApprovalGate() {
 
           {error ? <p className="notice" role="alert">{error}</p> : null}
 
+          {current.es_propia ? (
+            <p className="notice" role="status">
+              Segregación de funciones: esta solicitud fue creada por tu usuario; otro gerente autorizado debe aprobarla.
+            </p>
+          ) : null}
+
           <p className="perm-help" style={{ margin: 0, textAlign: "center" }}>
             Debes aprobar o rechazar esta solicitud para continuar operando en el sistema.
           </p>
 
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.85rem", marginTop: "0.25rem" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 200px), 1fr))", gap: "0.85rem", marginTop: "0.25rem" }}>
             <button
               type="button"
-              disabled={saving}
+              disabled={saving || Boolean(current.es_propia)}
               onClick={() => void resolver("aprobar")}
               style={{
                 padding: "0.95rem 1.2rem",
@@ -398,9 +406,9 @@ export function GerenciaApprovalGate() {
                 fontWeight: 800,
                 borderRadius: "0.5rem",
                 border: 0,
-                background: "#15803d",
+                background: current.es_propia ? "#94a3b8" : "#15803d",
                 color: "#ffffff",
-                cursor: "pointer",
+                cursor: current.es_propia ? "not-allowed" : "pointer",
               }}
             >
               {saving

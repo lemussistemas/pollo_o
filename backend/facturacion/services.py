@@ -16,6 +16,7 @@ from bodega.kardex import (
 )
 from bodega.models import Existencia, TipoKardex, TipoUbicacion, clave_de
 from bodega.services import es_cliente_pollolandia, run_with_sqlite_retry, ubicacion_default, verificar_stock_minimo
+from config.models_protection import NO_DELETE_TRANSACTIONAL_MSG
 from distribucion.models import CargaLinea, DespachoLinea, Retorno
 from libros.accounting import PeriodoCerradoError, registrar_trazabilidad, verificar_periodo_abierto
 from libros.motor_contable import (
@@ -894,8 +895,12 @@ def _anular_atomic(factura, usuario, motivo, modo="anular"):
         raise FacturaError("Esta carga ya regresó. Esa factura ya no se puede anular.")
 
     es_fiscal = bool(factura.lleva_cai or factura.es_documento_fiscal)
-    if es_fiscal and modo == "eliminar":
-        raise FacturaError("Las facturas fiscales (CAI) no se pueden eliminar físicamente para proteger los correlativos SAR.")
+    if modo == "eliminar":
+        raise FacturaError(
+            "Las facturas fiscales (CAI) no se pueden eliminar físicamente para proteger los correlativos SAR."
+            if es_fiscal
+            else NO_DELETE_TRANSACTIONAL_MSG
+        )
 
     lineas_anular = list(
         FacturaLinea.objects.select_for_update()
@@ -920,32 +925,6 @@ def _anular_atomic(factura, usuario, motivo, modo="anular"):
             usuario=usuario,
         )
         costo_revertido += ct
-
-    if not es_fiscal and modo == "eliminar":
-        codigo = factura.codigo
-        fecha = factura.fecha
-        total_prev = factura.total_documento
-        registrar_trazabilidad(
-            usuario=usuario,
-            modulo="facturacion",
-            accion="comprobante_eliminado",
-            referencia=codigo,
-            detalle=f"Comprobante interno {codigo} eliminado definitivamente (costo revertido L {costo_revertido:.2f}). Motivo: {motivo[:200]}",
-            datos_anteriores={"estado": "vigente", "fecha": fecha.isoformat(), "total": f"{total_prev:.2f}"},
-            datos_nuevos={"eliminado": True, "costo_revertido": f"{costo_revertido:.2f}", "motivo": motivo[:200]},
-        )
-        _marcar_cierre_revision(fecha, f"Comprobante interno {codigo} eliminado; requiere recálculo de cierre.")
-        registrar_auditoria(
-            usuario=usuario,
-            modulo="FACTURACION",
-            accion="COMPROBANTE_ELIMINADO",
-            detalle=f"Comprobante interno {codigo} eliminado. Motivo: {motivo[:200]}",
-            referencia=codigo,
-            monto=total_prev,
-            origen="WEB",
-        )
-        factura.delete()
-        return None
 
     factura.estado = EstadoFactura.ANULADA
     factura.motivo_anulacion = motivo[:200]

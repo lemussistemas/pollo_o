@@ -266,6 +266,7 @@ class SolicitudCargaDecidirView(APIView):
                 instrucciones=request.data.get("instrucciones_gerencia") or request.data.get("instrucciones") or "",
                 items_modificados=request.data.get("lineas"),
                 origen="web",
+                modo_emergencia=bool(request.data.get("modo_emergencia")),
             )
         except (WorkflowError, StockError) as exc:
             raise ValidationError({"detail": str(exc)}) from exc

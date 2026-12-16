@@ -754,7 +754,13 @@ class CargaDecidirSalidaView(APIView):
         decision = (request.data.get("decision") or "").strip().lower()
         motivo = (request.data.get("motivo") or request.data.get("comentario") or "").strip()
         try:
-            carga = decidir_salida_carga(carga=carga, decision=decision, usuario=request.user, motivo=motivo)
+            carga = decidir_salida_carga(
+                carga=carga,
+                decision=decision,
+                usuario=request.user,
+                motivo=motivo,
+                modo_emergencia=bool(request.data.get("modo_emergencia")),
+            )
         except WorkflowError as exc:
             raise ValidationError({"detail": exc.message}) from exc
         return Response({"id": carga.id, "estado": carga.estado})

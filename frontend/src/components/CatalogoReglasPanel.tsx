@@ -294,7 +294,7 @@ export function CatalogoReglasPanel({ mode }: { mode: "catalogo" | "reglas" }) {
                 Nombre de la cuenta
                 <input value={nombre} onChange={(e) => setNombre(e.target.value)} placeholder="Ej. Banco Ficohsa" required />
               </label>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.75rem" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 200px), 1fr))", gap: "0.75rem" }}>
                 <label>
                   Tipo
                   <select value={tipo} onChange={(e) => setTipo(e.target.value)}>

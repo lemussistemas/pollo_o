@@ -227,13 +227,20 @@ class SimulacionDosSemanasCierreAutomaticoTests(TestCase):
         primera_carga.refresh_from_db()
         self.assertEqual(primera_carga.estado, EstadoCarga.CERRADA)
 
-        # 3) Administración puede conciliar una caja auto-cerrada antigua
+        # 3) Administración (segundo usuario por segregación de funciones) concilia una caja auto-cerrada antigua
         primera_caja = cajas_auto_cerradas[0]
+        auditor = User.objects.create_user(
+            username="gerente_conciliador_sim",
+            password="pass1234",
+            role=self.role_gerencia,
+        )
+        self.client.force_authenticate(user=auditor)
         resp_conc = self.client.post(
             f"/api/caja/turnos/{primera_caja.id}/conciliar/",
             {"efectivo_contado": "350.00", "notas_cierre": "Conciliada tras 2 semanas"},
             format="json",
         )
+        self.client.force_authenticate(user=self.user)
         self.assertEqual(resp_conc.status_code, 200, resp_conc.data)
         primera_caja.refresh_from_db()
         self.assertEqual(primera_caja.estado, EstadoTurnoCaja.CERRADA)

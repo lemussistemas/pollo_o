@@ -40,7 +40,12 @@ function GuestOnly() {
   const { user, ready } = useAuth()
   if (!ready) return <p className="boot">Cargando sesión…</p>
   if (user) return <Navigate to="/" replace />
-  return <LoginPage />
+  return (
+    <>
+      <LoginPage />
+      <ConnectivityStatus />
+    </>
+  )
 }
 
 export function App() {
@@ -81,7 +86,6 @@ export function App() {
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
-      <ConnectivityStatus />
     </>
   )
 }

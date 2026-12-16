@@ -14,7 +14,7 @@ from rest_framework.views import APIView
 
 from accounts.audit import registrar_auditoria, verificar_no_duplicado
 from accounts.models import RoleCode
-from accounts.permissions import require_access
+from accounts.permissions import require_access, validar_no_auto_aprobacion
 from libros.accounting import PeriodoCerradoError, registrar_trazabilidad, verificar_periodo_abierto
 from libros.motor_contable import (
     contabilizar_ajuste_inventario,
@@ -40,6 +40,7 @@ from .models import (
     SolicitudReabastecimientoLinea,
     TipoKardex,
     TipoMovimiento,
+    TipoRetencionFiscal,
     TipoUbicacion,
     Ubicacion,
 )
@@ -99,9 +100,44 @@ def _serializar_proveedor(p):
     }
 
 
+def _parsear_retencion(data, *, base_isr: Decimal, base_isv: Decimal, maximo: Decimal):
+    tipo = (data.get("tipo_retencion") or TipoRetencionFiscal.NINGUNA).strip()
+    if tipo not in TipoRetencionFiscal.values:
+        raise ValidationError({"tipo_retencion": "Tipo de retención fiscal inválido."})
+    comprobante = (data.get("numero_comprobante_retencion") or "").strip()[:60]
+    if tipo == TipoRetencionFiscal.NINGUNA:
+        return TipoRetencionFiscal.NINGUNA, Decimal("0.00"), Decimal("0.00"), ""
+
+    defaults_pct = {
+        TipoRetencionFiscal.ISR_12_5: Decimal("12.50"),
+        TipoRetencionFiscal.ISR_1: Decimal("1.00"),
+    }
+    raw_pct = data.get("porcentaje_retencion")
+    if raw_pct not in (None, ""):
+        porcentaje = _d2(raw_pct)
+    else:
+        porcentaje = defaults_pct.get(tipo, Decimal("0.00"))
+    if porcentaje < 0 or porcentaje > Decimal("100.00"):
+        raise ValidationError({"porcentaje_retencion": "El porcentaje de retención debe estar entre 0% y 100%."})
+
+    raw_monto = data.get("monto_retencion")
+    if raw_monto not in (None, "") and _d2(raw_monto) > 0:
+        monto = _d2(raw_monto)
+    else:
+        base_calculo = base_isv if (tipo == TipoRetencionFiscal.ISV_RETENIDO and base_isv > 0) else base_isr
+        monto = _d2(base_calculo * porcentaje / Decimal("100.00"))
+
+    if monto < 0 or monto > maximo:
+        raise ValidationError(
+            {"monto_retencion": f"El monto retenido (L {monto:.2f}) no puede ser negativo ni superar L {maximo:.2f}."}
+        )
+    return tipo, porcentaje, monto, comprobante
+
+
 def _serializar_compra(c):
     pagado = c.pagado()
     saldo = c.saldo_pendiente()
+    neto_pagar = c.neto_a_pagar()
     hoy = timezone.localdate()
     vencida = bool(saldo > 0 and c.fecha_vencimiento and c.fecha_vencimiento < hoy)
     dias_vencidos = (hoy - c.fecha_vencimiento).days if vencida else 0
@@ -124,6 +160,12 @@ def _serializar_compra(c):
         "subtotal": f"{c.subtotal:.2f}",
         "impuesto": f"{c.impuesto:.2f}",
         "total": f"{c.total:.2f}",
+        "tipo_retencion": c.tipo_retencion,
+        "tipo_retencion_label": c.get_tipo_retencion_display(),
+        "porcentaje_retencion": f"{c.porcentaje_retencion:.2f}",
+        "monto_retencion": f"{c.monto_retencion:.2f}",
+        "numero_comprobante_retencion": c.numero_comprobante_retencion,
+        "neto_a_pagar": f"{neto_pagar:.2f}",
         "total_factura_declarado": f"{c.total_factura_declarado:.2f}" if c.total_factura_declarado is not None else None,
         "cestas_facturadas": c.cestas_facturadas,
         "cestas_recibidas": c.cestas_recibidas,
@@ -172,6 +214,11 @@ def _serializar_compra(c):
                 "fecha": p.fecha.isoformat(),
                 "forma_pago": p.forma_pago,
                 "monto": f"{p.monto:.2f}",
+                "tipo_retencion": p.tipo_retencion,
+                "tipo_retencion_label": p.get_tipo_retencion_display(),
+                "porcentaje_retencion": f"{p.porcentaje_retencion:.2f}",
+                "monto_retencion": f"{p.monto_retencion:.2f}",
+                "numero_comprobante_retencion": p.numero_comprobante_retencion,
                 "referencia": p.referencia,
                 "nota": p.nota,
             }
@@ -594,6 +641,14 @@ class CompraListCreateView(APIView):
             total_acc += tot
             lineas_prep.append((prod, cant, unidades_fact, peso_fact, costo, tasa, base, imp, tot, lote, vence))
 
+        tipo_ret, pct_ret, monto_ret, comp_ret = _parsear_retencion(
+            request.data,
+            base_isr=subtotal_acc,
+            base_isv=impuesto_acc,
+            maximo=total_acc,
+        )
+        neto_contado = max(total_acc - monto_ret, Decimal("0.00"))
+
         try:
             with transaction.atomic():
                 compra = Compra.objects.create(
@@ -607,6 +662,10 @@ class CompraListCreateView(APIView):
                     subtotal=subtotal_acc,
                     impuesto=impuesto_acc,
                     total=total_acc,
+                    tipo_retencion=tipo_ret,
+                    porcentaje_retencion=pct_ret,
+                    monto_retencion=monto_ret,
+                    numero_comprobante_retencion=comp_ret,
                     total_factura_declarado=total_declarado,
                     cestas_facturadas=cestas_facturadas,
                     anomalias_detectadas=anomalias_clean,
@@ -635,7 +694,7 @@ class CompraListCreateView(APIView):
                         compra=compra,
                         fecha=fecha_compra,
                         forma_pago=request.data.get("forma_pago") or "transferencia",
-                        monto=total_acc,
+                        monto=neto_contado,
                         referencia=(request.data.get("referencia_pago") or numero_factura)[:80],
                         nota="Pago de contado al registrar factura",
                         creado_por=request.user,
@@ -719,8 +778,8 @@ class CxPAbonoCreateView(APIView):
         if not request.user.has_access("compras.gestionar", "operate"):
             raise PermissionDenied("No tienes permiso para registrar pagos a proveedores.")
         monto = _d2(request.data.get("monto"))
-        if monto <= 0:
-            raise ValidationError({"monto": "El monto del abono debe ser mayor que cero."})
+        if monto < 0:
+            raise ValidationError({"monto": "El monto del abono no puede ser negativo."})
         forma = (request.data.get("forma_pago") or "transferencia").strip()
         if forma not in {"efectivo", "transferencia", "voucher", "deposito", "cheque"}:
             raise ValidationError({"forma_pago": "Forma de pago inválida."})
@@ -743,9 +802,23 @@ class CxPAbonoCreateView(APIView):
             if compra.estado == EstadoCompra.ANULADA:
                 raise ValidationError({"detail": "No se puede abonar a una compra anulada."})
             saldo = compra.saldo_pendiente()
-            if monto > saldo:
+            tipo_ret, pct_ret, monto_ret, comp_ret = _parsear_retencion(
+                request.data,
+                base_isr=compra.subtotal,
+                base_isv=compra.impuesto,
+                maximo=saldo,
+            )
+            total_aplicado = monto + monto_ret
+            if total_aplicado <= 0:
+                raise ValidationError({"monto": "El monto del abono o retención debe ser mayor que cero."})
+            if total_aplicado > saldo:
                 raise ValidationError(
-                    {"monto": f"El abono (L {monto:.2f}) supera el saldo pendiente de la factura (L {saldo:.2f})."}
+                    {
+                        "monto": (
+                            f"El abono más retención (L {total_aplicado:.2f}) supera el saldo pendiente "
+                            f"de la factura (L {saldo:.2f})."
+                        )
+                    }
                 )
             pago_prov = PagoProveedor.objects.create(
                 compra=compra,
@@ -753,6 +826,10 @@ class CxPAbonoCreateView(APIView):
                 forma_pago=forma,
                 banco=banco,
                 monto=monto,
+                tipo_retencion=tipo_ret,
+                porcentaje_retencion=pct_ret,
+                monto_retencion=monto_ret,
+                numero_comprobante_retencion=comp_ret,
                 referencia=(request.data.get("referencia") or "").strip()[:80],
                 nota=(request.data.get("nota") or "").strip()[:200],
                 creado_por=request.user,
@@ -813,6 +890,13 @@ class SolicitudAjusteDecidirView(APIView):
             )
             if sol.estado != "pendiente_aprobacion":
                 raise ValidationError({"detail": "Esta solicitud de ajuste ya fue resuelta."})
+            validar_no_auto_aprobacion(
+                sol.solicitado_por_id,
+                request.user,
+                entidad="solicitud de ajuste de inventario",
+                emergencia_flag=request.data.get("modo_emergencia"),
+                motivo_emergencia=comentario,
+            )
             sol.resuelto_por = request.user
             sol.resuelto_en = timezone.now()
             sol.comentario_gerencia = comentario
@@ -1121,6 +1205,13 @@ class SolicitudReabastecimientoDecidirView(APIView):
             )
             if sol.estado != EstadoSolicitudReabastecimiento.PENDIENTE:
                 raise ValidationError({"detail": "Esta solicitud de reabastecimiento ya fue resuelta."})
+            validar_no_auto_aprobacion(
+                sol.solicitado_por_id,
+                request.user,
+                entidad="solicitud de reabastecimiento",
+                emergencia_flag=request.data.get("modo_emergencia"),
+                motivo_emergencia=comentario,
+            )
 
             sol.decidido_por = request.user
             sol.decidido_en = timezone.now()

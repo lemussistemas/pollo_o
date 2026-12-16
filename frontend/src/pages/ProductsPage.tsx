@@ -1067,7 +1067,7 @@ export function ProductsPage() {
                   onSubmit={onSaveCustomerPrice}
                   style={{
                     display: "grid",
-                    gridTemplateColumns: "minmax(200px, 2fr) minmax(130px, 1fr) auto",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 170px), 1fr))",
                     gap: "0.75rem",
                     alignItems: "end",
                     padding: "0.75rem",

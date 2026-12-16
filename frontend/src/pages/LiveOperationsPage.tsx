@@ -389,7 +389,7 @@ export function LiveOperationsPage() {
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(290px, 1fr))",
+              gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 280px), 1fr))",
               gap: "0.75rem",
             }}
           >
@@ -453,7 +453,7 @@ export function LiveOperationsPage() {
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))",
+            gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 300px), 1fr))",
             gap: "1rem",
             marginBottom: "1rem",
           }}
@@ -791,7 +791,7 @@ export function LiveOperationsPage() {
                 value={usuarioFiltro}
                 onChange={(e) => setUsuarioFiltro(e.target.value)}
                 placeholder="Buscar usuario…"
-                style={{ minWidth: 180 }}
+                style={{ width: "100%" }}
               />
             </label>
           </div>

@@ -1,6 +1,8 @@
 from django.conf import settings
 from django.db import models
 
+from config.models_protection import TransactionalModelMixin
+
 
 class Ruta(models.Model):
     codigo = models.CharField("código", max_length=32, unique=True)
@@ -541,7 +543,7 @@ class HistorialTransicion(models.Model):
         return f"{self.entidad}#{self.entidad_id}: {self.estado_anterior} → {self.estado_nuevo}"
 
 
-class LiquidacionRuta(models.Model):
+class LiquidacionRuta(TransactionalModelMixin):
     carga = models.OneToOneField(Carga, related_name="liquidacion", on_delete=models.PROTECT)
     efectivo_esperado = models.DecimalField("efectivo esperado", max_digits=14, decimal_places=2, default=0)
     transferencias_esperadas = models.DecimalField("transferencias esperadas", max_digits=14, decimal_places=2, default=0)

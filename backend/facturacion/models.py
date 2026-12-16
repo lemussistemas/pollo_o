@@ -4,6 +4,8 @@ from django.conf import settings
 from django.db import models
 from django.db.models import Q
 
+from config.models_protection import TransactionalModelMixin
+
 
 class EstadoFactura(models.TextChoices):
     VIGENTE = "vigente", "Vigente"
@@ -75,7 +77,7 @@ class TipoPrecioLinea(models.TextChoices):
     DESCUENTO_MANUAL = "descuento_manual", "Descuento manual"
 
 
-class Factura(models.Model):
+class Factura(TransactionalModelMixin):
     codigo = models.CharField("código", max_length=20, unique=True, blank=True)
     mobile_uuid = models.UUIDField("UUID móvil", null=True, blank=True, unique=True)
     client_uuid = models.UUIDField("UUID cliente", null=True, blank=True, unique=True, db_index=True)
@@ -190,7 +192,7 @@ class Factura(models.Model):
         return self.total() - self.pagado()
 
 
-class FacturaLinea(models.Model):
+class FacturaLinea(TransactionalModelMixin):
     factura = models.ForeignKey(Factura, related_name="lineas", on_delete=models.CASCADE)
     despacho_linea = models.ForeignKey(
         "distribucion.DespachoLinea",
@@ -257,7 +259,7 @@ class FacturaLinea(models.Model):
         verbose_name_plural = "líneas de factura"
 
 
-class Pago(models.Model):
+class Pago(TransactionalModelMixin):
     factura = models.ForeignKey(Factura, related_name="pagos", on_delete=models.CASCADE)
     forma = models.CharField("forma", max_length=20, choices=FormaPago.choices)
     banco = models.CharField("banco", max_length=40, choices=BancoHonduras.choices, blank=True, default="")
@@ -305,7 +307,7 @@ class RangoFiscal(models.Model):
         return f"{self.serie} {self.punto}"
 
 
-class NotaCredito(models.Model):
+class NotaCredito(TransactionalModelMixin):
     factura = models.ForeignKey(Factura, related_name="notas", on_delete=models.PROTECT)
     codigo = models.CharField("código", max_length=20, unique=True, blank=True)
     fecha = models.DateField("fecha")
@@ -336,7 +338,7 @@ class NotaCredito(models.Model):
             super().save(update_fields=["codigo"])
 
 
-class NotaCreditoLinea(models.Model):
+class NotaCreditoLinea(TransactionalModelMixin):
     nota = models.ForeignKey(NotaCredito, related_name="lineas", on_delete=models.CASCADE)
     factura_linea = models.ForeignKey(FacturaLinea, related_name="acreditaciones", on_delete=models.PROTECT)
     cantidad = models.DecimalField("cantidad", max_digits=14, decimal_places=3)
@@ -412,7 +414,7 @@ def desglose_vacio():
     return data
 
 
-class TurnoCaja(models.Model):
+class TurnoCaja(TransactionalModelMixin):
     punto = models.ForeignKey("clientes.PuntoVenta", related_name="turnos_caja", on_delete=models.PROTECT)
     usuario_apertura = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -481,7 +483,7 @@ class UmbralDenominacion(models.Model):
         return f"{alcance} · L {self.denominacion} >= {self.cantidad_minima}"
 
 
-class MovimientoCaja(models.Model):
+class MovimientoCaja(TransactionalModelMixin):
     client_uuid = models.UUIDField("UUID cliente", null=True, blank=True, unique=True, db_index=True)
     turno = models.ForeignKey(TurnoCaja, related_name="movimientos", on_delete=models.CASCADE)
     tipo = models.CharField(

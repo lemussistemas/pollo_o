@@ -844,7 +844,7 @@ export function ClientsPage() {
                       onSubmit={onAssignClientPrice}
                       style={{
                         display: "grid",
-                        gridTemplateColumns: "minmax(200px, 2fr) minmax(150px, 1.2fr) minmax(110px, 0.8fr) auto",
+                        gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 160px), 1fr))",
                         gap: "0.5rem",
                         alignItems: "end",
                         marginBottom: "0.75rem",

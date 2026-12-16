@@ -483,7 +483,7 @@ export function UsersPage() {
               <p className="perm-help" style={{ marginTop: 0 }}>
                 Rol base: <strong>{permTarget.role?.name ?? "Sin rol"}</strong>. Cambia cualquier permiso para personalizar el acceso individual de este usuario.
               </p>
-              <div style={{ maxHeight: "55vh", overflowY: "auto", border: "1px solid #e2e8f0", borderRadius: 8, padding: "0.5rem" }}>
+              <div className="table-scroll" style={{ maxHeight: "55vh", overflowY: "auto", border: "1px solid #e2e8f0", borderRadius: 8, padding: "0.5rem" }}>
                 <table>
                   <thead>
                     <tr>

@@ -47,6 +47,12 @@ type CompraItem = {
   subtotal: string
   impuesto: string
   total: string
+  tipo_retencion?: string
+  tipo_retencion_label?: string
+  porcentaje_retencion?: string
+  monto_retencion?: string
+  numero_comprobante_retencion?: string
+  neto_a_pagar?: string
   pagado: string
   saldo_pendiente: string
   vencida: boolean
@@ -163,6 +169,10 @@ export function PurchasesPage() {
   const [ubicacionId, setUbicacionId] = useState("")
   const [cestasFacturadas, setCestasFacturadas] = useState("0")
   const [totalFacturaDeclarado, setTotalFacturaDeclarado] = useState("")
+  const [tipoRetencion, setTipoRetencion] = useState("ninguna")
+  const [pctRetencion, setPctRetencion] = useState("0")
+  const [montoRetencion, setMontoRetencion] = useState("0.00")
+  const [compRetencion, setCompRetencion] = useState("")
   const [notaCompra, setNotaCompra] = useState("")
   const [selProd, setSelProd] = useState("")
   const [selCant, setSelCant] = useState("")
@@ -206,6 +216,10 @@ export function PurchasesPage() {
   const [compraProveedor, setCompraProveedor] = useState("")
   const [compraOrden, setCompraOrden] = useState<"recientes" | "deuda_desc" | "deuda_asc">("recientes")
   const [abonoRef, setAbonoRef] = useState("")
+  const [abonoTipoRet, setAbonoTipoRet] = useState("ninguna")
+  const [abonoPctRet, setAbonoPctRet] = useState("0")
+  const [abonoMontoRet, setAbonoMontoRet] = useState("0.00")
+  const [abonoCompRet, setAbonoCompRet] = useState("")
 
   const loadAll = useCallback(async () => {
     const [cRes, cxpRes] = await Promise.all([
@@ -543,6 +557,10 @@ export function PurchasesPage() {
           ubicacion_destino_id: Number(ubicacionId),
           cestas_facturadas: Number(cestasFacturadas || 0),
           total_factura_declarado: totalFacturaDeclarado.trim() ? totalFacturaDeclarado.trim() : null,
+          tipo_retencion: tipoRetencion,
+          porcentaje_retencion: tipoRetencion === "ninguna" ? "0" : pctRetencion || "0",
+          monto_retencion: tipoRetencion === "ninguna" ? "0.00" : montoRetencion || "0.00",
+          numero_comprobante_retencion: tipoRetencion === "ninguna" ? "" : compRetencion.trim(),
           anomalias_detectadas: anomaliasDetectadas.map((a) => a.mensaje),
           aprobada_con_anomalias: tieneAdvertenciasAnomalia && guardarBajoResponsabilidad,
           nota: notaCompra,
@@ -673,16 +691,24 @@ export function PurchasesPage() {
       await api(`/api/cxp/${abonoTarget.id}/abonos/`, {
         method: "POST",
         body: JSON.stringify({
-          monto: abonoMonto,
+          monto: abonoMonto || "0",
           forma_pago: abonoForma,
           banco: abonoForma === "efectivo" ? "" : abonoBanco,
           referencia: abonoRef,
+          tipo_retencion: abonoTipoRet,
+          porcentaje_retencion: abonoTipoRet === "ninguna" ? "0" : abonoPctRet || "0",
+          monto_retencion: abonoTipoRet === "ninguna" ? "0.00" : abonoMontoRet || "0.00",
+          numero_comprobante_retencion: abonoTipoRet === "ninguna" ? "" : abonoCompRet.trim(),
         }),
       })
       setSuccess(`Pago registrado a factura ${abonoTarget.numero_factura} (${abonoTarget.proveedor_nombre}).`)
       setAbonoTarget(null)
       setAbonoMonto("")
       setAbonoRef("")
+      setAbonoTipoRet("ninguna")
+      setAbonoPctRet("0")
+      setAbonoMontoRet("0.00")
+      setAbonoCompRet("")
       await loadAll()
     } catch (cause: unknown) {
       setError(cause instanceof ApiError ? cause.message : "No se pudo registrar el abono.")
@@ -854,7 +880,14 @@ export function PurchasesPage() {
                         )}
                       </td>
                       <td>{c.condicion_label}</td>
-                      <td className="num"><strong>{money(c.total)}</strong></td>
+                      <td className="num">
+                        <strong>{money(c.total)}</strong>
+                        {Number(c.monto_retencion || 0) > 0 ? (
+                          <div className="perm-help">
+                            Ret: -{money(c.monto_retencion || "0")} · Neto: {money(c.neto_a_pagar || c.total)}
+                          </div>
+                        ) : null}
+                      </td>
                       <td className="num">
                         {Number(c.saldo_pendiente) > 0 ? (
                           <span className="badge-pill badge-warn">{money(c.saldo_pendiente)}</span>
@@ -957,7 +990,14 @@ export function PurchasesPage() {
                           {c.vencida ? <span className="badge-pill badge-danger">Vencida ({c.dias_vencidos}d)</span> : null}
                         </div>
                       </td>
-                      <td className="num">{money(c.total)}</td>
+                      <td className="num">
+                        {money(c.total)}
+                        {Number(c.monto_retencion || 0) > 0 ? (
+                          <div className="perm-help">
+                            Ret: -{money(c.monto_retencion || "0")} ({c.numero_comprobante_retencion || "SAR"})
+                          </div>
+                        ) : null}
+                      </td>
                       <td className="num">{money(c.pagado)}</td>
                       <td className="num"><strong>{money(c.saldo_pendiente)}</strong></td>
                       <td>
@@ -1376,6 +1416,94 @@ export function PurchasesPage() {
                   </div>
                 ) : null}
 
+                <div style={{ padding: "0.75rem", background: "#f8fafc", borderRadius: 8, border: "1px solid var(--line)" }}>
+                  <p style={{ fontWeight: 700, marginBottom: "0.5rem" }}>Retención fiscal SAR (Honduras · opcional)</p>
+                  <div className="filter-grid">
+                    <label>
+                      Tipo de retención
+                      <select
+                        value={tipoRetencion}
+                        onChange={(e) => {
+                          const nextTipo = e.target.value
+                          setTipoRetencion(nextTipo)
+                          const pct =
+                            nextTipo === "isr_12_5"
+                              ? "12.5"
+                              : nextTipo === "isr_1"
+                                ? "1"
+                                : nextTipo === "ninguna"
+                                  ? "0"
+                                  : pctRetencion
+                          setPctRetencion(pct)
+                          const sub = lineas.reduce((acc, l) => acc + Number(l.cantidad || 0) * Number(l.costo_unitario || 0), 0)
+                          const isv = lineas.reduce(
+                            (acc, l) => acc + (Number(l.cantidad || 0) * Number(l.costo_unitario || 0) * l.tasa) / 100,
+                            0,
+                          )
+                          const base = nextTipo === "isv_retenido" && isv > 0 ? isv : sub
+                          const calc = nextTipo === "ninguna" ? 0 : (base * Number(pct || 0)) / 100
+                          setMontoRetencion(calc.toFixed(2))
+                        }}
+                      >
+                        <option value="ninguna">Sin retención</option>
+                        <option value="isr_12_5">ISR 12.5% (Honorarios / Servicios)</option>
+                        <option value="isr_1">ISR 1% (Compras / Servicios)</option>
+                        <option value="isr_otro">ISR Otro %</option>
+                        <option value="isv_retenido">ISV Retenido</option>
+                      </select>
+                    </label>
+                    {tipoRetencion !== "ninguna" ? (
+                      <>
+                        <label>
+                          Porcentaje (%)
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            max="100"
+                            value={pctRetencion}
+                            onChange={(e) => {
+                              const pct = e.target.value
+                              setPctRetencion(pct)
+                              const sub = lineas.reduce((acc, l) => acc + Number(l.cantidad || 0) * Number(l.costo_unitario || 0), 0)
+                              const isv = lineas.reduce(
+                                (acc, l) => acc + (Number(l.cantidad || 0) * Number(l.costo_unitario || 0) * l.tasa) / 100,
+                                0,
+                              )
+                              const base = tipoRetencion === "isv_retenido" && isv > 0 ? isv : sub
+                              setMontoRetencion(((base * Number(pct || 0)) / 100).toFixed(2))
+                            }}
+                          />
+                        </label>
+                        <label>
+                          Monto retenido (L)
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={montoRetencion}
+                            onChange={(e) => setMontoRetencion(sanitizeMoneyInput(e.target.value))}
+                            onBlur={() => setMontoRetencion((v) => formatMoneyBlur(v))}
+                          />
+                        </label>
+                        <label>
+                          N° Comprobante retención SAR
+                          <input
+                            value={compRetencion}
+                            onChange={(e) => setCompRetencion(e.target.value)}
+                            placeholder="Ej. RET-001-000123"
+                          />
+                        </label>
+                      </>
+                    ) : null}
+                  </div>
+                  {tipoRetencion !== "ninguna" ? (
+                    <p className="perm-help" style={{ marginTop: "0.45rem" }}>
+                      Neto a pagar al proveedor:{" "}
+                      <strong>{money(Math.max(sumaLineasCalculada - Number(montoRetencion || 0), 0))}</strong>
+                    </p>
+                  ) : null}
+                </div>
+
                 <label>
                   Observaciones
                   <input value={notaCompra} onChange={(e) => setNotaCompra(e.target.value)} placeholder="Notas de factura o guía" />
@@ -1549,6 +1677,65 @@ export function PurchasesPage() {
                   Referencia / Comprobante
                   <input value={abonoRef} onChange={(e) => setAbonoRef(e.target.value)} placeholder="# Transferencia o cheque" />
                 </label>
+                <div style={{ padding: "0.65rem", background: "#f8fafc", borderRadius: 8, border: "1px solid var(--line)" }}>
+                  <p style={{ fontWeight: 700, marginBottom: "0.4rem", fontSize: "0.9rem" }}>Retención fiscal al pagar (opcional)</p>
+                  <label>
+                    Tipo de retención
+                    <select
+                      value={abonoTipoRet}
+                      onChange={(e) => {
+                        const t = e.target.value
+                        setAbonoTipoRet(t)
+                        const pct = t === "isr_12_5" ? "12.5" : t === "isr_1" ? "1" : t === "ninguna" ? "0" : abonoPctRet
+                        setAbonoPctRet(pct)
+                        const base = t === "isv_retenido" && Number(abonoTarget.impuesto) > 0
+                          ? Number(abonoTarget.impuesto)
+                          : Number(abonoTarget.subtotal)
+                        const ret = t === "ninguna" ? 0 : (base * Number(pct || 0)) / 100
+                        setAbonoMontoRet(ret.toFixed(2))
+                      }}
+                    >
+                      <option value="ninguna">Sin retención</option>
+                      <option value="isr_12_5">ISR 12.5% (Honorarios / Servicios)</option>
+                      <option value="isr_1">ISR 1% (Compras / Servicios)</option>
+                      <option value="isr_otro">ISR Otro %</option>
+                      <option value="isv_retenido">ISV Retenido</option>
+                    </select>
+                  </label>
+                  {abonoTipoRet !== "ninguna" ? (
+                    <div className="filter-grid" style={{ marginTop: "0.4rem" }}>
+                      <label>
+                        % Retención
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          max="100"
+                          value={abonoPctRet}
+                          onChange={(e) => setAbonoPctRet(e.target.value)}
+                        />
+                      </label>
+                      <label>
+                        Monto retenido (L)
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={abonoMontoRet}
+                          onChange={(e) => setAbonoMontoRet(sanitizeMoneyInput(e.target.value))}
+                          onBlur={() => setAbonoMontoRet((v) => formatMoneyBlur(v))}
+                        />
+                      </label>
+                      <label>
+                        Comprobante SAR
+                        <input
+                          value={abonoCompRet}
+                          onChange={(e) => setAbonoCompRet(e.target.value)}
+                          placeholder="RET-..."
+                        />
+                      </label>
+                    </div>
+                  ) : null}
+                </div>
                 <div className="actions" style={{ justifyContent: "flex-end" }}>
                   <button type="button" className="button button-quiet" onClick={() => setAbonoTarget(null)}>Cancelar</button>
                   <button type="submit" className="button" disabled={saving}>

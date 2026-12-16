@@ -196,12 +196,19 @@ class CierreAutomaticoJornadaTests(TestCase):
         self.assertEqual(resp_open.status_code, 201, resp_open.data)
         self.assertEqual(resp_open.data["turno"]["estado"], EstadoTurnoCaja.ABIERTA)
 
-        # Administración puede conciliar la caja auto-cerrada después
+        # Administración (otro usuario por segregación de funciones) concilia la caja auto-cerrada después
+        auditor = User.objects.create_user(
+            username="gerente_conciliador",
+            password="pass1234",
+            role=self.role_gerencia,
+        )
+        self.client.force_authenticate(user=auditor)
         resp_conc = self.client.post(
             f"/api/caja/turnos/{turno_ayer.id}/conciliar/",
             {"efectivo_contado": "690.00", "notas_cierre": "Faltante L 10 en arqueo"},
             format="json",
         )
+        self.client.force_authenticate(user=self.user)
         self.assertEqual(resp_conc.status_code, 200, resp_conc.data)
         turno_ayer.refresh_from_db()
         self.assertEqual(turno_ayer.estado, EstadoTurnoCaja.CERRADA)

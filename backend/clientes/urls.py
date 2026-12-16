@@ -44,6 +44,7 @@ urlpatterns = [
     path("vendedor/listas-zona/<int:pk>/", VendedorListaZonaDetailView.as_view()),
     path("clientes/creditos/solicitudes/", SolicitudCreditoListCreateView.as_view()),
     path("clientes/creditos/solicitudes/<int:pk>/resolver/", SolicitudCreditoResolverView.as_view()),
+    path("clientes/solicitudes-credito/<int:pk>/decidir/", SolicitudCreditoResolverView.as_view()),
     path("clientes/", ClienteListCreateView.as_view()),
     path("clientes/<int:pk>/", ClienteDetailView.as_view()),
     path("clientes/<int:cliente_id>/precios/", ClientePreciosView.as_view()),

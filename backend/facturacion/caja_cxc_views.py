@@ -10,6 +10,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.audit import registrar_auditoria, verificar_no_duplicado
+from accounts.permissions import validar_no_auto_aprobacion
 from clientes.models import PuntoVenta
 from libros.accounting import registrar_trazabilidad
 
@@ -443,6 +444,15 @@ class TurnoCajaConciliarView(APIView):
             if turno.estado != EstadoTurnoCaja.CIERRE_AUTOMATICO_PENDIENTE:
                 raise ValidationError({"detail": "Esta caja no está pendiente de arqueo por cierre automático."})
             _ing_ef, ing_tr, _egr_ef, esp_ef = _totales_turno(turno)
+            nota_conc = (request.data.get("notas_cierre") or "Arqueo físico conciliado.").strip()
+            if efectivo_contado != esp_ef or turno.usuario_apertura_id == request.user.id:
+                validar_no_auto_aprobacion(
+                    turno.usuario_apertura_id,
+                    request.user,
+                    entidad="conciliación de diferencia de caja",
+                    emergencia_flag=request.data.get("modo_emergencia"),
+                    motivo_emergencia=nota_conc,
+                )
             turno.efectivo_esperado = esp_ef
             turno.efectivo_contado = efectivo_contado
             turno.desglose_cierre = desglose_cierre
@@ -453,7 +463,6 @@ class TurnoCajaConciliarView(APIView):
             turno.estado = EstadoTurnoCaja.CERRADA
             turno.usuario_cierre = request.user
             turno.fecha_cierre = turno.fecha_cierre or timezone.now()
-            nota_conc = (request.data.get("notas_cierre") or "Arqueo físico conciliado.").strip()
             turno.notas_cierre = f"{turno.notas_cierre}\nConciliación: {nota_conc}".strip() if turno.notas_cierre else nota_conc
             turno.save(
                 update_fields=[

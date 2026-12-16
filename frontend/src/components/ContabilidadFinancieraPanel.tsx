@@ -188,6 +188,11 @@ export function ContabilidadFinancieraPanel({
       gravada_15: string
       gravada_18: string
       isv_credito: string
+      tipo_retencion?: string
+      porcentaje_retencion?: string
+      monto_retencion?: string
+      numero_comprobante_retencion?: string
+      neto_pagar?: string
       total: string
     }[]
     totales: {
@@ -195,6 +200,8 @@ export function ContabilidadFinancieraPanel({
       gravada_15: string
       gravada_18: string
       isv_credito: string
+      monto_retencion?: string
+      neto_pagar?: string
       total: string
     }
   } | null>(null)
@@ -482,7 +489,7 @@ export function ContabilidadFinancieraPanel({
 
     if (mode === "compras_sar" && comprasSar) {
       const filas: (string | number | null)[][] = [
-        ["Fecha", "Código", "Factura Proveedor", "Proveedor", "RTN", "Condición", "Exenta", "Gravada 15%", "Gravada 18%", "ISV Crédito", "Total"],
+        ["Fecha", "Código", "Factura Proveedor", "Proveedor", "RTN", "Condición", "Exenta", "Gravada 15%", "Gravada 18%", "ISV Crédito", "Retención SAR", "Comp. Retención", "Neto a Pagar", "Total"],
         ...comprasSar.compras.map((c) => [
           fmtFecha(c.fecha),
           c.codigo,
@@ -494,6 +501,9 @@ export function ContabilidadFinancieraPanel({
           Number(c.gravada_15),
           Number(c.gravada_18),
           Number(c.isv_credito),
+          Number(c.monto_retencion || 0),
+          c.numero_comprobante_retencion || "",
+          Number(c.neto_pagar || c.total),
           Number(c.total),
         ]),
         [
@@ -507,6 +517,9 @@ export function ContabilidadFinancieraPanel({
           Number(comprasSar.totales.gravada_15),
           Number(comprasSar.totales.gravada_18),
           Number(comprasSar.totales.isv_credito),
+          Number(comprasSar.totales.monto_retencion || 0),
+          "",
+          Number(comprasSar.totales.neto_pagar || comprasSar.totales.total),
           Number(comprasSar.totales.total),
         ],
       ]
@@ -514,7 +527,7 @@ export function ContabilidadFinancieraPanel({
         titulo: "Libro de Compras Fiscal (SAR)",
         archivo: "libro-compras-sar",
         subtitulo,
-        hojas: [{ nombre: "Compras SAR", columnasMonto: [6, 7, 8, 9, 10], filas }],
+        hojas: [{ nombre: "Compras SAR", columnasMonto: [6, 7, 8, 9, 10, 12, 13], filas }],
       }
     }
 
@@ -1053,13 +1066,16 @@ export function ContabilidadFinancieraPanel({
                 <th className="money">Grav. 15%</th>
                 <th className="money">Grav. 18%</th>
                 <th className="money">ISV Crédito</th>
+                <th className="money">Retención SAR</th>
+                <th>Comp. Retención</th>
+                <th className="money">Neto a Pagar</th>
                 <th className="money">Total</th>
               </tr>
             </thead>
             <tbody>
               {comprasSar.compras.length === 0 ? (
                 <tr>
-                  <td colSpan={11}>Sin compras confirmadas en el rango seleccionado.</td>
+                  <td colSpan={14}>Sin compras confirmadas en el rango seleccionado.</td>
                 </tr>
               ) : (
                 comprasSar.compras.map((c) => (
@@ -1074,6 +1090,9 @@ export function ContabilidadFinancieraPanel({
                     <td className="money">{lempiras(c.gravada_15)}</td>
                     <td className="money">{lempiras(c.gravada_18)}</td>
                     <td className="money">{lempiras(c.isv_credito)}</td>
+                    <td className="money">{lempiras(c.monto_retencion || "0")}</td>
+                    <td>{c.numero_comprobante_retencion || "—"}</td>
+                    <td className="money">{lempiras(c.neto_pagar || c.total)}</td>
                     <td className="money">
                       <strong>{lempiras(c.total)}</strong>
                     </td>
@@ -1088,6 +1107,9 @@ export function ContabilidadFinancieraPanel({
                 <th className="money">{lempiras(comprasSar.totales.gravada_15)}</th>
                 <th className="money">{lempiras(comprasSar.totales.gravada_18)}</th>
                 <th className="money">{lempiras(comprasSar.totales.isv_credito)}</th>
+                <th className="money">{lempiras(comprasSar.totales.monto_retencion || "0")}</th>
+                <th></th>
+                <th className="money">{lempiras(comprasSar.totales.neto_pagar || comprasSar.totales.total)}</th>
                 <th className="money">{lempiras(comprasSar.totales.total)}</th>
               </tr>
             </tfoot>
@@ -1097,7 +1119,7 @@ export function ContabilidadFinancieraPanel({
 
       <Modal open={modalOpen} onClose={() => setModalOpen(false)} title="Registrar Partida Manual" maxWidthClass="max-w-3xl">
         <form onSubmit={(e) => void guardarPartidaManual(e)} className="stack">
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "0.75rem" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 160px), 1fr))", gap: "0.75rem" }}>
             <label>
               Fecha
               <input type="date" value={mFecha} onChange={(e) => setMFecha(e.target.value)} required />

@@ -745,7 +745,7 @@ export function QuickSettingsPage() {
       ) : null}
 
       {tab === "rutas_zonas" ? (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(360px, 1fr))", gap: "1rem" }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 300px), 1fr))", gap: "1rem" }}>
           <section className="panel stack">
             <div>
               <h2>Rutas de reparto y clientes</h2>

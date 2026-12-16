@@ -50,7 +50,22 @@ async function pingHealth(): Promise<boolean> {
   }
 }
 
-export function ConnectivityStatus() {
+export interface ConnectivityState {
+  isOnline: boolean
+  syncing: boolean
+  pendingCount: number
+  exceededOfflineLimit: boolean
+  showOfflineToast: boolean
+  dismissToast: () => void
+  dotColor: string
+  bgColor: string
+  borderColor: string
+  textColor: string
+  label: string
+  compactLabel: string
+}
+
+export function useConnectivity(): ConnectivityState {
   const { syncing, pendingCount, runSync, refreshPendingCount } = useOfflineSync(true)
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== "undefined" ? navigator.onLine : true,
@@ -139,6 +154,7 @@ export function ConnectivityStatus() {
   let borderColor = "#86efac"
   let textColor = "#166534"
   let label = syncing ? "Sincronizando..." : "En línea"
+  let compactLabel = syncing ? "Sinc..." : "En línea"
 
   if (!isOnline) {
     if (exceededOfflineLimit) {
@@ -147,95 +163,88 @@ export function ConnectivityStatus() {
       borderColor = "#fca5a5"
       textColor = "#991b1b"
       label = `Sin conexión (>${OFFLINE_MAX_HOURS}h) · Reconecta para sincronizar (${pendingCount} pendientes)`
+      compactLabel = `Sin red (${pendingCount})`
     } else {
       dotColor = "#d97706"
       bgColor = "rgba(255, 251, 235, 0.96)"
       borderColor = "#fcd34d"
       textColor = "#92400e"
       label = `Sin conexión · ${pendingCount} pendientes`
+      compactLabel = pendingCount > 0 ? `Sin red (${pendingCount})` : "Sin red"
     }
   }
 
+  return {
+    isOnline,
+    syncing,
+    pendingCount,
+    exceededOfflineLimit,
+    showOfflineToast,
+    dismissToast: () => setShowOfflineToast(false),
+    dotColor,
+    bgColor,
+    borderColor,
+    textColor,
+    label,
+    compactLabel,
+  }
+}
+
+export function ConnectivityBadge({
+  state,
+  compact = false,
+}: {
+  state: ConnectivityState
+  compact?: boolean
+}) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className={compact ? "connectivity-pill connectivity-compact" : "connectivity-pill connectivity-floating"}
+      style={{
+        backgroundColor: state.bgColor,
+        borderColor: state.borderColor,
+        color: state.textColor,
+      }}
+      title={state.label}
+    >
+      <span
+        aria-hidden="true"
+        className="connectivity-dot"
+        style={{ backgroundColor: state.dotColor }}
+      />
+      <span>{compact ? state.compactLabel : state.label}</span>
+    </div>
+  )
+}
+
+export function ConnectivityToast({ state }: { state: ConnectivityState }) {
+  if (!state.showOfflineToast) return null
+  return (
+    <div role="status" aria-live="polite" className="connectivity-toast">
+      <span style={{ flex: 1 }}>
+        Trabajando sin conexión. Los cambios y facturas nuevas se enviarán automáticamente al volver el internet
+      </span>
+      <button
+        type="button"
+        aria-label="Cerrar aviso"
+        onClick={state.dismissToast}
+        className="connectivity-toast-close"
+      >
+        ×
+      </button>
+    </div>
+  )
+}
+
+export function ConnectivityStatus() {
+  const state = useConnectivity()
+
   return (
     <>
-      {showOfflineToast ? (
-        <div
-          role="status"
-          aria-live="polite"
-          style={{
-            position: "fixed",
-            bottom: "58px",
-            right: "16px",
-            zIndex: 9999,
-            maxWidth: "360px",
-            padding: "10px 14px",
-            borderRadius: "10px",
-            backgroundColor: "#1e293b",
-            color: "#f8fafc",
-            fontSize: "13px",
-            lineHeight: 1.4,
-            boxShadow: "0 10px 25px rgba(15, 23, 42, 0.22)",
-            display: "flex",
-            alignItems: "flex-start",
-            gap: "10px",
-          }}
-        >
-          <span style={{ flex: 1 }}>
-            Trabajando sin conexión. Los cambios y facturas nuevas se enviarán automáticamente al volver el internet
-          </span>
-          <button
-            type="button"
-            aria-label="Cerrar aviso"
-            onClick={() => setShowOfflineToast(false)}
-            style={{
-              background: "transparent",
-              border: "none",
-              color: "#94a3b8",
-              cursor: "pointer",
-              fontSize: "14px",
-              lineHeight: 1,
-              padding: "2px",
-            }}
-          >
-            ×
-          </button>
-        </div>
-      ) : null}
-
-      <div
-        role="status"
-        aria-live="polite"
-        style={{
-          position: "fixed",
-          bottom: "16px",
-          right: "16px",
-          zIndex: 9999,
-          display: "inline-flex",
-          alignItems: "center",
-          gap: "8px",
-          padding: "6px 12px",
-          borderRadius: "999px",
-          backgroundColor: bgColor,
-          border: `1px solid ${borderColor}`,
-          color: textColor,
-          fontSize: "12.5px",
-          fontWeight: 600,
-          boxShadow: "0 4px 12px rgba(15, 23, 42, 0.12)",
-          backdropFilter: "blur(6px)",
-        }}
-      >
-        <span
-          aria-hidden="true"
-          style={{
-            width: "8px",
-            height: "8px",
-            borderRadius: "50%",
-            backgroundColor: dotColor,
-            flexShrink: 0,
-          }}
-        />
-        <span>{label}</span>
-      </div>
+      <ConnectivityToast state={state} />
+      <ConnectivityBadge state={state} />
     </>
   )
 }

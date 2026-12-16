@@ -10,7 +10,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.audit import registrar_auditoria
-from accounts.permissions import require_access
+from accounts.permissions import require_access, validar_no_auto_aprobacion
 from bodega.models import SolicitudAjusteInventario
 from bodega.services import StockError
 from clientes.models import SolicitudCredito
@@ -192,6 +192,22 @@ class LiquidacionDecidirView(APIView):
             if liq.estado != "pendiente_aprobacion":
                 raise ValidationError({"detail": "Esta liquidación ya fue procesada."})
 
+            validar_no_auto_aprobacion(
+                liq.creado_por_id,
+                request.user,
+                entidad="liquidación de ruta",
+                emergencia_flag=request.data.get("modo_emergencia"),
+                motivo_emergencia=motivo,
+            )
+            if liq.carga.vehiculo.vendedor_id and liq.carga.vehiculo.vendedor_id != liq.creado_por_id:
+                validar_no_auto_aprobacion(
+                    liq.carga.vehiculo.vendedor_id,
+                    request.user,
+                    entidad="liquidación de ruta",
+                    emergencia_flag=request.data.get("modo_emergencia"),
+                    motivo_emergencia=motivo,
+                )
+
             carga = Carga.objects.select_for_update().get(pk=liq.carga_id)
             liq.autorizado_por = request.user
             liq.autorizado_en = timezone.now()
@@ -264,6 +280,8 @@ class GerenciaPendientesView(APIView):
                 {
                     "tipo": "solicitud_carga",
                     "id": sol.id,
+                    "solicitado_por_id": sol.vendedor_id,
+                    "es_propia": bool(sol.vendedor_id and sol.vendedor_id == user.id),
                     "titulo": f"Solicitud de carga {sol.codigo} · {sol.vehiculo.nombre}",
                     "solicitante": sol.vendedor.get_full_name().strip() or sol.vendedor.username,
                     "fecha": sol.fecha_solicitada.isoformat(),
@@ -297,6 +315,11 @@ class GerenciaPendientesView(APIView):
                 {
                     "tipo": "liquidacion_ruta",
                     "id": liq.id,
+                    "solicitado_por_id": liq.creado_por_id or (vendedor.id if vendedor else None),
+                    "es_propia": bool(
+                        (liq.creado_por_id and liq.creado_por_id == user.id)
+                        or (vendedor and vendedor.id == user.id)
+                    ),
                     "carga_id": c.id,
                     "titulo": f"Autorizar cierre de ruta · {c.vehiculo.nombre} ({c.fecha.strftime('%d/%m/%Y')})",
                     "solicitante": (
@@ -333,6 +356,8 @@ class GerenciaPendientesView(APIView):
                 {
                     "tipo": "ajuste_inventario",
                     "id": aj.id,
+                    "solicitado_por_id": aj.solicitado_por_id,
+                    "es_propia": bool(aj.solicitado_por_id and aj.solicitado_por_id == user.id),
                     "titulo": f"Ajuste de inventario · {aj.existencia.producto.nombre}",
                     "solicitante": (
                         (aj.solicitado_por.get_full_name().strip() or aj.solicitado_por.username)
@@ -360,6 +385,8 @@ class GerenciaPendientesView(APIView):
                 {
                     "tipo": "solicitud_credito",
                     "id": cr.id,
+                    "solicitado_por_id": cr.solicitado_por_id,
+                    "es_propia": bool(cr.solicitado_por_id and cr.solicitado_por_id == user.id),
                     "titulo": f"Solicitud de crédito · {cr.cliente.nombre}",
                     "solicitante": (
                         (cr.solicitado_por.get_full_name().strip() or cr.solicitado_por.username)
@@ -388,6 +415,8 @@ class GerenciaPendientesView(APIView):
                 {
                     "tipo": "reabastecimiento_pdv",
                     "id": reb.id,
+                    "solicitado_por_id": reb.solicitado_por_id,
+                    "es_propia": bool(reb.solicitado_por_id and reb.solicitado_por_id == user.id),
                     "titulo": f"Reabastecimiento {reb.codigo} · {reb.punto.name}",
                     "punto_nombre": reb.punto.name,
                     "solicitante": (
@@ -424,6 +453,11 @@ class GerenciaPendientesView(APIView):
                 {
                     "tipo": "carga_pendiente_salida",
                     "id": carga.id,
+                    "solicitado_por_id": carga.creado_por_id or (vendedor.id if vendedor else None),
+                    "es_propia": bool(
+                        (carga.creado_por_id and carga.creado_por_id == user.id)
+                        or (vendedor and vendedor.id == user.id)
+                    ),
                     "vehiculo_id": carga.vehiculo_id,
                     "vehiculo_nombre": carga.vehiculo.nombre,
                     "titulo": f"Salida a ruta pendiente · {carga.vehiculo.nombre}",

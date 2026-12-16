@@ -3,6 +3,8 @@ from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.db import models
 
+from config.models_protection import TransactionalModelMixin
+
 
 class EmpresaFiscal(models.Model):
     razon_social = models.CharField(max_length=200)
@@ -399,7 +401,7 @@ class EstadoPartida(models.TextChoices):
     ANULADA = "anulada", "Anulada"
 
 
-class PartidaContable(models.Model):
+class PartidaContable(TransactionalModelMixin):
     numero = models.CharField("número de partida", max_length=24, unique=True, blank=True)
     fecha = models.DateField("fecha", db_index=True)
     tipo = models.CharField("tipo", max_length=20, choices=TipoPartida.choices, default=TipoPartida.AUTOMATICA)
@@ -442,7 +444,7 @@ class PartidaContable(models.Model):
         return f"{self.numero or self.pk} · {self.fecha} · {self.concepto[:40]}"
 
 
-class PartidaLinea(models.Model):
+class PartidaLinea(TransactionalModelMixin):
     partida = models.ForeignKey(PartidaContable, related_name="lineas", on_delete=models.CASCADE)
     cuenta = models.ForeignKey(CuentaContable, related_name="movimientos_contables", on_delete=models.PROTECT)
     descripcion = models.CharField("descripción", max_length=200, blank=True, default="")

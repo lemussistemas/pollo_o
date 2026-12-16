@@ -818,7 +818,7 @@ class LibroComprasSarView(APIView):
         qs = (
             Compra.objects.filter(estado=EstadoCompra.CONFIRMADA)
             .select_related("proveedor", "ubicacion_destino")
-            .prefetch_related("lineas")
+            .prefetch_related("lineas", "pagos")
             .order_by("fecha", "id")
         )
         if desde:
@@ -836,7 +836,7 @@ class LibroComprasSarView(APIView):
             )
 
         rows = []
-        tot_exenta = tot_g15 = tot_g18 = tot_isv = tot_general = ZERO
+        tot_exenta = tot_g15 = tot_g18 = tot_isv = tot_retencion = tot_neto = tot_general = ZERO
         for c in qs[:1000]:
             exenta = ZERO
             g15 = ZERO
@@ -852,10 +852,26 @@ class LibroComprasSarView(APIView):
                     exenta += base
             isv = _d2(c.impuesto)
             total = _d2(c.total)
+            ret_pagos = sum((_d2(p.monto_retencion) for p in c.pagos.all()), ZERO)
+            retencion = _d2(c.monto_retencion) + ret_pagos
+            neto_pagar = max(total - retencion, ZERO)
+            tipo_ret = c.tipo_retencion
+            pct_ret = _d2(c.porcentaje_retencion)
+            comp_ret = c.numero_comprobante_retencion or ""
+            if (not comp_ret or tipo_ret == "ninguna") and ret_pagos > ZERO:
+                pago_con_ret = next((p for p in c.pagos.all() if _d2(p.monto_retencion) > ZERO), None)
+                if pago_con_ret:
+                    if tipo_ret == "ninguna":
+                        tipo_ret = pago_con_ret.tipo_retencion
+                        pct_ret = _d2(pago_con_ret.porcentaje_retencion)
+                    if not comp_ret:
+                        comp_ret = pago_con_ret.numero_comprobante_retencion or ""
             tot_exenta += exenta
             tot_g15 += g15
             tot_g18 += g18
             tot_isv += isv
+            tot_retencion += retencion
+            tot_neto += neto_pagar
             tot_general += total
             rows.append(
                 {
@@ -871,6 +887,11 @@ class LibroComprasSarView(APIView):
                     "gravada_15": _fmt(g15),
                     "gravada_18": _fmt(g18),
                     "isv_credito": _fmt(isv),
+                    "tipo_retencion": tipo_ret,
+                    "porcentaje_retencion": _fmt(pct_ret),
+                    "monto_retencion": _fmt(retencion),
+                    "numero_comprobante_retencion": comp_ret,
+                    "neto_pagar": _fmt(neto_pagar),
                     "total": _fmt(total),
                 }
             )
@@ -884,6 +905,8 @@ class LibroComprasSarView(APIView):
                     "gravada_15": _fmt(tot_g15),
                     "gravada_18": _fmt(tot_g18),
                     "isv_credito": _fmt(tot_isv),
+                    "monto_retencion": _fmt(tot_retencion),
+                    "neto_pagar": _fmt(tot_neto),
                     "total": _fmt(tot_general),
                 },
             }

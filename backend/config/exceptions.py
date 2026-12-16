@@ -1,7 +1,7 @@
 import logging
 import re
 
-from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
+from django.core.exceptions import PermissionDenied as DjangoPermissionDenied, ValidationError as DjangoValidationError
 from django.http import Http404
 from rest_framework import status
 from rest_framework.exceptions import Throttled
@@ -67,6 +67,9 @@ def custom_exception_handler(exc, context):
             {"detail": "No tienes permisos para realizar esta acción."},
             status=status.HTTP_403_FORBIDDEN,
         )
+    if isinstance(exc, DjangoValidationError):
+        msg = " ".join(exc.messages) if hasattr(exc, "messages") else str(exc)
+        return Response({"detail": msg}, status=status.HTTP_400_BAD_REQUEST)
     if isinstance(exc, Throttled):
         wait_s = int(exc.wait) + 1 if exc.wait is not None else 60
         return Response(

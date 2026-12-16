@@ -51,6 +51,8 @@ CATALOGO_BASE_HONDURAS = [
     ("2101.01", "Proveedores CxP", TipoCuenta.PASIVO, NaturalezaCuenta.ACREEDORA, True, "2101", 4),
     ("2102", "Impuestos por Pagar", TipoCuenta.PASIVO, NaturalezaCuenta.ACREEDORA, False, "21", 3),
     ("2102.01", "ISV Débito Fiscal por Pagar", TipoCuenta.PASIVO, NaturalezaCuenta.ACREEDORA, True, "2102", 4),
+    ("2102.02", "Retenciones ISR por Pagar (SAR)", TipoCuenta.PASIVO, NaturalezaCuenta.ACREEDORA, True, "2102", 4),
+    ("2102.03", "Retenciones ISV por Pagar (SAR)", TipoCuenta.PASIVO, NaturalezaCuenta.ACREEDORA, True, "2102", 4),
     ("3", "PATRIMONIO", TipoCuenta.PATRIMONIO, NaturalezaCuenta.ACREEDORA, False, None, 1),
     ("31", "Capital y Resultados", TipoCuenta.PATRIMONIO, NaturalezaCuenta.ACREEDORA, False, "3", 2),
     ("3101.01", "Capital Social", TipoCuenta.PATRIMONIO, NaturalezaCuenta.ACREEDORA, True, "31", 3),
@@ -104,6 +106,8 @@ REGLAS_BASE = [
     ("COMPRA_BANCO_OTROS", "Compra transferencia/voucher Otros Bancos", "compras", "Pago a proveedor desde otros bancos", "1104.01", "1102.06"),
     ("COMPRA_CREDITO_CXP", "Compra al crédito (Proveedores CxP)", "compras", "Entrada a Inventario contra Proveedores CxP", "1104.01", "2101.01"),
     ("COMPRA_ISV_CREDITO", "ISV Crédito Fiscal en Compras", "compras", "Registro de ISV acreditable en compras confirmadas", "1105.01", "2101.01"),
+    ("COMPRA_RETENCION_ISR", "Retención ISR por Pagar en Compras/CxP", "compras", "Retención ISR (12.5%, 1%, etc.) a favor de la SAR", "2101.01", "2102.02"),
+    ("COMPRA_RETENCION_ISV", "Retención ISV por Pagar en Compras/CxP", "compras", "Retención ISV a favor de la SAR", "2101.01", "2102.03"),
     # Cobros CxC y Pagos CxP
     ("COBRO_CXC_EFECTIVO", "Cobro de CxC en efectivo", "cxc", "Ingreso a Caja PDV por abono de cliente", "1101.02", "1103.01"),
     ("COBRO_CXC_BANCO_ATLANTIDA", "Cobro de CxC Banco Atlántida", "cxc", "Abono de cliente en Banco Atlántida", "1102.01", "1103.01"),
@@ -519,10 +523,18 @@ def contabilizar_nota_credito(nota, costo_revertido=ZERO, usuario=None):
     )
 
 
+def _cuenta_retencion(tipo_retencion: str):
+    if tipo_retencion == "isv_retenido":
+        return _cuenta_haber_regla("COMPRA_RETENCION_ISV")
+    return _cuenta_haber_regla("COMPRA_RETENCION_ISR")
+
+
 def contabilizar_compra_confirmada(compra, usuario=None):
     subtotal = _d2(compra.subtotal)
     isv = _d2(compra.impuesto)
     total = _d2(compra.total)
+    retencion = _d2(getattr(compra, "monto_retencion", ZERO))
+    neto_proveedor = max(total - retencion, ZERO)
     lineas = []
 
     cta_inv = _cuenta_debe_regla("COMPRA_CREDITO_CXP")
@@ -533,14 +545,27 @@ def contabilizar_compra_confirmada(compra, usuario=None):
         if cta_isv:
             lineas.append({"cuenta": cta_isv, "descripcion": f"ISV Crédito Fiscal {compra.numero_factura}", "debe": isv, "haber": ZERO})
 
+    if retencion > ZERO:
+        cta_ret = _cuenta_retencion(getattr(compra, "tipo_retencion", "isr_otro"))
+        if cta_ret:
+            comp = getattr(compra, "numero_comprobante_retencion", "") or compra.numero_factura
+            lineas.append(
+                {
+                    "cuenta": cta_ret,
+                    "descripcion": f"Retención {compra.get_tipo_retencion_display()} ({comp})",
+                    "debe": ZERO,
+                    "haber": retencion,
+                }
+            )
+
     if compra.condicion_pago == "contado":
         pago = compra.pagos.order_by("id").first()
         cta_pago = _cta_pago_compra(pago.forma_pago if pago else "transferencia", pago.banco if pago else "")
     else:
         cta_pago = _cuenta_haber_regla("COMPRA_CREDITO_CXP")
 
-    if total > ZERO and cta_pago:
-        lineas.append({"cuenta": cta_pago, "descripcion": f"Proveedor {compra.proveedor.nombre}", "debe": ZERO, "haber": total})
+    if neto_proveedor > ZERO and cta_pago:
+        lineas.append({"cuenta": cta_pago, "descripcion": f"Proveedor {compra.proveedor.nombre}", "debe": ZERO, "haber": neto_proveedor})
 
     return crear_partida_contable(
         fecha=compra.fecha,
@@ -586,20 +611,39 @@ def contabilizar_cobro_cxc(pago, fecha=None, usuario=None):
 
 def contabilizar_pago_cxp(pago_proveedor, usuario=None):
     monto = _d2(pago_proveedor.monto)
-    if monto <= ZERO:
+    retencion = _d2(getattr(pago_proveedor, "monto_retencion", ZERO))
+    total_liquidado = monto + retencion
+    if total_liquidado <= ZERO:
         return None
     cta_debe = _cuenta_debe_regla("PAGO_CXP_EFECTIVO")
     cta_haber = _cta_pago_cxp(pago_proveedor.forma_pago, pago_proveedor.banco)
-    if not cta_debe or not cta_haber:
+    if not cta_debe or (monto > ZERO and not cta_haber):
         return None
+    lineas = [
+        {"cuenta": cta_debe, "descripcion": f"Abono a proveedor {pago_proveedor.compra.proveedor.nombre}", "debe": total_liquidado, "haber": ZERO},
+    ]
+    if monto > ZERO and cta_haber:
+        lineas.append(
+            {"cuenta": cta_haber, "descripcion": f"Pago {pago_proveedor.forma_pago} {pago_proveedor.banco}".strip(), "debe": ZERO, "haber": monto}
+        )
+    if retencion > ZERO:
+        cta_ret = _cuenta_retencion(getattr(pago_proveedor, "tipo_retencion", "isr_otro"))
+        if not cta_ret:
+            return None
+        comp = getattr(pago_proveedor, "numero_comprobante_retencion", "") or pago_proveedor.compra.numero_factura
+        lineas.append(
+            {
+                "cuenta": cta_ret,
+                "descripcion": f"Retención {pago_proveedor.get_tipo_retencion_display()} ({comp})",
+                "debe": ZERO,
+                "haber": retencion,
+            }
+        )
     return crear_partida_contable(
         fecha=pago_proveedor.fecha,
         tipo=TipoPartida.AUTOMATICA,
         concepto=f"Pago CxP {pago_proveedor.compra.codigo} · {pago_proveedor.compra.proveedor.nombre}",
-        lineas=[
-            {"cuenta": cta_debe, "descripcion": f"Abono a proveedor {pago_proveedor.compra.proveedor.nombre}", "debe": monto, "haber": ZERO},
-            {"cuenta": cta_haber, "descripcion": f"Pago {pago_proveedor.forma_pago} {pago_proveedor.banco}".strip(), "debe": ZERO, "haber": monto},
-        ],
+        lineas=lineas,
         usuario=usuario or pago_proveedor.creado_por,
         referencia=pago_proveedor.referencia or pago_proveedor.compra.numero_factura,
         origen_modulo="bodega",

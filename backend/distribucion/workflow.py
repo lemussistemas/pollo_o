@@ -5,6 +5,7 @@ from django.db import transaction
 from django.db.models import Sum
 from django.utils import timezone
 
+from accounts.permissions import validar_no_auto_aprobacion
 from bodega.models import Existencia
 from bodega.services import StockError, existencias_bodega_fefo
 from productos.models import Producto
@@ -200,6 +201,7 @@ def revisar_solicitud_gerencia(
     instrucciones="",
     items_modificados=None,
     origen="web",
+    modo_emergencia=False,
 ):
     solicitud = SolicitudCarga.objects.select_for_update().get(pk=solicitud.pk)
     if solicitud.estado not in {
@@ -213,6 +215,14 @@ def revisar_solicitud_gerencia(
     decision = (decision or "").strip().lower()
     if decision not in {"aprobar", "rechazar"}:
         raise WorkflowError("La decisión debe ser 'aprobar' o 'rechazar'.")
+
+    validar_no_auto_aprobacion(
+        solicitud.vendedor_id,
+        usuario,
+        entidad="solicitud de carga",
+        emergencia_flag=modo_emergencia,
+        motivo_emergencia=instrucciones,
+    )
 
     estado_anterior = solicitud.estado
     ahora = timezone.now()
@@ -890,13 +900,28 @@ def _devolver_inventario_carga(carga, usuario, nota_motivo):
 
 
 @transaction.atomic
-def decidir_salida_carga(*, carga, decision, usuario, motivo=""):
+def decidir_salida_carga(*, carga, decision, usuario, motivo="", modo_emergencia=False):
     carga = Carga.objects.select_for_update().select_related("vehiculo").get(pk=carga.pk)
     decision = (decision or "").strip().lower()
     if decision not in {"aprobar", "rechazar"}:
         raise WorkflowError("La decisión debe ser 'aprobar' o 'rechazar'.")
     if carga.estado in {EstadoCarga.CERRADA, EstadoCarga.CANCELADA}:
         raise WorkflowError("Esta carga ya fue cerrada o cancelada.")
+    validar_no_auto_aprobacion(
+        carga.creado_por_id,
+        usuario,
+        entidad="salida de carga",
+        emergencia_flag=modo_emergencia,
+        motivo_emergencia=motivo,
+    )
+    if carga.vehiculo.vendedor_id and carga.vehiculo.vendedor_id != carga.creado_por_id:
+        validar_no_auto_aprobacion(
+            carga.vehiculo.vendedor_id,
+            usuario,
+            entidad="salida de carga",
+            emergencia_flag=modo_emergencia,
+            motivo_emergencia=motivo,
+        )
 
     estado_anterior = carga.estado
     if decision == "aprobar":

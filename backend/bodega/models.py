@@ -5,6 +5,8 @@ from django.db import models
 from django.db.models import Sum
 from django.utils import timezone
 
+from config.models_protection import TransactionalModelMixin
+
 
 class TipoUbicacion(models.TextChoices):
     BODEGA_PRINCIPAL = "bodega_principal", "Bodega Normal"
@@ -94,7 +96,7 @@ class Existencia(models.Model):
         super().save(*args, **kwargs)
 
 
-class Movimiento(models.Model):
+class Movimiento(TransactionalModelMixin):
     client_uuid = models.UUIDField("UUID cliente", null=True, blank=True, unique=True, db_index=True)
     ubicacion = models.ForeignKey(
         Ubicacion,
@@ -164,7 +166,15 @@ class CondicionCompra(models.TextChoices):
     CREDITO = "credito", "Crédito"
 
 
-class Compra(models.Model):
+class TipoRetencionFiscal(models.TextChoices):
+    NINGUNA = "ninguna", "Sin retención"
+    ISR_12_5 = "isr_12_5", "ISR 12.5% (Honorarios / Servicios)"
+    ISR_1 = "isr_1", "ISR 1% (Compras / Servicios)"
+    ISR_OTRO = "isr_otro", "ISR Otro %"
+    ISV_RETENIDO = "isv_retenido", "ISV Retenido"
+
+
+class Compra(TransactionalModelMixin):
     codigo = models.CharField("código interno", max_length=24, unique=True, blank=True)
     proveedor = models.ForeignKey("libros.Proveedor", related_name="compras_facturas", on_delete=models.PROTECT)
     numero_factura = models.CharField("número de factura proveedor", max_length=60)
@@ -191,6 +201,15 @@ class Compra(models.Model):
     subtotal = models.DecimalField("subtotal", max_digits=14, decimal_places=2, default=0)
     impuesto = models.DecimalField("ISV", max_digits=14, decimal_places=2, default=0)
     total = models.DecimalField("total", max_digits=14, decimal_places=2, default=0)
+    tipo_retencion = models.CharField(
+        "tipo de retención",
+        max_length=24,
+        choices=TipoRetencionFiscal.choices,
+        default=TipoRetencionFiscal.NINGUNA,
+    )
+    porcentaje_retencion = models.DecimalField("porcentaje de retención (%)", max_digits=5, decimal_places=2, default=0)
+    monto_retencion = models.DecimalField("monto retenido", max_digits=14, decimal_places=2, default=0)
+    numero_comprobante_retencion = models.CharField("comprobante de retención SAR", max_length=60, blank=True, default="")
     total_factura_declarado = models.DecimalField(
         "total declarado en factura",
         max_digits=14,
@@ -243,20 +262,23 @@ class Compra(models.Model):
             self.codigo = f"CMP-{self.pk:05d}"
             super().save(update_fields=["codigo"])
 
+    def neto_a_pagar(self):
+        return max(self.total - (self.monto_retencion or Decimal("0.00")), Decimal("0.00"))
+
     def pagado(self):
-        total_pagos = self.pagos.aggregate(t=Sum("monto"))["t"] or Decimal("0.00")
-        return total_pagos
+        agg = self.pagos.aggregate(m=Sum("monto"), r=Sum("monto_retencion"))
+        return (agg["m"] or Decimal("0.00")) + (agg["r"] or Decimal("0.00"))
 
     def saldo_pendiente(self):
         if self.estado == EstadoCompra.ANULADA:
             return Decimal("0.00")
-        return max(self.total - self.pagado(), Decimal("0.00"))
+        return max(self.neto_a_pagar() - self.pagado(), Decimal("0.00"))
 
     def __str__(self):
         return f"{self.codigo} · {self.proveedor} ({self.numero_factura})"
 
 
-class CompraLinea(models.Model):
+class CompraLinea(TransactionalModelMixin):
     compra = models.ForeignKey(Compra, related_name="lineas", on_delete=models.CASCADE)
     producto = models.ForeignKey("productos.Producto", on_delete=models.PROTECT)
     cantidad = models.DecimalField("cantidad", max_digits=14, decimal_places=3)
@@ -282,7 +304,7 @@ class CompraLinea(models.Model):
         verbose_name_plural = "líneas de compra"
 
 
-class PagoProveedor(models.Model):
+class PagoProveedor(TransactionalModelMixin):
     compra = models.ForeignKey(Compra, related_name="pagos", on_delete=models.PROTECT)
     fecha = models.DateField("fecha de pago")
     forma_pago = models.CharField(
@@ -299,6 +321,15 @@ class PagoProveedor(models.Model):
     )
     banco = models.CharField("banco", max_length=40, blank=True, default="")
     monto = models.DecimalField("monto", max_digits=14, decimal_places=2)
+    tipo_retencion = models.CharField(
+        "tipo de retención",
+        max_length=24,
+        choices=TipoRetencionFiscal.choices,
+        default=TipoRetencionFiscal.NINGUNA,
+    )
+    porcentaje_retencion = models.DecimalField("porcentaje de retención (%)", max_digits=5, decimal_places=2, default=0)
+    monto_retencion = models.DecimalField("monto retenido", max_digits=14, decimal_places=2, default=0)
+    numero_comprobante_retencion = models.CharField("comprobante de retención SAR", max_length=60, blank=True, default="")
     referencia = models.CharField("referencia / comprobante", max_length=80, blank=True, default="")
     estado_conciliacion = models.CharField(
         "estado de conciliación",
@@ -445,7 +476,7 @@ class TipoKardex(models.TextChoices):
     AJUSTE_SALIDA = "ajuste_salida", "Ajuste de inventario (-)"
 
 
-class KardexMovimiento(models.Model):
+class KardexMovimiento(TransactionalModelMixin):
     fecha = models.DateTimeField("fecha", default=timezone.now, db_index=True)
     producto = models.ForeignKey(
         "productos.Producto",

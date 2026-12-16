@@ -4,6 +4,7 @@ import { NavLink, Outlet, useLocation } from "react-router-dom"
 
 import { api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import { ConnectivityBadge, ConnectivityToast, useConnectivity } from "./ConnectivityStatus.tsx"
 import { GerenciaApprovalGate } from "./GerenciaApprovalGate.tsx"
 import { InstallPwaButton } from "./InstallPwaButton.tsx"
 
@@ -174,6 +175,7 @@ export function Shell() {
   const location = useLocation()
   const [menuOpen, setMenuOpen] = useState(false)
   const [pendientesBodega, setPendientesBodega] = useState(0)
+  const connectivity = useConnectivity()
 
   useEffect(() => {
     setMenuOpen(false)
@@ -246,33 +248,38 @@ export function Shell() {
           onClick={() => setMenuOpen(false)}
         />
       ) : null}
-      <aside className={menuOpen ? "sidebar nav-open" : "sidebar"}>
-        <div className="brand">
-          <div className="brand-logo-wrap">
-            <img
-              src="/logos/deposito-olanchito.jpg"
-              alt="Depósito Olanchito"
-              className="brand-logo-main"
-            />
+      <aside
+        className={menuOpen ? "sidebar nav-open" : "sidebar"}
+        aria-label="Navegación principal"
+      >
+        <div className="sidebar-head">
+          <div className="brand">
+            <div className="brand-logo-wrap">
+              <img
+                src="/logos/deposito-olanchito.jpg"
+                alt="Depósito Olanchito"
+                className="brand-logo-main"
+              />
+            </div>
+            <button
+              type="button"
+              className="menu-toggle"
+              aria-expanded={menuOpen}
+              aria-controls="modulos"
+              aria-label="Cerrar menú"
+              onClick={() => setMenuOpen(false)}
+            >
+              ✕ Cerrar
+            </button>
           </div>
-          <button
-            type="button"
-            className="menu-toggle"
-            aria-expanded={menuOpen}
-            aria-controls="modulos"
-            aria-label={menuOpen ? "Cerrar menú" : "Abrir menú"}
-            onClick={() => setMenuOpen((open) => !open)}
-          >
-            {menuOpen ? "✕ Cerrar" : "Menú"}
-          </button>
-        </div>
-        <div className="brand-partners" aria-label="Marcas distribuidas">
-          <span className="partner-chip">
-            <img src="/logos/pollo-rey.jpg" alt="Pollo Rey" />
-          </span>
-          <span className="partner-chip">
-            <img src="/logos/toledo.jpg" alt="Toledo" />
-          </span>
+          <div className="brand-partners" aria-label="Marcas distribuidas">
+            <span className="partner-chip">
+              <img src="/logos/pollo-rey.jpg" alt="Pollo Rey" />
+            </span>
+            <span className="partner-chip">
+              <img src="/logos/toledo.jpg" alt="Toledo" />
+            </span>
+          </div>
         </div>
 
         <nav
@@ -454,9 +461,39 @@ export function Shell() {
           </button>
         </div>
       </aside>
-      <main className="content">
-        <Outlet />
-      </main>
+      <div className="shell-main">
+        <header className="mobile-topbar">
+          <button
+            type="button"
+            className="mobile-menu-btn"
+            aria-expanded={menuOpen}
+            aria-controls="modulos"
+            aria-label="Abrir menú"
+            onClick={() => setMenuOpen(true)}
+          >
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+              <line x1="3" y1="6" x2="21" y2="6" />
+              <line x1="3" y1="12" x2="21" y2="12" />
+              <line x1="3" y1="18" x2="21" y2="18" />
+            </svg>
+            <span>Menú</span>
+          </button>
+          <div className="mobile-topbar-brand">
+            <img
+              src="/logos/deposito-olanchito.jpg"
+              alt="Depósito Olanchito"
+              className="mobile-topbar-logo"
+            />
+            <span className="mobile-topbar-title">Depósito Olanchito</span>
+          </div>
+          <ConnectivityBadge state={connectivity} compact />
+        </header>
+        <main className="content">
+          <Outlet />
+        </main>
+      </div>
+      <ConnectivityToast state={connectivity} />
+      <ConnectivityBadge state={connectivity} />
       <GerenciaApprovalGate />
     </div>
   )

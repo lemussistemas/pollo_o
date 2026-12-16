@@ -1071,7 +1071,7 @@ export function RrhhPage() {
               onChange={(e) => setEmpDraft({ ...empDraft, nombre_completo: e.target.value })}
             />
           </label>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.75rem" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))", gap: "0.75rem" }}>
             <label>
               Identidad (DNI) *
               <input
@@ -1090,7 +1090,7 @@ export function RrhhPage() {
               />
             </label>
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.75rem" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))", gap: "0.75rem" }}>
             <label>
               Puesto / Cargo *
               <input
@@ -1112,7 +1112,7 @@ export function RrhhPage() {
               />
             </label>
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.75rem", alignItems: "end" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))", gap: "0.75rem", alignItems: "end" }}>
             <label>
               Fecha de ingreso *
               <input
@@ -1233,7 +1233,7 @@ export function RrhhPage() {
               ))}
             </select>
           </label>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.75rem" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))", gap: "0.75rem" }}>
             <label>
               Fecha de inicio *
               <input
@@ -1261,7 +1261,7 @@ export function RrhhPage() {
               />
             </label>
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.75rem" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))", gap: "0.75rem" }}>
             <label>
               Días tomados *
               <input

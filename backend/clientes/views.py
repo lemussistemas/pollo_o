@@ -13,7 +13,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from accounts.permissions import require_access
+from accounts.permissions import require_access, validar_no_auto_aprobacion
 
 from .models import (
     AsignacionEquipo,
@@ -479,9 +479,20 @@ class SolicitudCreditoResolverView(APIView):
         if solicitud.estado != EstadoSolicitudCredito.PENDIENTE:
             raise ValidationError({"detail": "Esta solicitud ya fue resuelta."})
         decision = (request.data.get("decision") or "").strip().lower()
+        if decision == "aprobar":
+            decision = EstadoSolicitudCredito.APROBADA
+        elif decision == "rechazar":
+            decision = EstadoSolicitudCredito.RECHAZADA
         if decision not in (EstadoSolicitudCredito.APROBADA, EstadoSolicitudCredito.RECHAZADA):
             raise ValidationError({"decision": "La decisión debe ser aprobada o rechazada."})
         comentario = (request.data.get("comentario_gerencia") or "").strip()
+        validar_no_auto_aprobacion(
+            solicitud.solicitado_por_id,
+            request.user,
+            entidad="solicitud de crédito",
+            emergencia_flag=request.data.get("modo_emergencia"),
+            motivo_emergencia=comentario,
+        )
 
         with transaction.atomic():
             if decision == EstadoSolicitudCredito.APROBADA:
