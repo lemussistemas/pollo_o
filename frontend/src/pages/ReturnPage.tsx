@@ -4,6 +4,7 @@ import { Navigate, useSearchParams } from "react-router-dom"
 
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
 
 type FlotaItem = {
   id: number
@@ -186,6 +187,20 @@ export function ReturnPage() {
     )
   }, [allowed, selectedVeh, selectedFecha, loadDetalle])
 
+  const { sortedItems: sortedDetalleLineas, sortConfig: detSort, requestSort: sortDet } = useSortableData(
+    detalle?.carga?.lineas ?? [],
+    {
+      entregado: (l) => Number(l.despachado) + Number(l.vendido),
+    },
+  )
+
+  const { sortedItems: sortedMovimientos, sortConfig: movSort, requestSort: sortMov } = useSortableData(
+    movimientos,
+    {
+      estado: (m) => m.estado_operativo || "",
+    },
+  )
+
   if (!allowed) return <Navigate to="/" replace />
 
   async function onSubmitReturn(event: FormEvent) {
@@ -310,17 +325,17 @@ export function ReturnPage() {
                     <thead>
                       <tr>
                         <th>#</th>
-                        <th>Producto</th>
-                        <th>Lote</th>
-                        <th className="num">Cargado</th>
-                        <th className="num">Entregado / Vendido</th>
-                        <th className="num">Sobrante esperado</th>
-                        <th className="num">Regresó bien a bodega</th>
-                        <th className="num">Dañado / Merma</th>
+                        <SortableTh label="Producto" sortKey="producto_nombre" sortConfig={detSort} onSort={sortDet} />
+                        <SortableTh label="Lote" sortKey="lote" sortConfig={detSort} onSort={sortDet} />
+                        <SortableTh label="Cargado" sortKey="cantidad" sortConfig={detSort} onSort={sortDet} align="right" />
+                        <SortableTh label="Entregado / Vendido" sortKey="entregado" sortConfig={detSort} onSort={sortDet} align="right" />
+                        <SortableTh label="Sobrante esperado" sortKey="pendiente" sortConfig={detSort} onSort={sortDet} align="right" />
+                        <SortableTh label="Regresó bien a bodega" sortKey="regresado" sortConfig={detSort} onSort={sortDet} align="right" />
+                        <SortableTh label="Dañado / Merma" sortKey="danado" sortConfig={detSort} onSort={sortDet} align="right" />
                       </tr>
                     </thead>
                     <tbody>
-                      {(detalle.carga?.lineas ?? []).map((l, idx) => {
+                      {sortedDetalleLineas.map((l, idx) => {
                         const entregado = Number(l.despachado) + Number(l.vendido)
                         const pendNum = Number(l.pendiente)
                         const maxFisico = Math.max(0, pendNum)
@@ -495,23 +510,23 @@ export function ReturnPage() {
             <thead>
               <tr>
                 <th>#</th>
-                <th>Fecha</th>
-                <th>Camión</th>
-                <th>Ruta</th>
-                <th>Vendedor</th>
+                <SortableTh label="Fecha" sortKey="fecha" sortConfig={movSort} onSort={sortMov} />
+                <SortableTh label="Camión" sortKey="vehiculo_nombre" sortConfig={movSort} onSort={sortMov} />
+                <SortableTh label="Ruta" sortKey="ruta_label" sortConfig={movSort} onSort={sortMov} />
+                <SortableTh label="Vendedor" sortKey="vendedor_nombre" sortConfig={movSort} onSort={sortMov} />
                 <th>Productos</th>
                 <th>Producto dañado / Merma</th>
-                <th>Estado</th>
+                <SortableTh label="Estado" sortKey="estado" sortConfig={movSort} onSort={sortMov} />
                 <th>Acción</th>
               </tr>
             </thead>
             <tbody>
-              {movimientos.length === 0 ? (
+              {sortedMovimientos.length === 0 ? (
                 <tr>
                   <td colSpan={9}>No hay movimientos de camiones registrados con estos filtros.</td>
                 </tr>
               ) : (
-                movimientos.map((m, idx) => (
+                sortedMovimientos.map((m, idx) => (
                   <tr key={m.id}>
                     <td className="muted">{idx + 1}</td>
                     <td>{fmtDate(m.fecha)}</td>

@@ -1,7 +1,9 @@
 from datetime import timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
+import uuid
 
 from django.contrib.auth import get_user_model
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
@@ -9,6 +11,7 @@ from rest_framework.exceptions import PermissionDenied
 from config.file_validation import IMAGE_EXTENSIONS, MAX_EQUIPO_PHOTO_BYTES, validate_uploaded_file
 
 from .models import (
+    AsignacionEquipo,
     Cliente,
     ClienteFavoritoVendedor,
     ClienteHistorial,
@@ -20,9 +23,19 @@ from .models import (
     PuntoVenta,
     RutaCliente,
     SolicitudCredito,
+    TomaFisica,
     Zona,
     ZonaCliente,
 )
+
+TIPOS_EQUIPO_ASIGNADO = {
+    "congelador": "Congelador",
+    "camara": "Cámara",
+    "dual": "Equipo dual",
+    "vitrina": "Vitrina",
+    "freidora": "Freidora",
+    "otro": "Otro",
+}
 
 User = get_user_model()
 CREDIT_FIELDS = ("credito_habilitado", "limite_credito")
@@ -81,6 +94,170 @@ class EquipoSerializer(serializers.ModelSerializer):
         return equipo.foto.url
 
 
+class AsignacionEquipoBriefSerializer(serializers.ModelSerializer):
+    tipo_label = serializers.SerializerMethodField()
+    toma_label = serializers.CharField(source="get_toma_display", read_only=True)
+    ubicacion = serializers.SerializerMethodField()
+    latitud = serializers.SerializerMethodField()
+    longitud = serializers.SerializerMethodField()
+
+    class Meta:
+        model = AsignacionEquipo
+        fields = (
+            "id",
+            "sku",
+            "serie",
+            "nombre",
+            "descripcion",
+            "tipo",
+            "tipo_label",
+            "marca",
+            "modelo",
+            "toma",
+            "toma_label",
+            "latitud",
+            "longitud",
+            "ubicacion",
+            "cliente_id",
+            "cliente_final",
+        )
+
+    def get_tipo_label(self, obj):
+        return TIPOS_EQUIPO_ASIGNADO.get(obj.tipo, obj.tipo or "Otro")
+
+    def get_latitud(self, obj):
+        return f"{obj.latitud:.6f}" if obj.latitud is not None else None
+
+    def get_longitud(self, obj):
+        return f"{obj.longitud:.6f}" if obj.longitud is not None else None
+
+    def get_ubicacion(self, obj):
+        if obj.latitud is not None and obj.longitud is not None:
+            return f"{obj.latitud:.6f}, {obj.longitud:.6f}"
+        return "Sin coordenadas"
+
+
+def _parse_optional_coord(val, label):
+    if val is None or val == "":
+        return None
+    try:
+        return Decimal(str(val).strip())
+    except (InvalidOperation, ValueError, TypeError) as exc:
+        raise serializers.ValidationError(f"{label}: valor decimal inválido.") from exc
+
+
+def validar_equipo_asignado_payload(raw_data, cliente=None):
+    """Validate optional `equipo_asignado` payload for Cliente create/update."""
+    if raw_data is None or raw_data == "":
+        return None
+    if not isinstance(raw_data, dict):
+        raise serializers.ValidationError({"equipo_asignado": "Formato inválido para equipo asignado."})
+    if not raw_data:
+        return None
+
+    asignacion_id = raw_data.get("asignacion_id")
+    toma = (raw_data.get("toma") or "").strip()
+    latitud = _parse_optional_coord(raw_data.get("latitud"), "Latitud del equipo")
+    longitud = _parse_optional_coord(raw_data.get("longitud"), "Longitud del equipo")
+    pair_or_empty(latitud, longitud, "Ubicación del equipo")
+
+    if asignacion_id is not None and str(asignacion_id).strip() != "":
+        try:
+            asig = AsignacionEquipo.objects.get(pk=int(asignacion_id))
+        except (ValueError, TypeError, AsignacionEquipo.DoesNotExist) as exc:
+            raise serializers.ValidationError({"equipo_asignado": "El equipo seleccionado no existe."}) from exc
+        if asig.cliente_id is not None and (cliente is None or asig.cliente_id != cliente.id):
+            raise serializers.ValidationError({"equipo_asignado": "Este equipo ya está asignado a otro cliente."})
+        if toma and toma not in TomaFisica.values:
+            raise serializers.ValidationError({"equipo_asignado": "Toma física inválida."})
+        return {
+            "mode": "existente",
+            "instancia": asig,
+            "toma": toma or None,
+            "latitud": latitud,
+            "longitud": longitud,
+            "has_lat": "latitud" in raw_data,
+            "has_lon": "longitud" in raw_data,
+        }
+
+    tipo = (raw_data.get("tipo") or "congelador").strip().lower() or "congelador"
+    if tipo not in TIPOS_EQUIPO_ASIGNADO:
+        raise serializers.ValidationError({"equipo_asignado": "Tipo de equipo inválido."})
+
+    nombre = (raw_data.get("nombre") or "").strip()
+    descripcion = (raw_data.get("descripcion") or "").strip()
+    if not nombre and not descripcion:
+        raise serializers.ValidationError(
+            {"equipo_asignado": "Indica la descripción o nombre del equipo."}
+        )
+    if not nombre:
+        nombre = descripcion
+    if not descripcion:
+        descripcion = nombre
+
+    serie = (raw_data.get("serie") or "").strip()
+    sku = (raw_data.get("sku") or "").strip()
+    marca = (raw_data.get("marca") or "").strip()
+    modelo = (raw_data.get("modelo") or "").strip()
+    if sku and AsignacionEquipo.objects.filter(sku__iexact=sku).exists():
+        raise serializers.ValidationError({"equipo_asignado": f"Ya existe un equipo con el SKU {sku}."})
+
+    toma_val = toma or TomaFisica.PENDIENTE
+    if toma_val not in TomaFisica.values:
+        raise serializers.ValidationError({"equipo_asignado": "Toma física inválida."})
+
+    return {
+        "mode": "nuevo",
+        "tipo": tipo,
+        "nombre": nombre[:160],
+        "descripcion": descripcion[:160],
+        "serie": serie[:40],
+        "sku": sku[:32],
+        "marca": marca[:40],
+        "modelo": modelo[:80],
+        "toma": toma_val,
+        "latitud": latitud,
+        "longitud": longitud,
+    }
+
+
+def aplicar_equipo_asignado_cliente(cliente, parsed):
+    if not parsed:
+        return None
+    if parsed["mode"] == "existente":
+        asig = parsed["instancia"]
+        asig.cliente = cliente
+        asig.cliente_final = cliente.nombre[:160]
+        if parsed["toma"]:
+            asig.toma = parsed["toma"]
+        if parsed["has_lat"] and parsed["has_lon"]:
+            asig.latitud = parsed["latitud"]
+            asig.longitud = parsed["longitud"]
+        asig.save()
+        return asig
+
+    sku = parsed["sku"]
+    if not sku:
+        sku = f"EQ-{cliente.id}-{uuid.uuid4().hex[:6].upper()}"
+        while AsignacionEquipo.objects.filter(sku=sku).exists():
+            sku = f"EQ-{cliente.id}-{uuid.uuid4().hex[:6].upper()}"
+
+    return AsignacionEquipo.objects.create(
+        cliente=cliente,
+        cliente_final=cliente.nombre[:160],
+        sku=sku,
+        serie=parsed["serie"],
+        nombre=parsed["nombre"],
+        descripcion=parsed["descripcion"],
+        tipo=parsed["tipo"],
+        marca=parsed["marca"],
+        modelo=parsed["modelo"],
+        toma=parsed["toma"],
+        latitud=parsed["latitud"],
+        longitud=parsed["longitud"],
+    )
+
+
 class ClienteSerializer(serializers.ModelSerializer):
     punto = PuntoSerializer(read_only=True)
     vendedor = VendedorBriefSerializer(read_only=True)
@@ -88,6 +265,7 @@ class ClienteSerializer(serializers.ModelSerializer):
     actualizado_por = VendedorBriefSerializer(read_only=True)
     credito_autorizado_por = VendedorBriefSerializer(read_only=True)
     equipos = EquipoSerializer(many=True, read_only=True)
+    equipos_asignados = serializers.SerializerMethodField()
     es_nuevo = serializers.SerializerMethodField()
     dia_ruta_label = serializers.CharField(source="get_dia_ruta_display", read_only=True)
     zona_label = serializers.SerializerMethodField()
@@ -127,7 +305,14 @@ class ClienteSerializer(serializers.ModelSerializer):
             "creado_en",
             "actualizado_en",
             "equipos",
+            "equipos_asignados",
         )
+
+    def get_equipos_asignados(self, cliente):
+        qs = AsignacionEquipo.objects.filter(
+            Q(cliente=cliente) | (Q(cliente__isnull=True) & Q(cliente_final__iexact=cliente.nombre))
+        ).order_by("nombre", "sku")
+        return AsignacionEquipoBriefSerializer(qs, many=True).data
 
     def get_es_nuevo(self, cliente):
         return cliente.creado_en >= timezone.now() - timedelta(days=7)

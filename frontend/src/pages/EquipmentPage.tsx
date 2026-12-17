@@ -6,10 +6,15 @@ import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { EquipoMap, type Marca } from "../components/EquipoMap.tsx"
 import { ExportBar } from "../components/ExportBar.tsx"
+import { Modal } from "../components/Modal.tsx"
+import { SortableTh, compareValues, useSortableData, type SortConfig } from "../components/SortableTable.tsx"
 import { downloadExcel, downloadPdf, type Hoja } from "../export.ts"
+import type { Cliente } from "../types.ts"
 
 type Pieza = {
   id: number
+  cliente_id?: number | null
+  cliente_nombre?: string
   nombre: string
   descripcion: string
   tipo: string
@@ -32,7 +37,52 @@ type Pieza = {
   ubicacion: string
 }
 
-type Grupo = { cliente: string; equipos: Pieza[] }
+type ClienteResumen = {
+  id: number
+  codigo: string
+  nombre: string
+  telefono: string
+  rtn: string
+  zona: string
+  ruta: string
+  direccion: string
+  punto_nombre: string
+  vendedor_nombre: string
+  categoria_precio: number
+  credito_habilitado: boolean
+  limite_credito: string | null
+  activo: boolean
+}
+
+type ClientePerfil = Cliente & {
+  saldo_pendiente: string
+  facturas_recientes: {
+    id: number
+    numero: string
+    fecha: string | null
+    total: string
+    saldo: string
+    estado: string
+    estado_label: string
+    condicion: string
+    condicion_label: string
+  }[]
+  historial: {
+    id: number
+    tipo: string
+    tipo_label: string
+    motivo: string
+    detalle: string
+    creado_en: string
+  }[]
+}
+
+type Grupo = {
+  cliente: string
+  cliente_id?: number | null
+  cliente_resumen?: ClienteResumen | null
+  equipos: Pieza[]
+}
 type TipoResumen = { tipo: string; etiqueta: string; equipos: number; en_mapa: number; sin_coordenadas: number }
 type Inventario = {
   deposito: string
@@ -85,7 +135,13 @@ function lempiras(value: string | null) {
 }
 
 function piezasDe(grupos: Grupo[]) {
-  return grupos.flatMap((group) => group.equipos.map((item) => ({ cliente: group.cliente, item })))
+  return grupos.flatMap((group) =>
+    group.equipos.map((item) => ({
+      cliente: group.cliente,
+      cliente_id: item.cliente_id ?? group.cliente_id ?? null,
+      item,
+    })),
+  )
 }
 
 const EQUIPO_COLUMNAS = [
@@ -183,7 +239,33 @@ export function EquipmentBoard() {
   const [foco, setFoco] = useState<string | null>(null)
   const [error, setError] = useState("")
   const [aviso, setAviso] = useState("")
+  const [perfilClienteId, setPerfilClienteId] = useState<number | null>(null)
+  const [perfilData, setPerfilData] = useState<ClientePerfil | null>(null)
+  const [perfilLoading, setPerfilLoading] = useState(false)
+  const [perfilError, setPerfilError] = useState("")
+  const [invSort, setInvSort] = useState<SortConfig<string> | null>(null)
   const mapaRef = useRef<HTMLElement>(null)
+
+  function openClientProfile(clienteId: number) {
+    setPerfilClienteId(clienteId)
+    setPerfilData(null)
+    setPerfilError("")
+    setPerfilLoading(true)
+    api<ClientePerfil>(`/api/clientes/${clienteId}/perfil/`)
+      .then((data) => setPerfilData(data))
+      .catch((cause: unknown) =>
+        setPerfilError(cause instanceof ApiError ? cause.message : "No se pudo cargar el perfil del cliente."),
+      )
+      .finally(() => setPerfilLoading(false))
+  }
+
+  function requestInvSort(key: string) {
+    setInvSort((prev) => {
+      if (!prev || prev.key !== key) return { key, direction: "asc" }
+      if (prev.direction === "asc") return { key, direction: "desc" }
+      return null
+    })
+  }
 
   useEffect(() => {
     let cancel = false
@@ -216,15 +298,44 @@ export function EquipmentBoard() {
 
   const resumen = inventario?.resumen
   const piezas = useMemo(() => piezasDe(inventario?.grupos ?? []), [inventario])
-  const sinCoordenadas = piezas.filter(({ item }) => item.ubicacion === "Sin coordenadas")
+  const sinCoordenadas = useMemo(
+    () => piezas.filter(({ item }) => item.ubicacion === "Sin coordenadas"),
+    [piezas],
+  )
+  const { sortedItems: sortedSinCoordenadas, sortConfig: sinSort, requestSort: sortSin } = useSortableData(
+    sinCoordenadas,
+    {
+      cliente: (row) => row.cliente,
+      nombre: (row) => row.item.nombre,
+      serie: (row) => row.item.serie || "",
+      sku: (row) => row.item.sku,
+      toma_label: (row) => row.item.toma_label,
+      ubicacion: (row) => row.item.ubicacion,
+    },
+  )
+
+  const gruposOrdenados = useMemo(() => {
+    const grupos = inventario?.grupos ?? []
+    if (!invSort) return grupos
+    return grupos.map((g) => ({
+      ...g,
+      equipos: [...g.equipos].sort((a, b) => {
+        const va = (a as Record<string, unknown>)[invSort.key]
+        const vb = (b as Record<string, unknown>)[invSort.key]
+        return compareValues(va, vb, invSort.direction)
+      }),
+    }))
+  }, [inventario, invSort])
+
   const marcas = useMemo(() => {
     const grouped = new Map<string, Marca>()
-    for (const { cliente, item } of piezas) {
+    for (const { cliente, cliente_id, item } of piezas) {
       if (!item.latitud || !item.longitud) continue
       const id = `${item.latitud}|${item.longitud}`
       const current = grouped.get(id)
       if (current) {
         current.detalle = `${current.detalle}; ${item.nombre}`
+        if (!current.clienteId && cliente_id) current.clienteId = cliente_id
         continue
       }
       grouped.set(id, {
@@ -232,6 +343,7 @@ export function EquipmentBoard() {
         lat: Number(item.latitud),
         lon: Number(item.longitud),
         cliente,
+        clienteId: cliente_id ?? null,
         detalle: item.nombre,
       })
     }
@@ -336,7 +448,7 @@ export function EquipmentBoard() {
         </section>
         <section className="chart-card mapa-ancla" ref={mapaRef} id="mapa-equipo">
           <h2>Ubicación</h2>
-          <EquipoMap marcas={marcas} foco={foco} />
+          <EquipoMap marcas={marcas} foco={foco} onSelectCliente={openClientProfile} />
           <p className="section-note">
             {marcas.length.toLocaleString("es-HN")} {marcas.length === 1 ? "punto" : "puntos"} en el mapa.{" "}
             {sinCoordenadas.length.toLocaleString("es-HN")}{" "}
@@ -355,18 +467,30 @@ export function EquipmentBoard() {
             <table>
               <thead>
                 <tr>
-                  <th>Cliente</th>
-                  <th>Equipo</th>
-                  <th>Serie</th>
-                  <th>SKU</th>
-                  <th>Toma física</th>
-                  <th>Ubicación</th>
+                  <SortableTh label="Cliente" sortKey="cliente" sortConfig={sinSort} onSort={sortSin} />
+                  <SortableTh label="Equipo" sortKey="nombre" sortConfig={sinSort} onSort={sortSin} />
+                  <SortableTh label="Serie" sortKey="serie" sortConfig={sinSort} onSort={sortSin} />
+                  <SortableTh label="SKU" sortKey="sku" sortConfig={sinSort} onSort={sortSin} />
+                  <SortableTh label="Toma física" sortKey="toma_label" sortConfig={sinSort} onSort={sortSin} />
+                  <SortableTh label="Ubicación" sortKey="ubicacion" sortConfig={sinSort} onSort={sortSin} />
                 </tr>
               </thead>
               <tbody>
-                {sinCoordenadas.map(({ cliente, item }) => (
+                {sortedSinCoordenadas.map(({ cliente, cliente_id, item }) => (
                   <tr key={item.id}>
-                    <td>{cliente}</td>
+                    <td>
+                      {cliente_id ? (
+                        <button
+                          type="button"
+                          className="client-link-btn"
+                          onClick={() => openClientProfile(cliente_id)}
+                        >
+                          {cliente}
+                        </button>
+                      ) : (
+                        cliente
+                      )}
+                    </td>
                     <td>{item.nombre}</td>
                     <td>{item.serie || "Sin serie"}</td>
                     <td>{item.sku}</td>
@@ -430,25 +554,45 @@ export function EquipmentBoard() {
           <table>
             <thead>
               <tr>
-                <th>Equipo</th>
-                <th>Marca</th>
-                <th>Modelo</th>
-                <th>Serie</th>
-                <th>SKU</th>
-                <th>Toma física</th>
-                <th>Instalación</th>
-                <th>Ubicación</th>
+                <SortableTh label="Equipo" sortKey="nombre" sortConfig={invSort} onSort={requestInvSort} />
+                <SortableTh label="Marca" sortKey="marca" sortConfig={invSort} onSort={requestInvSort} />
+                <SortableTh label="Modelo" sortKey="modelo" sortConfig={invSort} onSort={requestInvSort} />
+                <SortableTh label="Serie" sortKey="serie" sortConfig={invSort} onSort={requestInvSort} />
+                <SortableTh label="SKU" sortKey="sku" sortConfig={invSort} onSort={requestInvSort} />
+                <SortableTh label="Toma física" sortKey="toma_label" sortConfig={invSort} onSort={requestInvSort} />
+                <SortableTh label="Instalación" sortKey="fecha_instalacion" sortConfig={invSort} onSort={requestInvSort} />
+                <SortableTh label="Ubicación" sortKey="ubicacion" sortConfig={invSort} onSort={requestInvSort} />
               </tr>
             </thead>
             <tbody>
-              {inventario?.grupos.map((group) => (
+              {gruposOrdenados.map((group) => (
                 <Fragment key={group.cliente}>
                   <tr className="client-band">
                     <td colSpan={8}>
-                      {group.cliente}
+                      {group.cliente_id ? (
+                        <button
+                          type="button"
+                          className="client-link-btn"
+                          onClick={() => openClientProfile(group.cliente_id!)}
+                        >
+                          {group.cliente}
+                        </button>
+                      ) : (
+                        group.cliente
+                      )}
                       <span>
                         {group.equipos.length} {group.equipos.length === 1 ? "equipo" : "equipos"}
                       </span>
+                      {group.cliente_id ? (
+                        <button
+                          type="button"
+                          className="button button-quiet"
+                          style={{ marginLeft: "0.75rem", padding: "0.2rem 0.6rem", fontSize: "0.78rem" }}
+                          onClick={() => openClientProfile(group.cliente_id!)}
+                        >
+                          Ver perfil
+                        </button>
+                      ) : null}
                     </td>
                   </tr>
                   {group.equipos.map((item) => (
@@ -503,6 +647,171 @@ export function EquipmentBoard() {
           </table>
         </div>
       </section>
+
+      <Modal
+        open={perfilClienteId !== null}
+        onClose={() => setPerfilClienteId(null)}
+        title={perfilData ? `Perfil del cliente · ${perfilData.nombre}` : "Perfil del cliente"}
+        maxWidthClass="max-w-3xl"
+      >
+        {perfilLoading ? (
+          <p className="muted">Cargando perfil del cliente…</p>
+        ) : perfilError ? (
+          <p className="notice" role="alert">
+            {perfilError}
+          </p>
+        ) : perfilData ? (
+          <div className="stack">
+            <div className="stats" style={{ marginBottom: 0 }}>
+              <article className="stat">
+                <span>Código</span>
+                <strong>{perfilData.codigo}</strong>
+              </article>
+              <article className="stat">
+                <span>Saldo pendiente</span>
+                <strong>{lempiras(perfilData.saldo_pendiente) || "L 0.00"}</strong>
+              </article>
+              <article className="stat">
+                <span>Crédito</span>
+                <strong>
+                  {perfilData.credito_habilitado
+                    ? `Autorizado (${lempiras(perfilData.limite_credito) || "Sin límite"})`
+                    : "Contado"}
+                </strong>
+              </article>
+              <article className="stat">
+                <span>Categoría</span>
+                <strong>{perfilData.categoria_precio_label || `Cat ${perfilData.categoria_precio ?? 1}`}</strong>
+              </article>
+            </div>
+
+            <div className="filter-grid" style={{ background: "#f8fafc", padding: "0.75rem", borderRadius: "8px" }}>
+              <div>
+                <strong>Teléfono:</strong> {perfilData.telefono || "—"}
+              </div>
+              <div>
+                <strong>RTN:</strong> {perfilData.rtn || "—"}
+              </div>
+              <div>
+                <strong>Punto de venta:</strong> {perfilData.punto?.name || "—"}
+              </div>
+              <div>
+                <strong>Zona / Ruta:</strong> {perfilData.zona_label || perfilData.zona || "—"} /{" "}
+                {perfilData.ruta_label || perfilData.ruta || "—"}
+              </div>
+              <div>
+                <strong>Día de visita:</strong> {perfilData.dia_ruta_label || "Sin día fijo"}
+              </div>
+              <div>
+                <strong>Vendedor:</strong> {perfilData.vendedor?.full_name || "Sin asignar"}
+              </div>
+              <div style={{ gridColumn: "1 / -1" }}>
+                <strong>Dirección:</strong> {perfilData.direccion || "—"}
+                {perfilData.latitud && perfilData.longitud
+                  ? ` (${perfilData.latitud}, ${perfilData.longitud})`
+                  : ""}
+              </div>
+              {perfilData.notas ? (
+                <div style={{ gridColumn: "1 / -1" }}>
+                  <strong>Notas:</strong> {perfilData.notas}
+                </div>
+              ) : null}
+            </div>
+
+            <div>
+              <h3 style={{ margin: "0 0 0.4rem", fontSize: "1rem" }}>
+                Equipos asignados ({(perfilData.equipos_asignados?.length ?? 0) + (perfilData.equipos?.length ?? 0)})
+              </h3>
+              {(perfilData.equipos_asignados?.length ?? 0) === 0 && (perfilData.equipos?.length ?? 0) === 0 ? (
+                <p className="muted">No hay equipos registrados para este cliente.</p>
+              ) : (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Equipo</th>
+                        <th>Tipo</th>
+                        <th>Serie</th>
+                        <th>SKU</th>
+                        <th>Toma física</th>
+                        <th>Ubicación</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(perfilData.equipos_asignados ?? []).map((eq) => (
+                        <tr key={`asig-${eq.id}`}>
+                          <td><strong>{eq.nombre}</strong></td>
+                          <td>{eq.tipo_label}</td>
+                          <td>{eq.serie || "Sin serie"}</td>
+                          <td className="code-mono">{eq.sku}</td>
+                          <td>{eq.toma_label}</td>
+                          <td>{eq.ubicacion}</td>
+                        </tr>
+                      ))}
+                      {(perfilData.equipos ?? []).map((eq) => (
+                        <tr key={`eq-${eq.id}`}>
+                          <td><strong>{eq.modelo}</strong></td>
+                          <td>Equipo campo</td>
+                          <td>{eq.placa || "—"}</td>
+                          <td>—</td>
+                          <td>{eq.estado}</td>
+                          <td>{eq.ubicacion || (eq.latitud && eq.longitud ? `${eq.latitud}, ${eq.longitud}` : "Sin coordenadas")}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {perfilData.facturas_recientes && perfilData.facturas_recientes.length > 0 ? (
+              <div>
+                <h3 style={{ margin: "0 0 0.4rem", fontSize: "1rem" }}>Facturas recientes</h3>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Factura</th>
+                        <th>Fecha</th>
+                        <th>Condición</th>
+                        <th className="num">Total</th>
+                        <th className="num">Saldo</th>
+                        <th>Estado</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {perfilData.facturas_recientes.map((f) => (
+                        <tr key={f.id}>
+                          <td className="code-mono">{f.numero}</td>
+                          <td>{fecha(f.fecha) || "—"}</td>
+                          <td>{f.condicion_label}</td>
+                          <td className="num">{lempiras(f.total)}</td>
+                          <td className="num">{lempiras(f.saldo)}</td>
+                          <td>{f.estado_label}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : null}
+
+            {perfilData.historial && perfilData.historial.length > 0 ? (
+              <div>
+                <h3 style={{ margin: "0 0 0.4rem", fontSize: "1rem" }}>Historial reciente</h3>
+                <ul style={{ margin: 0, paddingLeft: "1.1rem", fontSize: "0.86rem" }}>
+                  {perfilData.historial.map((h) => (
+                    <li key={h.id}>
+                      <strong>{h.tipo_label}:</strong> {h.motivo}
+                      {h.detalle ? ` — ${h.detalle}` : ""} ({fecha(h.creado_en.slice(0, 10))})
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </Modal>
     </>
   )
 }

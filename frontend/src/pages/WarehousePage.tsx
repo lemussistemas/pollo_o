@@ -5,6 +5,7 @@ import { Navigate } from "react-router-dom"
 import { ApiError, api } from "../api.ts"
 import { ConteoFisicoPanel } from "../components/ConteoFisicoPanel.tsx"
 import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
+import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
 import { useAuth } from "../auth/useAuth.ts"
 import type { BodegaUbicacion, Existencia, ManifiestoBodegaSeca, MovimientoBodega, Paginated } from "../types.ts"
 
@@ -536,6 +537,24 @@ export function WarehousePage() {
       return group
     })
   }, [filteredStock])
+
+  const { sortedItems: sortedManifiestos, sortConfig: manSort, requestSort: sortMan } = useSortableData(manifiestos)
+  const { sortedItems: sortedPendientes, sortConfig: pendSort, requestSort: sortPend } = useSortableData(pendientes, {
+    ubicacion: (c) => c.ubicacion_nombre || "",
+  })
+  const { sortedItems: sortedConfirmadas, sortConfig: confSort, requestSort: sortConf } = useSortableData(recientesConfirmadas)
+  const { sortedItems: sortedGroupedStock, sortConfig: stockSort, requestSort: sortStock } = useSortableData(groupedStock, {
+    vence: (g) => g.items[0]?.fecha_vencimiento || "",
+    lote: (g) => g.items[0]?.lote || "",
+  })
+  const { sortedItems: sortedMovimientos, sortConfig: movSort, requestSort: sortMov } = useSortableData(movimientos, {
+    fecha: (m) => m.creado_en || "",
+    tipo: (m) => m.tipo_label || m.tipo,
+    usuario: (m) => m.creado_por_nombre || "",
+  })
+  const { sortedItems: sortedMermasRuta, sortConfig: mrSort, requestSort: sortMR } = useSortableData(mermasData?.mermas_ruta ?? [])
+  const { sortedItems: sortedMermasDanado, sortConfig: mdSort, requestSort: sortMD } = useSortableData(mermasData?.movimientos_danado ?? [])
+  const { sortedItems: sortedAjustes, sortConfig: ajSort, requestSort: sortAj } = useSortableData(mermasData?.solicitudes_ajuste ?? [])
 
   function toggleExpandProduct(groupKey: string) {
     setExpandedProducts((prev) => ({ ...prev, [groupKey]: !prev[groupKey] }))
@@ -1325,20 +1344,20 @@ export function WarehousePage() {
               <table>
                 <thead>
                   <tr>
-                    <th>Manifiesto</th>
-                    <th>Fecha</th>
-                    <th>Proveedor / Origen</th>
+                    <SortableTh label="Manifiesto" sortKey="codigo" sortConfig={manSort} onSort={sortMan} />
+                    <SortableTh label="Fecha" sortKey="fecha" sortConfig={manSort} onSort={sortMan} />
+                    <SortableTh label="Proveedor / Origen" sortKey="proveedor_nombre" sortConfig={manSort} onSort={sortMan} />
                     <th>Productos ingresados</th>
-                    <th>Registrado por</th>
+                    <SortableTh label="Registrado por" sortKey="creado_por_nombre" sortConfig={manSort} onSort={sortMan} />
                   </tr>
                 </thead>
                 <tbody>
-                  {manifiestos.length === 0 ? (
+                  {sortedManifiestos.length === 0 ? (
                     <tr>
                       <td colSpan={5}>No hay manifiestos registrados en Bodega Seca.</td>
                     </tr>
                   ) : (
-                    manifiestos.map((m) => (
+                    sortedManifiestos.map((m) => (
                       <tr key={m.id}>
                         <td className="code-mono"><strong>{m.numero_manifiesto}</strong></td>
                         <td>{fmtDate(m.fecha)}</td>
@@ -1431,24 +1450,24 @@ export function WarehousePage() {
                 <thead>
                   <tr>
                     <th>#</th>
-                    <th>Código</th>
-                    <th>Fecha</th>
-                    <th>Proveedor</th>
-                    <th>Factura / Guía</th>
-                    <th>Ubicación</th>
-                    <th className="num">Cestas</th>
-                    <th className="num">Ítems</th>
-                    <th className="num">Total</th>
+                    <SortableTh label="Código" sortKey="codigo" sortConfig={pendSort} onSort={sortPend} />
+                    <SortableTh label="Fecha" sortKey="fecha" sortConfig={pendSort} onSort={sortPend} />
+                    <SortableTh label="Proveedor" sortKey="proveedor_nombre" sortConfig={pendSort} onSort={sortPend} />
+                    <SortableTh label="Factura / Guía" sortKey="numero_documento" sortConfig={pendSort} onSort={sortPend} />
+                    <SortableTh label="Ubicación" sortKey="ubicacion" sortConfig={pendSort} onSort={sortPend} />
+                    <SortableTh label="Cestas" sortKey="cestas_esperadas" sortConfig={pendSort} onSort={sortPend} align="right" />
+                    <SortableTh label="Ítems" sortKey="lineas_count" sortConfig={pendSort} onSort={sortPend} align="right" />
+                    <SortableTh label="Total" sortKey="total_factura" sortConfig={pendSort} onSort={sortPend} align="right" />
                     <th>Acción</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {pendientes.length === 0 ? (
+                  {sortedPendientes.length === 0 ? (
                     <tr>
                       <td colSpan={10}>No hay compras pendientes de comprobación física en Bodega.</td>
                     </tr>
                   ) : (
-                    pendientes.map((c, idx) => (
+                    sortedPendientes.map((c, idx) => (
                       <tr key={c.id}>
                         <td className="muted">{idx + 1}</td>
                         <td className="code-mono">
@@ -1494,16 +1513,16 @@ export function WarehousePage() {
                 <table>
                   <thead>
                     <tr>
-                      <th>Código</th>
-                      <th>Proveedor / Factura</th>
-                      <th>Confirmada por</th>
-                      <th>Cestas (Fact / Rec)</th>
-                      <th>Estado</th>
-                      <th>Observaciones</th>
+                      <SortableTh label="Código" sortKey="codigo" sortConfig={confSort} onSort={sortConf} />
+                      <SortableTh label="Proveedor / Factura" sortKey="proveedor_nombre" sortConfig={confSort} onSort={sortConf} />
+                      <SortableTh label="Confirmada por" sortKey="confirmada_por_nombre" sortConfig={confSort} onSort={sortConf} />
+                      <SortableTh label="Cestas (Fact / Rec)" sortKey="cestas_recibidas" sortConfig={confSort} onSort={sortConf} />
+                      <SortableTh label="Estado" sortKey="estado_recepcion" sortConfig={confSort} onSort={sortConf} />
+                      <SortableTh label="Observaciones" sortKey="observaciones_recepcion" sortConfig={confSort} onSort={sortConf} />
                     </tr>
                   </thead>
                   <tbody>
-                    {recientesConfirmadas.map((c) => (
+                    {sortedConfirmadas.map((c) => (
                       <tr key={c.id}>
                         <td className="code-mono">{c.codigo}</td>
                         <td>
@@ -1583,23 +1602,23 @@ export function WarehousePage() {
             <thead>
               <tr>
                 <th>#</th>
-                <th>Bodega</th>
-                <th>Código</th>
-                <th>Producto</th>
-                <th>Lote</th>
-                <th>Vence</th>
-                <th className="num">Disponible</th>
-                <th className="num">Mín. / Máx.</th>
+                <SortableTh label="Bodega" sortKey="ubicacion_nombre" sortConfig={stockSort} onSort={sortStock} />
+                <SortableTh label="Código" sortKey="producto_codigo" sortConfig={stockSort} onSort={sortStock} />
+                <SortableTh label="Producto" sortKey="producto_nombre" sortConfig={stockSort} onSort={sortStock} />
+                <SortableTh label="Lote" sortKey="lote" sortConfig={stockSort} onSort={sortStock} />
+                <SortableTh label="Vence" sortKey="vence" sortConfig={stockSort} onSort={sortStock} />
+                <SortableTh label="Disponible" sortKey="cantidadTotal" sortConfig={stockSort} onSort={sortStock} align="right" />
+                <SortableTh label="Mín. / Máx." sortKey="stock_minimo" sortConfig={stockSort} onSort={sortStock} align="right" />
                 {canOperate ? <th>Acción</th> : null}
               </tr>
             </thead>
             <tbody>
-              {groupedStock.length === 0 ? (
+              {sortedGroupedStock.length === 0 ? (
                 <tr>
                   <td colSpan={canOperate ? 9 : 8}>No hay existencias registradas en esta bodega.</td>
                 </tr>
               ) : (
-                groupedStock.map((group, idx) => {
+                sortedGroupedStock.map((group, idx) => {
                   const single = group.items.length === 1 ? group.items[0] : null
                   const isExpanded = Boolean(expandedProducts[group.key])
                   const nextExpiry = group.items.find((i) => i.fecha_vencimiento)?.fecha_vencimiento ?? null
@@ -1792,22 +1811,22 @@ export function WarehousePage() {
             <thead>
               <tr>
                 <th>#</th>
-                <th>Fecha</th>
-                <th>Tipo</th>
-                <th>Producto</th>
-                <th>Lote / Barra</th>
-                <th className="num">Cantidad</th>
-                <th>Usuario</th>
-                <th>Nota</th>
+                <SortableTh label="Fecha" sortKey="fecha" sortConfig={movSort} onSort={sortMov} />
+                <SortableTh label="Tipo" sortKey="tipo" sortConfig={movSort} onSort={sortMov} />
+                <SortableTh label="Producto" sortKey="producto_nombre" sortConfig={movSort} onSort={sortMov} />
+                <SortableTh label="Lote / Barra" sortKey="lote" sortConfig={movSort} onSort={sortMov} />
+                <SortableTh label="Cantidad" sortKey="cantidad" sortConfig={movSort} onSort={sortMov} align="right" />
+                <SortableTh label="Usuario" sortKey="usuario" sortConfig={movSort} onSort={sortMov} />
+                <SortableTh label="Nota" sortKey="nota" sortConfig={movSort} onSort={sortMov} />
               </tr>
             </thead>
             <tbody>
-              {movimientos.length === 0 ? (
+              {sortedMovimientos.length === 0 ? (
                 <tr>
                   <td colSpan={8}>Sin movimientos recientes.</td>
                 </tr>
               ) : (
-                movimientos.map((m, idx) => (
+                sortedMovimientos.map((m, idx) => (
                   <tr key={m.id}>
                     <td className="muted">{idx + 1}</td>
                     <td>{fmtDateTime(m.creado_en)}</td>
@@ -1856,22 +1875,22 @@ export function WarehousePage() {
               <table>
                 <thead>
                   <tr>
-                    <th>Fecha</th>
-                    <th>Producto</th>
-                    <th className="num">Cantidad</th>
-                    <th>Vendedor</th>
-                    <th>Camión / Ruta</th>
-                    <th>Motivo</th>
-                    <th>Estado</th>
+                    <SortableTh label="Fecha" sortKey="fecha" sortConfig={mrSort} onSort={sortMR} />
+                    <SortableTh label="Producto" sortKey="producto" sortConfig={mrSort} onSort={sortMR} />
+                    <SortableTh label="Cantidad" sortKey="cantidad" sortConfig={mrSort} onSort={sortMR} align="right" />
+                    <SortableTh label="Vendedor" sortKey="vendedor" sortConfig={mrSort} onSort={sortMR} />
+                    <SortableTh label="Camión / Ruta" sortKey="ruta" sortConfig={mrSort} onSort={sortMR} />
+                    <SortableTh label="Motivo" sortKey="motivo" sortConfig={mrSort} onSort={sortMR} />
+                    <SortableTh label="Estado" sortKey="estado" sortConfig={mrSort} onSort={sortMR} />
                   </tr>
                 </thead>
                 <tbody>
-                  {(mermasData?.mermas_ruta ?? []).length === 0 ? (
+                  {sortedMermasRuta.length === 0 ? (
                     <tr>
                       <td colSpan={7}>No hay productos dañados reportados en ruta.</td>
                     </tr>
                   ) : (
-                    (mermasData?.mermas_ruta ?? []).map((m) => (
+                    sortedMermasRuta.map((m) => (
                       <tr key={m.id}>
                         <td>{fmtDate(m.fecha)}</td>
                         <td>
@@ -1905,22 +1924,22 @@ export function WarehousePage() {
               <table>
                 <thead>
                   <tr>
-                    <th>Fecha</th>
-                    <th>Producto</th>
-                    <th className="num">Cantidad</th>
-                    <th className="num">Costo Total</th>
-                    <th>Ubicación</th>
-                    <th>Usuario</th>
-                    <th>Nota</th>
+                    <SortableTh label="Fecha" sortKey="fecha" sortConfig={mdSort} onSort={sortMD} />
+                    <SortableTh label="Producto" sortKey="producto_nombre" sortConfig={mdSort} onSort={sortMD} />
+                    <SortableTh label="Cantidad" sortKey="cantidad" sortConfig={mdSort} onSort={sortMD} align="right" />
+                    <SortableTh label="Costo Total" sortKey="costo_total" sortConfig={mdSort} onSort={sortMD} align="right" />
+                    <SortableTh label="Ubicación" sortKey="ubicacion_nombre" sortConfig={mdSort} onSort={sortMD} />
+                    <SortableTh label="Usuario" sortKey="usuario_nombre" sortConfig={mdSort} onSort={sortMD} />
+                    <SortableTh label="Nota" sortKey="nota" sortConfig={mdSort} onSort={sortMD} />
                   </tr>
                 </thead>
                 <tbody>
-                  {(mermasData?.movimientos_danado ?? []).length === 0 ? (
+                  {sortedMermasDanado.length === 0 ? (
                     <tr>
                       <td colSpan={7}>No hay salidas por dañado registradas.</td>
                     </tr>
                   ) : (
-                    (mermasData?.movimientos_danado ?? []).map((m) => (
+                    sortedMermasDanado.map((m) => (
                       <tr key={m.id}>
                         <td>{fmtDateTime(m.fecha)}</td>
                         <td>
@@ -1949,23 +1968,23 @@ export function WarehousePage() {
               <table>
                 <thead>
                   <tr>
-                    <th>Fecha</th>
-                    <th>Producto</th>
-                    <th>Ubicación</th>
-                    <th className="num">Actual</th>
-                    <th className="num">Propuesto</th>
-                    <th>Motivo</th>
-                    <th>Estado</th>
+                    <SortableTh label="Fecha" sortKey="creado_en" sortConfig={ajSort} onSort={sortAj} />
+                    <SortableTh label="Producto" sortKey="producto_nombre" sortConfig={ajSort} onSort={sortAj} />
+                    <SortableTh label="Ubicación" sortKey="ubicacion_nombre" sortConfig={ajSort} onSort={sortAj} />
+                    <SortableTh label="Actual" sortKey="cantidad_actual" sortConfig={ajSort} onSort={sortAj} align="right" />
+                    <SortableTh label="Propuesto" sortKey="cantidad_propuesta" sortConfig={ajSort} onSort={sortAj} align="right" />
+                    <SortableTh label="Motivo" sortKey="motivo" sortConfig={ajSort} onSort={sortAj} />
+                    <SortableTh label="Estado" sortKey="estado_label" sortConfig={ajSort} onSort={sortAj} />
                     {canVerifyReception ? <th>Acción</th> : null}
                   </tr>
                 </thead>
                 <tbody>
-                  {(mermasData?.solicitudes_ajuste ?? []).length === 0 ? (
+                  {sortedAjustes.length === 0 ? (
                     <tr>
                       <td colSpan={canVerifyReception ? 8 : 7}>No hay solicitudes de ajuste registradas.</td>
                     </tr>
                   ) : (
-                    (mermasData?.solicitudes_ajuste ?? []).map((a) => (
+                    sortedAjustes.map((a) => (
                       <tr key={a.id}>
                         <td>{fmtDateTime(a.creado_en)}</td>
                         <td>

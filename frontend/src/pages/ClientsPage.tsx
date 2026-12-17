@@ -8,6 +8,7 @@ import { Modal } from "../components/Modal.tsx"
 import { ClientesMap } from "../components/ClientesMap.tsx"
 import { PreciosEspecialesPanel } from "../components/PreciosEspecialesPanel.tsx"
 import { SearchableSelect } from "../components/SearchableSelect.tsx"
+import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
 import type { Cliente, ClienteOpciones, Paginated, SolicitudCredito } from "../types.ts"
 
 type NivelPrecio = {
@@ -111,6 +112,18 @@ export function ClientsPage() {
   const [gpsLoading, setGpsLoading] = useState(false)
   const [gpsError, setGpsError] = useState("")
 
+  // Optional assigned equipment
+  const [tieneEquipo, setTieneEquipo] = useState(false)
+  const [equipoModo, setEquipoModo] = useState<"nuevo" | "existente">("nuevo")
+  const [equipoAsignacionId, setEquipoAsignacionId] = useState("")
+  const [equipoTipo, setEquipoTipo] = useState("congelador")
+  const [equipoDescripcion, setEquipoDescripcion] = useState("")
+  const [equipoSerie, setEquipoSerie] = useState("")
+  const [equipoSku, setEquipoSku] = useState("")
+  const [equipoToma, setEquipoToma] = useState("pendiente")
+  const [equipoLatitud, setEquipoLatitud] = useState("")
+  const [equipoLongitud, setEquipoLongitud] = useState("")
+
   // Credit request form
   const [reqClienteId, setReqClienteId] = useState("")
   const [reqMonto, setReqMonto] = useState("")
@@ -175,6 +188,23 @@ export function ClientsPage() {
     void loadSolicitudes().catch(() => {})
   }, [allowed, loadSolicitudes])
 
+  const { sortedItems: sortedClientes, sortConfig: cliSort, requestSort: sortCli } = useSortableData(
+    pageData?.results ?? [],
+    {
+      zona: (c) => c.zona_label || c.ruta_label || "",
+      punto: (c) => c.punto?.name || "",
+      credito: (c) => (c.credito_habilitado ? Number(c.limite_credito || 0) : -1),
+    },
+  )
+
+  const { sortedItems: sortedSolicitudes, sortConfig: solSort, requestSort: sortSol } = useSortableData(
+    solicitudes,
+    {
+      solicitante: (s) => s.solicitado_por?.full_name || "",
+      estado: (s) => s.estado_label || s.estado || "",
+    },
+  )
+
   if (!allowed) return <Navigate to="/" replace />
 
   async function checkDuplicatePhone(value: string) {
@@ -236,6 +266,16 @@ export function ClientsPage() {
     setLongitud("")
     setCategoriaPrecio("1")
     setGpsError("")
+    setTieneEquipo(false)
+    setEquipoModo("nuevo")
+    setEquipoAsignacionId("")
+    setEquipoTipo("congelador")
+    setEquipoDescripcion("")
+    setEquipoSerie("")
+    setEquipoSku("")
+    setEquipoToma("pendiente")
+    setEquipoLatitud("")
+    setEquipoLongitud("")
     setShowForm(true)
     setError("")
     setWarning("")
@@ -261,6 +301,16 @@ export function ClientsPage() {
     setLongitud(c.longitud || "")
     setCategoriaPrecio(String(c.categoria_precio || 1))
     setGpsError("")
+    setTieneEquipo(false)
+    setEquipoModo("nuevo")
+    setEquipoAsignacionId("")
+    setEquipoTipo("congelador")
+    setEquipoDescripcion("")
+    setEquipoSerie("")
+    setEquipoSku("")
+    setEquipoToma("pendiente")
+    setEquipoLatitud("")
+    setEquipoLongitud("")
     setShowForm(true)
     setError("")
     setWarning("")
@@ -404,6 +454,37 @@ export function ClientsPage() {
       if (canCredit) {
         payload.credito_habilitado = creditoHab
         payload.limite_credito = creditoHab && limiteCredito ? limiteCredito : null
+      }
+      if (tieneEquipo) {
+        if (equipoModo === "existente") {
+          if (!equipoAsignacionId) {
+            setError("Selecciona un equipo disponible para asignar o desactiva la opción de equipo.")
+            setSaving(false)
+            return
+          }
+          payload.equipo_asignado = {
+            asignacion_id: Number(equipoAsignacionId),
+            toma: equipoToma || undefined,
+            latitud: equipoLatitud.trim() || null,
+            longitud: equipoLongitud.trim() || null,
+          }
+        } else {
+          if (!equipoDescripcion.trim()) {
+            setError("Indica la descripción o nombre del equipo asignado.")
+            setSaving(false)
+            return
+          }
+          payload.equipo_asignado = {
+            tipo: equipoTipo || "congelador",
+            descripcion: equipoDescripcion.trim(),
+            nombre: equipoDescripcion.trim(),
+            serie: equipoSerie.trim(),
+            sku: equipoSku.trim(),
+            toma: equipoToma || "pendiente",
+            latitud: equipoLatitud.trim() || null,
+            longitud: equipoLongitud.trim() || null,
+          }
+        }
       }
 
       if (editing) {
@@ -819,6 +900,184 @@ export function ClientsPage() {
                   <input value={notas} onChange={(e) => setNotas(e.target.value)} placeholder="Observaciones opcionales" />
                 </label>
 
+                <div
+                  style={{
+                    border: "1px solid var(--line)",
+                    borderRadius: "10px",
+                    padding: "0.75rem 1rem",
+                    background: "#f8fafc",
+                  }}
+                >
+                  {editing && editing.equipos_asignados && editing.equipos_asignados.length > 0 ? (
+                    <div style={{ marginBottom: "0.65rem" }}>
+                      <strong style={{ fontSize: "0.9rem" }}>
+                        Equipos asignados actualmente ({editing.equipos_asignados.length}):
+                      </strong>
+                      <ul style={{ margin: "0.35rem 0 0", paddingLeft: "1.1rem", fontSize: "0.86rem" }}>
+                        {editing.equipos_asignados.map((eq) => (
+                          <li key={eq.id}>
+                            <strong>{eq.nombre}</strong> ({eq.tipo_label}) · SKU: <span className="code-mono">{eq.sku}</span>
+                            {eq.serie ? ` · Serie: ${eq.serie}` : ""} · {eq.toma_label}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+
+                  <label className="checkbox-inline" style={{ fontWeight: 600 }}>
+                    <input
+                      type="checkbox"
+                      checked={tieneEquipo}
+                      onChange={(e) => setTieneEquipo(e.target.checked)}
+                    />
+                    ¿Tiene equipo asignado? {editing ? "(Agregar / asignar otro equipo)" : "(Opcional)"}
+                  </label>
+
+                  {tieneEquipo ? (
+                    <div className="stack" style={{ marginTop: "0.75rem" }}>
+                      <div style={{ display: "flex", gap: "1rem", flexWrap: "wrap" }}>
+                        <label className="checkbox-inline">
+                          <input
+                            type="radio"
+                            name="equipoModo"
+                            checked={equipoModo === "nuevo"}
+                            onChange={() => setEquipoModo("nuevo")}
+                          />
+                          Registrar equipo nuevo
+                        </label>
+                        {(opciones?.equipos_disponibles?.length ?? 0) > 0 ? (
+                          <label className="checkbox-inline">
+                            <input
+                              type="radio"
+                              name="equipoModo"
+                              checked={equipoModo === "existente"}
+                              onChange={() => setEquipoModo("existente")}
+                            />
+                            Seleccionar equipo sin asignar ({opciones?.equipos_disponibles?.length})
+                          </label>
+                        ) : null}
+                      </div>
+
+                      {equipoModo === "existente" ? (
+                        <div className="filter-grid">
+                          <label>
+                            Equipo disponible *
+                            <select
+                              value={equipoAsignacionId}
+                              onChange={(e) => setEquipoAsignacionId(e.target.value)}
+                              required={tieneEquipo && equipoModo === "existente"}
+                            >
+                              <option value="">Selecciona un equipo…</option>
+                              {(opciones?.equipos_disponibles ?? []).map((eq) => (
+                                <option key={eq.id} value={eq.id}>
+                                  {eq.nombre} ({eq.tipo_label}) · SKU {eq.sku}
+                                  {eq.serie ? ` · Serie ${eq.serie}` : ""}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <label>
+                            Toma física
+                            <select value={equipoToma} onChange={(e) => setEquipoToma(e.target.value)}>
+                              {(opciones?.tomas_equipo ?? [
+                                { code: "confirmado", name: "En toma física" },
+                                { code: "pendiente", name: "Pendiente" },
+                                { code: "sin_toma", name: "Sin toma" },
+                              ]).map((t) => (
+                                <option key={t.code} value={t.code}>
+                                  {t.name}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        </div>
+                      ) : (
+                        <div className="filter-grid">
+                          <label>
+                            Tipo de equipo
+                            <select value={equipoTipo} onChange={(e) => setEquipoTipo(e.target.value)}>
+                              {(opciones?.tipos_equipo ?? [
+                                { code: "congelador", name: "Congelador" },
+                                { code: "camara", name: "Cámara" },
+                                { code: "dual", name: "Equipo dual" },
+                                { code: "vitrina", name: "Vitrina" },
+                                { code: "freidora", name: "Freidora" },
+                                { code: "otro", name: "Otro" },
+                              ]).map((t) => (
+                                <option key={t.code} value={t.code}>
+                                  {t.name}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <label>
+                            Descripción / Nombre del equipo *
+                            <input
+                              value={equipoDescripcion}
+                              onChange={(e) => setEquipoDescripcion(e.target.value)}
+                              placeholder="Ej. Congelador horizontal 15 pies"
+                              required={tieneEquipo && equipoModo === "nuevo"}
+                            />
+                          </label>
+                          <label>
+                            Serie (opcional)
+                            <input
+                              value={equipoSerie}
+                              onChange={(e) => setEquipoSerie(e.target.value)}
+                              placeholder="Ej. SN-449012"
+                            />
+                          </label>
+                          <label>
+                            SKU (opcional, autogenerado si vacío)
+                            <input
+                              value={equipoSku}
+                              onChange={(e) => setEquipoSku(e.target.value)}
+                              placeholder="Ej. CONG-105"
+                            />
+                          </label>
+                          <label>
+                            Toma física
+                            <select value={equipoToma} onChange={(e) => setEquipoToma(e.target.value)}>
+                              {(opciones?.tomas_equipo ?? [
+                                { code: "confirmado", name: "En toma física" },
+                                { code: "pendiente", name: "Pendiente" },
+                                { code: "sin_toma", name: "Sin toma" },
+                              ]).map((t) => (
+                                <option key={t.code} value={t.code}>
+                                  {t.name}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        </div>
+                      )}
+
+                      <div className="filter-grid">
+                        <label>
+                          Latitud del equipo (opcional)
+                          <input
+                            type="number"
+                            step="0.000001"
+                            value={equipoLatitud}
+                            onChange={(e) => setEquipoLatitud(e.target.value)}
+                            placeholder="Ej. 15.481000"
+                          />
+                        </label>
+                        <label>
+                          Longitud del equipo (opcional)
+                          <input
+                            type="number"
+                            step="0.000001"
+                            value={equipoLongitud}
+                            onChange={(e) => setEquipoLongitud(e.target.value)}
+                            placeholder="Ej. -86.570000"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+
                 <div className="actions">
                   <button type="submit" className="button" disabled={saving}>
                     {saving ? "Guardando…" : editing ? "Guardar cambios" : "Registrar cliente"}
@@ -1056,18 +1315,18 @@ export function ClientsPage() {
                 <thead>
                   <tr>
                     <th>#</th>
-                    <th>Código</th>
-                    <th>Cliente</th>
-                    <th>Teléfono</th>
-                    <th>Zona / Ruta</th>
-                    <th>Punto / Vendedor</th>
-                    <th>Crédito</th>
-                    <th>Registro</th>
+                    <SortableTh label="Código" sortKey="codigo" sortConfig={cliSort} onSort={sortCli} />
+                    <SortableTh label="Cliente" sortKey="nombre" sortConfig={cliSort} onSort={sortCli} />
+                    <SortableTh label="Teléfono" sortKey="telefono" sortConfig={cliSort} onSort={sortCli} />
+                    <SortableTh label="Zona / Ruta" sortKey="zona" sortConfig={cliSort} onSort={sortCli} />
+                    <SortableTh label="Punto / Vendedor" sortKey="punto" sortConfig={cliSort} onSort={sortCli} />
+                    <SortableTh label="Crédito" sortKey="credito" sortConfig={cliSort} onSort={sortCli} />
+                    <SortableTh label="Registro" sortKey="creado_en" sortConfig={cliSort} onSort={sortCli} />
                     <th>Acciones</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {pageData?.results.map((c, idx) => (
+                  {sortedClientes.map((c, idx) => (
                     <tr key={c.id}>
                       <td className="muted">{(page - 1) * 50 + idx + 1}</td>
                       <td className="code-mono">{c.codigo}</td>
@@ -1180,22 +1439,22 @@ export function ClientsPage() {
               <table>
                 <thead>
                   <tr>
-                    <th>Fecha</th>
-                    <th>Cliente</th>
-                    <th>Solicitante</th>
-                    <th className="num">Monto solicitado</th>
-                    <th>Motivo</th>
-                    <th>Estado</th>
+                    <SortableTh label="Fecha" sortKey="creado_en" sortConfig={solSort} onSort={sortSol} />
+                    <SortableTh label="Cliente" sortKey="cliente_nombre" sortConfig={solSort} onSort={sortSol} />
+                    <SortableTh label="Solicitante" sortKey="solicitante" sortConfig={solSort} onSort={sortSol} />
+                    <SortableTh label="Monto solicitado" sortKey="monto_solicitado" sortConfig={solSort} onSort={sortSol} align="right" />
+                    <SortableTh label="Motivo" sortKey="motivo" sortConfig={solSort} onSort={sortSol} />
+                    <SortableTh label="Estado" sortKey="estado" sortConfig={solSort} onSort={sortSol} />
                     <th>Decisión de Gerencia</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {solicitudes.length === 0 ? (
+                  {sortedSolicitudes.length === 0 ? (
                     <tr>
                       <td colSpan={7}>No hay solicitudes de crédito registradas.</td>
                     </tr>
                   ) : (
-                    solicitudes.map((sol) => (
+                    sortedSolicitudes.map((sol) => (
                       <tr key={sol.id}>
                         <td>{shortDate(sol.creado_en)}</td>
                         <td>

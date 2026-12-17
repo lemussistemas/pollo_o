@@ -7,6 +7,7 @@ export type Marca = {
   lat: number
   lon: number
   cliente: string
+  clienteId?: number | null
   detalle: string
 }
 
@@ -17,14 +18,25 @@ function texto(value: string) {
   })
 }
 
-export function EquipoMap({ marcas, foco }: { marcas: Marca[]; foco: string | null }) {
+export function EquipoMap({
+  marcas,
+  foco,
+  onSelectCliente,
+}: {
+  marcas: Marca[]
+  foco: string | null
+  onSelectCliente?: (clienteId: number) => void
+}) {
   const node = useRef<HTMLDivElement>(null)
   const mapRef = useRef<L.Map | null>(null)
   const layerRef = useRef<L.LayerGroup | null>(null)
+  const onSelectRef = useRef(onSelectCliente)
+  onSelectRef.current = onSelectCliente
 
   useEffect(() => {
     if (!node.current || mapRef.current) return
-    const map = L.map(node.current, { scrollWheelZoom: false }).setView([15.481, -86.57], 12)
+    const container = node.current
+    const map = L.map(container, { scrollWheelZoom: false }).setView([15.481, -86.57], 12)
     L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
       attribution: "&copy; OpenStreetMap",
       maxZoom: 18,
@@ -34,7 +46,20 @@ export function EquipoMap({ marcas, foco }: { marcas: Marca[]; foco: string | nu
     const fit = () => map.invalidateSize()
     window.setTimeout(fit, 0)
     window.addEventListener("resize", fit)
+
+    const handlePopupClick = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null
+      const btn = target?.closest<HTMLButtonElement>(".equipo-popup-btn[data-cliente-id]")
+      if (!btn) return
+      const cid = Number(btn.dataset.clienteId)
+      if (Number.isFinite(cid) && cid > 0 && onSelectRef.current) {
+        onSelectRef.current(cid)
+      }
+    }
+    container.addEventListener("click", handlePopupClick)
+
     return () => {
+      container.removeEventListener("click", handlePopupClick)
       window.removeEventListener("resize", fit)
       map.remove()
       mapRef.current = null
@@ -56,7 +81,10 @@ export function EquipoMap({ marcas, foco }: { marcas: Marca[]; foco: string | nu
         fillColor: foco === marca.id ? "#c4121a" : "#1b4f9c",
         fillOpacity: 0.92,
       })
-      marker.bindPopup(`<strong>${texto(marca.cliente)}</strong><br>${texto(marca.detalle)}`)
+      const profileAction = marca.clienteId
+        ? `<br><button type="button" class="equipo-popup-btn" data-cliente-id="${marca.clienteId}">Ver perfil del cliente</button>`
+        : ""
+      marker.bindPopup(`<strong>${texto(marca.cliente)}</strong><br>${texto(marca.detalle)}${profileAction}`)
       marker.addTo(layer)
       bounds.push([marca.lat, marca.lon])
       if (foco === marca.id) marker.openPopup()

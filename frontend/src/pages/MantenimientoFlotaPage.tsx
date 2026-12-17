@@ -20,6 +20,7 @@ import type {
 } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { Modal } from "../components/Modal.tsx"
+import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
 import { formatMoneyBlur, sanitizeMoneyInput } from "../money.ts"
 
 const moneyFmt = new Intl.NumberFormat("es-HN", { style: "currency", currency: "HNL" })
@@ -147,6 +148,30 @@ export function MantenimientoFlotaPage() {
       return true
     })
   }, [resumen, filtroVehiculo, filtroEstado])
+
+  const { sortedItems: sortedPlanes, sortConfig: planSort, requestSort: sortPlan } = useSortableData(
+    resumen?.planes ?? [],
+    {
+      vehiculo: (p) => `${p.vehiculo_codigo} ${p.vehiculo_nombre}`,
+      estado: (p) => (p.activo ? "Activo" : "Inactivo"),
+    },
+  )
+
+  const { sortedItems: sortedOrdenes, sortConfig: ordSort, requestSort: sortOrd } = useSortableData(
+    ordenesFiltradas,
+    {
+      vehiculo: (o) => `${o.vehiculo_codigo} ${o.vehiculo_nombre}`,
+      taller: (o) => o.taller_nombre || "",
+      estado: (o) => o.estado_label || o.estado,
+    },
+  )
+
+  const { sortedItems: sortedReporteVeh, sortConfig: repSort, requestSort: sortRep } = useSortableData(
+    reporte?.vehiculos ?? [],
+    {
+      vehiculo: (r) => `${r.vehiculo_codigo} ${r.vehiculo_nombre}`,
+    },
+  )
 
   const planesDelVehiculoSeleccionado = useMemo(() => {
     if (!ordenVehiculo) return []
@@ -536,17 +561,17 @@ export function MantenimientoFlotaPage() {
                 <table>
                   <thead>
                     <tr>
-                      <th>Vehículo</th>
-                      <th>Servicio</th>
-                      <th>Frecuencia</th>
-                      <th>Próximo Km</th>
-                      <th>Próxima Fecha</th>
-                      <th>Estado</th>
+                      <SortableTh label="Vehículo" sortKey="vehiculo" sortConfig={planSort} onSort={sortPlan} />
+                      <SortableTh label="Servicio" sortKey="nombre_servicio" sortConfig={planSort} onSort={sortPlan} />
+                      <SortableTh label="Frecuencia" sortKey="cada_km" sortConfig={planSort} onSort={sortPlan} />
+                      <SortableTh label="Próximo Km" sortKey="proximo_km" sortConfig={planSort} onSort={sortPlan} />
+                      <SortableTh label="Próxima Fecha" sortKey="proxima_fecha" sortConfig={planSort} onSort={sortPlan} />
+                      <SortableTh label="Estado" sortKey="estado" sortConfig={planSort} onSort={sortPlan} />
                       {isGerencia ? <th>Acciones</th> : null}
                     </tr>
                   </thead>
                   <tbody>
-                    {resumen.planes.map((p) => (
+                    {sortedPlanes.map((p) => (
                       <tr key={p.id}>
                         <td>
                           <strong>{p.vehiculo_codigo}</strong> · {p.vehiculo_nombre}
@@ -619,20 +644,20 @@ export function MantenimientoFlotaPage() {
               <table>
                 <thead>
                   <tr>
-                    <th>Orden</th>
-                    <th>Vehículo</th>
-                    <th>Tipo / Descripción</th>
-                    <th>Taller / Compra</th>
-                    <th>Ingreso / Salida</th>
-                    <th className="money">Mano Obra</th>
-                    <th className="money">Repuestos</th>
-                    <th className="money">Total</th>
-                    <th>Estado</th>
+                    <SortableTh label="Orden" sortKey="codigo" sortConfig={ordSort} onSort={sortOrd} />
+                    <SortableTh label="Vehículo" sortKey="vehiculo" sortConfig={ordSort} onSort={sortOrd} />
+                    <SortableTh label="Tipo / Descripción" sortKey="tipo_label" sortConfig={ordSort} onSort={sortOrd} />
+                    <SortableTh label="Taller / Compra" sortKey="taller" sortConfig={ordSort} onSort={sortOrd} />
+                    <SortableTh label="Ingreso / Salida" sortKey="fecha_ingreso" sortConfig={ordSort} onSort={sortOrd} />
+                    <SortableTh label="Mano Obra" sortKey="costo_mano_obra" sortConfig={ordSort} onSort={sortOrd} align="right" className="money" />
+                    <SortableTh label="Repuestos" sortKey="costo_repuestos" sortConfig={ordSort} onSort={sortOrd} align="right" className="money" />
+                    <SortableTh label="Total" sortKey="costo_total" sortConfig={ordSort} onSort={sortOrd} align="right" className="money" />
+                    <SortableTh label="Estado" sortKey="estado" sortConfig={ordSort} onSort={sortOrd} />
                     {isGerencia ? <th>Acciones</th> : null}
                   </tr>
                 </thead>
                 <tbody>
-                  {ordenesFiltradas.map((o) => (
+                  {sortedOrdenes.map((o) => (
                     <tr key={o.id}>
                       <td>
                         <strong>{o.codigo}</strong>
@@ -802,17 +827,17 @@ export function MantenimientoFlotaPage() {
                   <table>
                     <thead>
                       <tr>
-                        <th>Vehículo</th>
-                        <th>Órdenes</th>
-                        <th>Km Recorridos</th>
-                        <th className="money">Mano de Obra</th>
-                        <th className="money">Repuestos</th>
-                        <th className="money">Costo Total</th>
-                        <th className="money">Costo / Km</th>
+                        <SortableTh label="Vehículo" sortKey="vehiculo" sortConfig={repSort} onSort={sortRep} />
+                        <SortableTh label="Órdenes" sortKey="ordenes_count" sortConfig={repSort} onSort={sortRep} />
+                        <SortableTh label="Km Recorridos" sortKey="km_recorridos" sortConfig={repSort} onSort={sortRep} />
+                        <SortableTh label="Mano de Obra" sortKey="costo_mano_obra" sortConfig={repSort} onSort={sortRep} align="right" className="money" />
+                        <SortableTh label="Repuestos" sortKey="costo_repuestos" sortConfig={repSort} onSort={sortRep} align="right" className="money" />
+                        <SortableTh label="Costo Total" sortKey="costo_total" sortConfig={repSort} onSort={sortRep} align="right" className="money" />
+                        <SortableTh label="Costo / Km" sortKey="costo_por_km" sortConfig={repSort} onSort={sortRep} align="right" className="money" />
                       </tr>
                     </thead>
                     <tbody>
-                      {reporte.vehiculos.map((row) => (
+                      {sortedReporteVeh.map((row) => (
                         <tr key={row.vehiculo_id}>
                           <td>
                             <strong>{row.vehiculo_codigo}</strong> · {row.vehiculo_nombre}

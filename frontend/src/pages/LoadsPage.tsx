@@ -4,6 +4,7 @@ import { Navigate } from "react-router-dom"
 
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
 import type { Carga, Existencia, Vehiculo } from "../types.ts"
 
 function hoy() {
@@ -95,6 +96,10 @@ export function LoadsPage() {
       cancel = true
     }
   }, [canLoad, revision])
+
+  const { sortedItems: sortedLoadLines, sortConfig: loadSort, requestSort: sortLoad } = useSortableData(
+    load?.lineas ?? [],
+  )
 
   if (!can("distribucion.carga")) return <Navigate to="/" replace />
 
@@ -219,14 +224,14 @@ export function LoadsPage() {
               <caption>{load ? `${load.lineas.length} líneas` : "Sin carga"}</caption>
               <thead>
                 <tr>
-                  <th>Producto</th>
-                  <th>Lote</th>
-                  <th>Vence</th>
-                  <th className="money">Cantidad</th>
+                  <SortableTh label="Producto" sortKey="producto_nombre" sortConfig={loadSort} onSort={sortLoad} />
+                  <SortableTh label="Lote" sortKey="lote" sortConfig={loadSort} onSort={sortLoad} />
+                  <SortableTh label="Vence" sortKey="fecha_vencimiento" sortConfig={loadSort} onSort={sortLoad} />
+                  <SortableTh label="Cantidad" sortKey="cantidad" sortConfig={loadSort} onSort={sortLoad} align="right" className="money" />
                 </tr>
               </thead>
               <tbody>
-                {(load?.lineas ?? []).map((line) => (
+                {sortedLoadLines.map((line) => (
                   <tr key={line.id}>
                     <td>{line.producto_nombre}</td>
                     <td>{line.lote || "—"}</td>

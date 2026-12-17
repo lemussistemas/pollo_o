@@ -116,7 +116,27 @@ export type Cliente = {
   creado_en: string
   actualizado_en?: string
   equipos: Equipo[]
+  equipos_asignados?: AsignacionEquipoBrief[]
   advertencias?: string[]
+}
+
+export type AsignacionEquipoBrief = {
+  id: number
+  sku: string
+  serie: string
+  nombre: string
+  descripcion: string
+  tipo: string
+  tipo_label: string
+  marca: string
+  modelo: string
+  toma: string
+  toma_label: string
+  latitud: string | null
+  longitud: string | null
+  ubicacion: string
+  cliente_id: number | null
+  cliente_final: string
 }
 
 export type ClienteOpciones = {
@@ -126,6 +146,20 @@ export type ClienteOpciones = {
   rutas: { code: string; name: string }[]
   vendedores?: { id: number; full_name: string }[]
   modelos?: string[]
+  equipos_disponibles?: {
+    id: number
+    sku: string
+    serie: string
+    nombre: string
+    descripcion: string
+    tipo: string
+    tipo_label: string
+    toma: string
+    latitud: string | null
+    longitud: string | null
+  }[]
+  tipos_equipo?: { code: string; name: string }[]
+  tomas_equipo?: { code: string; name: string }[]
   nuevos: number
   solicitudes_pendientes?: number
 }

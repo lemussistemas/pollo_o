@@ -31,6 +31,7 @@ from .models import (
     ZonaCliente,
 )
 from .serializers import (
+    TIPOS_EQUIPO_ASIGNADO,
     ClienteHistorialSerializer,
     ClienteSerializer,
     ClienteWriteSerializer,
@@ -38,6 +39,8 @@ from .serializers import (
     EquipoWriteSerializer,
     SolicitudCreditoCreateSerializer,
     SolicitudCreditoSerializer,
+    aplicar_equipo_asignado_cliente,
+    validar_equipo_asignado_payload,
 )
 
 
@@ -115,6 +118,26 @@ class ClienteOpcionesView(APIView):
                 {"id": seller.id, "full_name": seller.get_full_name().strip() or seller.username}
                 for seller in User.objects.filter(role__code="vendedor", is_active=True).order_by("first_name", "username")
             ]
+            disponibles = AsignacionEquipo.objects.filter(cliente__isnull=True).filter(
+                Q(cliente_final="") | Q(cliente_final__iexact="Sin cliente asignado")
+            ).order_by("nombre", "sku")
+            payload["equipos_disponibles"] = [
+                {
+                    "id": eq.id,
+                    "sku": eq.sku,
+                    "serie": eq.serie,
+                    "nombre": eq.nombre,
+                    "descripcion": eq.descripcion,
+                    "tipo": eq.tipo,
+                    "tipo_label": TIPOS_EQUIPO_ASIGNADO.get(eq.tipo, eq.tipo or "Otro"),
+                    "toma": eq.toma,
+                    "latitud": f"{eq.latitud:.6f}" if eq.latitud is not None else None,
+                    "longitud": f"{eq.longitud:.6f}" if eq.longitud is not None else None,
+                }
+                for eq in disponibles
+            ]
+            payload["tipos_equipo"] = [{"code": k, "name": v} for k, v in TIPOS_EQUIPO_ASIGNADO.items()]
+            payload["tomas_equipo"] = [{"code": k, "name": v} for k, v in TomaFisica.choices]
         return Response(payload)
 
 
@@ -215,12 +238,22 @@ class ClienteListCreateView(generics.ListCreateAPIView):
                 }
             )
             equipo_ok = equipo.is_valid()
-        if not cliente_ok or not equipo_ok:
+        equipo_asignado_parsed = None
+        equipo_asignado_errors = {}
+        raw_equipo_asignado = request.data.get("equipo_asignado")
+        if raw_equipo_asignado:
+            try:
+                equipo_asignado_parsed = validar_equipo_asignado_payload(raw_equipo_asignado)
+            except ValidationError as exc:
+                equipo_asignado_errors = exc.detail if isinstance(exc.detail, dict) else {"equipo_asignado": exc.detail}
+        if not cliente_ok or not equipo_ok or equipo_asignado_errors:
             errors = {}
             if not cliente_ok:
                 errors.update(serializer.errors)
             if equipo is not None and not equipo_ok:
                 errors.update({f"equipo_{key}": value for key, value in equipo.errors.items()})
+            if equipo_asignado_errors:
+                errors.update(equipo_asignado_errors)
             raise ValidationError(errors)
 
         telefono = (serializer.validated_data.get("telefono") or "").strip()
@@ -232,6 +265,8 @@ class ClienteListCreateView(generics.ListCreateAPIView):
             cliente = serializer.save()
             if equipo is not None:
                 equipo.save(cliente=cliente)
+            if equipo_asignado_parsed is not None:
+                aplicar_equipo_asignado_cliente(cliente, equipo_asignado_parsed)
         cliente = clientes_para(request.user).get(pk=cliente.pk)
         data = ClienteSerializer(cliente, context={"request": request}).data
         if duplicados:
@@ -263,7 +298,16 @@ class ClienteDetailView(generics.RetrieveUpdateAPIView):
         instance = self.get_object()
         serializer = self.get_serializer(instance, data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
-        cliente = serializer.save()
+        raw_equipo_asignado = request.data.get("equipo_asignado")
+        equipo_asignado_parsed = (
+            validar_equipo_asignado_payload(raw_equipo_asignado, cliente=instance)
+            if raw_equipo_asignado
+            else None
+        )
+        with transaction.atomic():
+            cliente = serializer.save()
+            if equipo_asignado_parsed is not None:
+                aplicar_equipo_asignado_cliente(cliente, equipo_asignado_parsed)
         cliente = Cliente.objects.select_related(
             "punto", "vendedor", "creado_por", "actualizado_por", "credito_autorizado_por"
         ).prefetch_related("equipos").get(pk=cliente.pk)
@@ -343,13 +387,14 @@ class AsignacionEquipoView(APIView):
         user = request.user
         if not user.has_access("clientes.ver") and not user.has_access("inventario.ingreso"):
             raise PermissionDenied("No tienes permiso para esta acción.")
-        rows = AsignacionEquipo.objects.all()
+        rows = AsignacionEquipo.objects.select_related("cliente", "cliente__punto", "cliente__vendedor").all()
         query = (request.query_params.get("q") or "").strip()
         toma = (request.query_params.get("toma") or "").strip()
         tipo = (request.query_params.get("tipo") or "").strip()
         if query:
             rows = rows.filter(
                 Q(cliente_final__icontains=query)
+                | Q(cliente__nombre__icontains=query)
                 | Q(nombre__icontains=query)
                 | Q(serie__icontains=query)
                 | Q(sku__icontains=query)
@@ -365,14 +410,49 @@ class AsignacionEquipoView(APIView):
             rows = rows.filter(Q(latitud=None) | Q(longitud=None))
         elif ubicacion == "con":
             rows = rows.exclude(latitud=None).exclude(longitud=None)
+
+        clientes_por_nombre = {
+            c.nombre.strip().casefold(): c
+            for c in Cliente.objects.select_related("punto", "vendedor").all()
+            if c.nombre
+        }
+
+        def _cliente_resumen(c):
+            if c is None:
+                return None
+            return {
+                "id": c.id,
+                "codigo": c.codigo,
+                "nombre": c.nombre,
+                "telefono": c.telefono,
+                "rtn": c.rtn,
+                "zona": c.zona,
+                "ruta": c.ruta,
+                "direccion": c.direccion,
+                "punto_nombre": c.punto.name if c.punto else "",
+                "vendedor_nombre": (c.vendedor.get_full_name().strip() or c.vendedor.username) if c.vendedor else "",
+                "categoria_precio": c.categoria_precio,
+                "credito_habilitado": c.credito_habilitado,
+                "limite_credito": f"{c.limite_credito:.2f}" if c.limite_credito is not None else None,
+                "activo": c.activo,
+            }
+
         grupos = {}
+        grupos_cliente = {}
         for item in rows:
-            key = item.cliente_final or "Sin cliente asignado"
+            matched_cliente = item.cliente
+            if matched_cliente is None and item.cliente_final:
+                matched_cliente = clientes_por_nombre.get(item.cliente_final.strip().casefold())
+            key = matched_cliente.nombre if matched_cliente else (item.cliente_final or "Sin cliente asignado")
+            if key not in grupos_cliente or (grupos_cliente[key] is None and matched_cliente is not None):
+                grupos_cliente[key] = matched_cliente
             latitud = f"{item.latitud:.6f}" if item.latitud is not None else None
             longitud = f"{item.longitud:.6f}" if item.longitud is not None else None
             grupos.setdefault(key, []).append(
                 {
                     "id": item.id,
+                    "cliente_id": matched_cliente.id if matched_cliente else None,
+                    "cliente_nombre": key,
                     "nombre": item.nombre,
                     "descripcion": item.descripcion,
                     "tipo": item.tipo,
@@ -396,7 +476,12 @@ class AsignacionEquipoView(APIView):
                 }
             )
         payload = [
-            {"cliente": nombre, "equipos": equipos}
+            {
+                "cliente": nombre,
+                "cliente_id": grupos_cliente[nombre].id if grupos_cliente.get(nombre) else None,
+                "cliente_resumen": _cliente_resumen(grupos_cliente.get(nombre)),
+                "equipos": equipos,
+            }
             for nombre, equipos in sorted(grupos.items(), key=lambda pair: (-len(pair[1]), pair[0].casefold()))
         ]
         todos = AsignacionEquipo.objects.all()
@@ -1237,3 +1322,52 @@ class VendedorListaZonaDetailView(APIView):
         obj = self._get_object(request, pk)
         obj.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class ClientePerfilView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        user = request.user
+        if not user.has_access("clientes.ver") and not user.has_access("inventario.ingreso"):
+            raise PermissionDenied("No tienes permiso para ver perfiles de clientes.")
+        qs = Cliente.objects.select_related(
+            "punto", "vendedor", "creado_por", "actualizado_por", "credito_autorizado_por"
+        ).prefetch_related("equipos", "equipos_asignados")
+        if user.access_map().get("clientes.ver") == "own" and not user.has_access("inventario.ingreso"):
+            qs = qs.filter(vendedor=user)
+        cliente = get_object_or_404(qs, pk=pk)
+
+        from facturacion.models import Factura
+        from facturacion.services import saldos_de
+
+        saldo_pendiente = saldos_de(cliente)
+        facturas_qs = (
+            Factura.objects.filter(cliente=cliente)
+            .prefetch_related("lineas", "pagos", "notas")
+            .order_by("-fecha", "-id")[:10]
+        )
+        facturas_recientes = [
+            {
+                "id": f.id,
+                "numero": f.numero or f"FAC-{f.id}",
+                "fecha": f.fecha.isoformat() if f.fecha else None,
+                "total": f"{f.total():.2f}",
+                "saldo": f"{f.saldo():.2f}",
+                "estado": f.estado,
+                "estado_label": f.get_estado_display(),
+                "condicion": f.condicion,
+                "condicion_label": f.get_condicion_display(),
+            }
+            for f in facturas_qs
+        ]
+        historial = ClienteHistorialSerializer(
+            ClienteHistorial.objects.filter(cliente=cliente).select_related("creado_por")[:15],
+            many=True,
+        ).data
+
+        data = ClienteSerializer(cliente, context={"request": request}).data
+        data["saldo_pendiente"] = f"{saldo_pendiente:.2f}"
+        data["facturas_recientes"] = facturas_recientes
+        data["historial"] = historial
+        return Response(data)

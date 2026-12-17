@@ -4,6 +4,7 @@ import { Link, Navigate, useSearchParams } from "react-router-dom"
 
 import { ApiError, api } from "../api.ts"
 import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
+import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
 import { useAuth } from "../auth/useAuth.ts"
 import { SearchableSelect } from "../components/SearchableSelect.tsx"
 import {
@@ -274,6 +275,39 @@ export function DispatchPage() {
       setVehiculoId(origenSel.slice(4))
     }
   }, [allowed, origenSel, loadTrasladoBodega])
+
+  const { sortedItems: sortedPendSalida, sortConfig: psSort, requestSort: sortPS } = useSortableData(
+    chequeos?.pendiente_salida ?? [],
+    { ruta: (c) => c.ruta_label || c.ruta_autorizada || "" },
+  )
+  const { sortedItems: sortedEnRuta, sortConfig: erSort, requestSort: sortER } = useSortableData(
+    chequeos?.en_ruta ?? [],
+    { ruta: (c) => c.ruta_label || "" },
+  )
+  const { sortedItems: sortedPendRegreso, sortConfig: prSort, requestSort: sortPR } = useSortableData(
+    chequeos?.pendiente_regreso ?? [],
+    { ruta: (c) => c.ruta_label || "" },
+  )
+  const { sortedItems: sortedTraslados, sortConfig: trSort, requestSort: sortTr } = useSortableData(
+    trasladoData?.ultimos_traslados ?? [],
+  )
+  const { sortedItems: sortedCargaLineas, sortConfig: clSort, requestSort: sortCL } = useSortableData(
+    despachoData?.carga?.lineas ?? [],
+  )
+  const flatDespachos = (despachoData?.despachos ?? []).flatMap((d) =>
+    (d.lineas ?? []).map((l) => ({
+      key: `${d.id}-${l.id}`,
+      punto: d.punto.name,
+      producto_nombre: l.producto_nombre,
+      lote: l.lote,
+      cantidad: l.cantidad,
+      unidad: l.unidad,
+    })),
+  )
+  const { sortedItems: sortedDespachos, sortConfig: despSort, requestSort: sortDesp } = useSortableData(flatDespachos)
+  const { sortedItems: sortedRutas, sortConfig: rutSort, requestSort: sortRut } = useSortableData(rutas, {
+    vehiculos: (r) => r.vehiculos_asignados.map((v) => v.nombre).join(", "),
+  })
 
   if (!allowed) return <Navigate to="/" replace />
 
@@ -783,21 +817,21 @@ export function DispatchPage() {
                 <thead>
                   <tr>
                     <th>#</th>
-                    <th>Fecha</th>
-                    <th>Camión</th>
-                    <th>Ruta</th>
-                    <th>Vendedor</th>
+                    <SortableTh label="Fecha" sortKey="fecha" sortConfig={psSort} onSort={sortPS} />
+                    <SortableTh label="Camión" sortKey="vehiculo_nombre" sortConfig={psSort} onSort={sortPS} />
+                    <SortableTh label="Ruta" sortKey="ruta" sortConfig={psSort} onSort={sortPS} />
+                    <SortableTh label="Vendedor" sortKey="vendedor_nombre" sortConfig={psSort} onSort={sortPS} />
                     <th>Productos cargados</th>
                     <th>Acción</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {!chequeos || chequeos.pendiente_salida.length === 0 ? (
+                  {!chequeos || sortedPendSalida.length === 0 ? (
                     <tr>
                       <td colSpan={7}>No hay camiones pendientes de chequeo antes de salir.</td>
                     </tr>
                   ) : (
-                    chequeos.pendiente_salida.map((c, idx) => (
+                    sortedPendSalida.map((c, idx) => (
                       <tr key={`${c.origen_pendiente ?? "carga"}-${c.id}`}>
                         <td className="muted">{idx + 1}</td>
                         <td>{fmtDate(c.fecha)}</td>
@@ -846,21 +880,21 @@ export function DispatchPage() {
                 <thead>
                   <tr>
                     <th>#</th>
-                    <th>Fecha</th>
-                    <th>Camión</th>
-                    <th>Ruta / Modalidad</th>
-                    <th>Vendedor</th>
+                    <SortableTh label="Fecha" sortKey="fecha" sortConfig={erSort} onSort={sortER} />
+                    <SortableTh label="Camión" sortKey="vehiculo_nombre" sortConfig={erSort} onSort={sortER} />
+                    <SortableTh label="Ruta / Modalidad" sortKey="ruta" sortConfig={erSort} onSort={sortER} />
+                    <SortableTh label="Vendedor" sortKey="vendedor_nombre" sortConfig={erSort} onSort={sortER} />
                     <th>Sobrante actual en camión</th>
                     <th>Acción</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {!chequeos || chequeos.en_ruta.length === 0 ? (
+                  {!chequeos || sortedEnRuta.length === 0 ? (
                     <tr>
                       <td colSpan={7}>No hay camiones activos en ruta en este momento.</td>
                     </tr>
                   ) : (
-                    chequeos.en_ruta.map((c, idx) => (
+                    sortedEnRuta.map((c, idx) => (
                       <tr key={c.id}>
                         <td className="muted">{idx + 1}</td>
                         <td>{fmtDate(c.fecha)}</td>
@@ -930,21 +964,21 @@ export function DispatchPage() {
                 <thead>
                   <tr>
                     <th>#</th>
-                    <th>Fecha</th>
-                    <th>Camión</th>
-                    <th>Ruta / Regreso declarado</th>
-                    <th>Vendedor</th>
+                    <SortableTh label="Fecha" sortKey="fecha" sortConfig={prSort} onSort={sortPR} />
+                    <SortableTh label="Camión" sortKey="vehiculo_nombre" sortConfig={prSort} onSort={sortPR} />
+                    <SortableTh label="Ruta / Regreso declarado" sortKey="ruta" sortConfig={prSort} onSort={sortPR} />
+                    <SortableTh label="Vendedor" sortKey="vendedor_nombre" sortConfig={prSort} onSort={sortPR} />
                     <th>Sobrante esperado en camión</th>
                     <th>Acción</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {!chequeos || chequeos.pendiente_regreso.length === 0 ? (
+                  {!chequeos || sortedPendRegreso.length === 0 ? (
                     <tr>
                       <td colSpan={7}>No hay camiones esperando chequeo físico de regreso.</td>
                     </tr>
                   ) : (
-                    chequeos.pendiente_regreso.map((c, idx) => (
+                    sortedPendRegreso.map((c, idx) => (
                       <tr key={c.id}>
                         <td className="muted">{idx + 1}</td>
                         <td>{fmtDate(c.fecha)}</td>
@@ -1120,22 +1154,22 @@ export function DispatchPage() {
                   <thead>
                     <tr>
                       <th>#</th>
-                      <th>Fecha</th>
-                      <th>Origen</th>
-                      <th>Producto</th>
-                      <th>Lote</th>
-                      <th className="num">Cantidad</th>
-                      <th>Despachado por</th>
-                      <th>Detalle</th>
+                      <SortableTh label="Fecha" sortKey="fecha" sortConfig={trSort} onSort={sortTr} />
+                      <SortableTh label="Origen" sortKey="origen_nombre" sortConfig={trSort} onSort={sortTr} />
+                      <SortableTh label="Producto" sortKey="producto_nombre" sortConfig={trSort} onSort={sortTr} />
+                      <SortableTh label="Lote" sortKey="lote" sortConfig={trSort} onSort={sortTr} />
+                      <SortableTh label="Cantidad" sortKey="cantidad" sortConfig={trSort} onSort={sortTr} align="right" />
+                      <SortableTh label="Despachado por" sortKey="usuario_nombre" sortConfig={trSort} onSort={sortTr} />
+                      <SortableTh label="Detalle" sortKey="nota" sortConfig={trSort} onSort={sortTr} />
                     </tr>
                   </thead>
                   <tbody>
-                    {!trasladoData || trasladoData.ultimos_traslados.length === 0 ? (
+                    {!trasladoData || sortedTraslados.length === 0 ? (
                       <tr>
                         <td colSpan={8}>Aún no hay traslados directos registrados.</td>
                       </tr>
                     ) : (
-                      trasladoData.ultimos_traslados.map((t, idx) => (
+                      sortedTraslados.map((t, idx) => (
                         <tr key={t.id}>
                           <td className="muted">{idx + 1}</td>
                           <td>{fmtDateTime(t.fecha)}</td>
@@ -1159,15 +1193,15 @@ export function DispatchPage() {
               <table>
                 <thead>
                   <tr>
-                    <th>Producto</th>
-                    <th>Lote / Vence</th>
-                    <th className="num">Cargado</th>
-                    <th className="num">Despachado</th>
-                    <th className="num">Sobrante en camión</th>
+                    <SortableTh label="Producto" sortKey="producto_nombre" sortConfig={clSort} onSort={sortCL} />
+                    <SortableTh label="Lote / Vence" sortKey="lote" sortConfig={clSort} onSort={sortCL} />
+                    <SortableTh label="Cargado" sortKey="cantidad" sortConfig={clSort} onSort={sortCL} align="right" />
+                    <SortableTh label="Despachado" sortKey="despachado" sortConfig={clSort} onSort={sortCL} align="right" />
+                    <SortableTh label="Sobrante en camión" sortKey="pendiente" sortConfig={clSort} onSort={sortCL} align="right" />
                   </tr>
                 </thead>
                 <tbody>
-                  {(carga.lineas ?? []).map((l) => (
+                  {sortedCargaLineas.map((l) => (
                     <tr key={l.id}>
                       <td>
                         <strong>{l.producto_nombre}</strong>
@@ -1236,25 +1270,23 @@ export function DispatchPage() {
                   <table>
                     <thead>
                       <tr>
-                        <th>Punto de venta</th>
-                        <th>Producto</th>
-                        <th>Lote</th>
-                        <th className="num">Cantidad enviada</th>
+                        <SortableTh label="Punto de venta" sortKey="punto" sortConfig={despSort} onSort={sortDesp} />
+                        <SortableTh label="Producto" sortKey="producto_nombre" sortConfig={despSort} onSort={sortDesp} />
+                        <SortableTh label="Lote" sortKey="lote" sortConfig={despSort} onSort={sortDesp} />
+                        <SortableTh label="Cantidad enviada" sortKey="cantidad" sortConfig={despSort} onSort={sortDesp} align="right" />
                       </tr>
                     </thead>
                     <tbody>
-                      {despachoData.despachos.flatMap((d) =>
-                        (d.lineas ?? []).map((l) => (
-                          <tr key={`${d.id}-${l.id}`}>
+                      {sortedDespachos.map((row) => (
+                          <tr key={row.key}>
                             <td>
-                              <strong>{d.punto.name}</strong>
+                              <strong>{row.punto}</strong>
                             </td>
-                            <td>{l.producto_nombre}</td>
-                            <td>{l.lote || "—"}</td>
-                            <td className="num">{fmtQty(l.cantidad, l.unidad)}</td>
+                            <td>{row.producto_nombre}</td>
+                            <td>{row.lote || "—"}</td>
+                            <td className="num">{fmtQty(row.cantidad, row.unidad)}</td>
                           </tr>
-                        )),
-                      )}
+                        ))}
                     </tbody>
                   </table>
                 </div>
@@ -1346,18 +1378,18 @@ export function DispatchPage() {
                 <table>
                   <thead>
                     <tr>
-                      <th>Ruta</th>
-                      <th>Camiones asignados</th>
+                      <SortableTh label="Ruta" sortKey="nombre" sortConfig={rutSort} onSort={sortRut} />
+                      <SortableTh label="Camiones asignados" sortKey="vehiculos" sortConfig={rutSort} onSort={sortRut} />
                       <th className="num">Acción</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {rutas.length === 0 ? (
+                    {sortedRutas.length === 0 ? (
                       <tr>
                         <td colSpan={3}>No hay rutas activas registradas.</td>
                       </tr>
                     ) : (
-                      rutas.map((r) => (
+                      sortedRutas.map((r) => (
                         <tr key={r.id}>
                           <td>
                             <strong>{r.nombre}</strong>

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react"
 
 import { ApiError, api, downloadAuthorized } from "../api.ts"
+import { SortableTh, useSortableData } from "./SortableTable.tsx"
 
 type BucketRow = {
   categoria: string
@@ -85,29 +86,30 @@ function qty(val: string | number) {
 }
 
 function CategoryTable({ rows, total }: { rows: BucketRow[]; total: BucketRow }) {
+  const { sortedItems: sortedRows, sortConfig, requestSort } = useSortableData(rows)
   return (
     <div className="table-scroll">
       <table>
         <thead>
           <tr>
-            <th>Categoría</th>
-            <th className="num">Unidades</th>
-            <th className="num">Libras</th>
-            <th className="num">Efectivo</th>
-            <th className="num">Transferencia</th>
-            <th className="num">Crédito</th>
-            <th className="num">Descuento</th>
-            <th className="num">Total</th>
+            <SortableTh label="Categoría" sortKey="categoria" sortConfig={sortConfig} onSort={requestSort} />
+            <SortableTh label="Unidades" sortKey="unidades" sortConfig={sortConfig} onSort={requestSort} align="right" />
+            <SortableTh label="Libras" sortKey="libras" sortConfig={sortConfig} onSort={requestSort} align="right" />
+            <SortableTh label="Efectivo" sortKey="efectivo" sortConfig={sortConfig} onSort={requestSort} align="right" />
+            <SortableTh label="Transferencia" sortKey="transferencia" sortConfig={sortConfig} onSort={requestSort} align="right" />
+            <SortableTh label="Crédito" sortKey="credito" sortConfig={sortConfig} onSort={requestSort} align="right" />
+            <SortableTh label="Descuento" sortKey="descuento" sortConfig={sortConfig} onSort={requestSort} align="right" />
+            <SortableTh label="Total" sortKey="total" sortConfig={sortConfig} onSort={requestSort} align="right" />
           </tr>
         </thead>
         <tbody>
-          {rows.length === 0 ? (
+          {sortedRows.length === 0 ? (
             <tr>
               <td colSpan={8}>No hay ventas registradas para los filtros seleccionados.</td>
             </tr>
           ) : (
             <>
-              {rows.map((row) => (
+              {sortedRows.map((row) => (
                 <tr key={row.categoria}>
                   <td>
                     <strong>{row.categoria}</strong>
@@ -201,6 +203,10 @@ export function CategorySalesReport() {
       setExporting(false)
     }
   }
+
+  const { sortedItems: sortedDetalle, sortConfig: detSort, requestSort: sortDet } = useSortableData(
+    data?.detalle_historico ?? [],
+  )
 
   return (
     <div className="stack">
@@ -405,28 +411,28 @@ export function CategorySalesReport() {
                 <table>
                   <thead>
                     <tr>
-                      <th>Fecha</th>
-                      <th>Factura</th>
-                      <th>Código</th>
-                      <th>Descripción</th>
-                      <th>Categoría</th>
-                      <th>UM</th>
-                      <th className="num">Unidades</th>
-                      <th className="num">Libras</th>
-                      <th className="num">Precio lista</th>
-                      <th className="num">Precio aplicado</th>
-                      <th className="num">Descuento</th>
-                      <th>Tipo</th>
-                      <th className="num">Importe</th>
+                      <SortableTh label="Fecha" sortKey="fecha" sortConfig={detSort} onSort={sortDet} />
+                      <SortableTh label="Factura" sortKey="factura" sortConfig={detSort} onSort={sortDet} />
+                      <SortableTh label="Código" sortKey="codigo_articulo" sortConfig={detSort} onSort={sortDet} />
+                      <SortableTh label="Descripción" sortKey="descripcion" sortConfig={detSort} onSort={sortDet} />
+                      <SortableTh label="Categoría" sortKey="categoria" sortConfig={detSort} onSort={sortDet} />
+                      <SortableTh label="UM" sortKey="um" sortConfig={detSort} onSort={sortDet} />
+                      <SortableTh label="Unidades" sortKey="unidades" sortConfig={detSort} onSort={sortDet} align="right" />
+                      <SortableTh label="Libras" sortKey="libras" sortConfig={detSort} onSort={sortDet} align="right" />
+                      <SortableTh label="Precio lista" sortKey="precio_lista" sortConfig={detSort} onSort={sortDet} align="right" />
+                      <SortableTh label="Precio aplicado" sortKey="precio_aplicado" sortConfig={detSort} onSort={sortDet} align="right" />
+                      <SortableTh label="Descuento" sortKey="descuento" sortConfig={detSort} onSort={sortDet} align="right" />
+                      <SortableTh label="Tipo" sortKey="tipo_descuento" sortConfig={detSort} onSort={sortDet} />
+                      <SortableTh label="Importe" sortKey="total" sortConfig={detSort} onSort={sortDet} align="right" />
                     </tr>
                   </thead>
                   <tbody>
-                    {data.detalle_historico.length === 0 ? (
+                    {sortedDetalle.length === 0 ? (
                       <tr>
                         <td colSpan={13}>No hay líneas de factura registradas en este período.</td>
                       </tr>
                     ) : (
-                      data.detalle_historico.map((d, idx) => (
+                      sortedDetalle.map((d, idx) => (
                         <tr key={`${d.factura}-${idx}`}>
                           <td>{d.fecha}</td>
                           <td className="code-mono">{d.factura}</td>

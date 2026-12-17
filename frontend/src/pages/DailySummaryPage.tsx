@@ -5,6 +5,7 @@ import { ApiError, api, downloadAuthorized } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { DENOMINACIONES, type DesgloseBilletes } from "../components/BillDenominationInputs.tsx"
 import { ExportBar } from "../components/ExportBar.tsx"
+import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
 import { downloadExcel, downloadPdf, type Hoja } from "../export.ts"
 
 type InventarioUbicacion = {
@@ -214,6 +215,22 @@ export function DailySummaryPage() {
   useEffect(() => {
     void loadData()
   }, [loadData])
+
+  const { sortedItems: sortedUbicaciones, sortConfig: ubSort, requestSort: sortUb } = useSortableData(
+    data?.inventario.por_ubicacion ?? [],
+  )
+  const { sortedItems: sortedPuntos, sortConfig: ptoSort, requestSort: sortPto } = useSortableData(
+    data?.finanzas_cajas.por_punto ?? [],
+  )
+  const { sortedItems: sortedRutasDia, sortConfig: rdSort, requestSort: sortRD } = useSortableData(
+    data?.flota_rutas.rutas ?? [],
+  )
+  const { sortedItems: sortedDescVend, sortConfig: dvSort, requestSort: sortDV } = useSortableData(
+    data?.auditoria_descuentos?.por_vendedor ?? [],
+  )
+  const { sortedItems: sortedBitacora, sortConfig: bitSort, requestSort: sortBit } = useSortableData(
+    data?.bitacora ?? [],
+  )
 
   if (!allowed) return <Navigate to="/" replace />
 
@@ -590,23 +607,23 @@ export function DailySummaryPage() {
               <table>
                 <thead>
                   <tr>
-                    <th>Ubicación</th>
-                    <th>Tipo</th>
-                    <th className="num">Inicio del día</th>
-                    <th className="num">+ Entradas</th>
-                    <th className="num">− Ventas</th>
-                    <th className="num">− Mermas</th>
-                    <th className="num">Traslados / Ajustes</th>
-                    <th className="num">= Cierre del día</th>
+                    <SortableTh label="Ubicación" sortKey="nombre" sortConfig={ubSort} onSort={sortUb} />
+                    <SortableTh label="Tipo" sortKey="tipo_label" sortConfig={ubSort} onSort={sortUb} />
+                    <SortableTh label="Inicio del día" sortKey="inicio_dia" sortConfig={ubSort} onSort={sortUb} align="right" />
+                    <SortableTh label="+ Entradas" sortKey="entradas_compras" sortConfig={ubSort} onSort={sortUb} align="right" />
+                    <SortableTh label="− Ventas" sortKey="ventas" sortConfig={ubSort} onSort={sortUb} align="right" />
+                    <SortableTh label="− Mermas" sortKey="mermas" sortConfig={ubSort} onSort={sortUb} align="right" />
+                    <SortableTh label="Traslados / Ajustes" sortKey="traslados_ajustes" sortConfig={ubSort} onSort={sortUb} align="right" />
+                    <SortableTh label="= Cierre del día" sortKey="cierre_dia" sortConfig={ubSort} onSort={sortUb} align="right" />
                   </tr>
                 </thead>
                 <tbody>
-                  {inv.por_ubicacion.length === 0 ? (
+                  {sortedUbicaciones.length === 0 ? (
                     <tr>
                       <td colSpan={8}>No hay ubicaciones activas registradas.</td>
                     </tr>
                   ) : (
-                    inv.por_ubicacion.map((u) => (
+                    sortedUbicaciones.map((u) => (
                       <tr key={u.ubicacion_id}>
                         <td>
                           <strong>{u.nombre}</strong> <span className="code-mono">{u.codigo}</span>
@@ -671,20 +688,20 @@ export function DailySummaryPage() {
               <table>
                 <thead>
                   <tr>
-                    <th>Punto de Venta</th>
-                    <th>Estado</th>
-                    <th className="num">Inicial</th>
-                    <th className="num">Contado</th>
-                    <th className="num">Transfer.</th>
-                    <th className="num">Cobros CxC</th>
-                    <th className="num">Egresos</th>
-                    <th className="num">Esperado</th>
-                    <th className="num">Contado (Arqueo)</th>
+                    <SortableTh label="Punto de Venta" sortKey="punto_nombre" sortConfig={ptoSort} onSort={sortPto} />
+                    <SortableTh label="Estado" sortKey="estado" sortConfig={ptoSort} onSort={sortPto} />
+                    <SortableTh label="Inicial" sortKey="efectivo_inicial" sortConfig={ptoSort} onSort={sortPto} align="right" />
+                    <SortableTh label="Contado" sortKey="ventas_contado" sortConfig={ptoSort} onSort={sortPto} align="right" />
+                    <SortableTh label="Transfer." sortKey="transferencias_recibidas" sortConfig={ptoSort} onSort={sortPto} align="right" />
+                    <SortableTh label="Cobros CxC" sortKey="cobros_cxc" sortConfig={ptoSort} onSort={sortPto} align="right" />
+                    <SortableTh label="Egresos" sortKey="egresos" sortConfig={ptoSort} onSort={sortPto} align="right" />
+                    <SortableTh label="Esperado" sortKey="efectivo_esperado" sortConfig={ptoSort} onSort={sortPto} align="right" />
+                    <SortableTh label="Contado (Arqueo)" sortKey="efectivo_contado" sortConfig={ptoSort} onSort={sortPto} align="right" />
                     <th>Desglose final de billetes</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {fin.por_punto.map((p) => (
+                  {sortedPuntos.map((p) => (
                     <tr key={p.punto_id}>
                       <td>
                         <strong>{p.punto_nombre}</strong>
@@ -781,24 +798,24 @@ export function DailySummaryPage() {
               <table>
                 <thead>
                   <tr>
-                    <th>Vehículo</th>
-                    <th>Vendedor</th>
-                    <th>Ruta</th>
-                    <th>Estado</th>
-                    <th className="num">Cargado</th>
-                    <th className="num">Retorno bueno</th>
-                    <th className="num">Dañado</th>
-                    <th>Liquidación</th>
-                    <th className="num">Diferencia (L)</th>
+                    <SortableTh label="Vehículo" sortKey="vehiculo" sortConfig={rdSort} onSort={sortRD} />
+                    <SortableTh label="Vendedor" sortKey="vendedor" sortConfig={rdSort} onSort={sortRD} />
+                    <SortableTh label="Ruta" sortKey="ruta" sortConfig={rdSort} onSort={sortRD} />
+                    <SortableTh label="Estado" sortKey="estado" sortConfig={rdSort} onSort={sortRD} />
+                    <SortableTh label="Cargado" sortKey="cantidad_cargada" sortConfig={rdSort} onSort={sortRD} align="right" />
+                    <SortableTh label="Retorno bueno" sortKey="retornado_bueno" sortConfig={rdSort} onSort={sortRD} align="right" />
+                    <SortableTh label="Dañado" sortKey="danado" sortConfig={rdSort} onSort={sortRD} align="right" />
+                    <SortableTh label="Liquidación" sortKey="liquidacion_estado" sortConfig={rdSort} onSort={sortRD} />
+                    <SortableTh label="Diferencia (L)" sortKey="diferencia_monetaria" sortConfig={rdSort} onSort={sortRD} align="right" />
                   </tr>
                 </thead>
                 <tbody>
-                  {flo.rutas.length === 0 ? (
+                  {sortedRutasDia.length === 0 ? (
                     <tr>
                       <td colSpan={9}>No hubo rutas ni cargas registradas en esta fecha.</td>
                     </tr>
                   ) : (
-                    flo.rutas.map((r) => (
+                    sortedRutasDia.map((r) => (
                       <tr key={r.carga_id}>
                         <td>
                           <strong>{r.vehiculo}</strong>
@@ -858,18 +875,18 @@ export function DailySummaryPage() {
                 <table>
                   <thead>
                     <tr>
-                      <th>Vendedor</th>
-                      <th className="num">Facturas</th>
-                      <th className="num">Venta Lista</th>
-                      <th className="num">Venta Real</th>
-                      <th className="num">Desc. Especial</th>
-                      <th className="num">Desc. Manual</th>
-                      <th className="num">Descuento Total</th>
-                      <th className="num">% Desc.</th>
+                      <SortableTh label="Vendedor" sortKey="vendedor" sortConfig={dvSort} onSort={sortDV} />
+                      <SortableTh label="Facturas" sortKey="facturas" sortConfig={dvSort} onSort={sortDV} align="right" />
+                      <SortableTh label="Venta Lista" sortKey="venta_lista" sortConfig={dvSort} onSort={sortDV} align="right" />
+                      <SortableTh label="Venta Real" sortKey="venta_real" sortConfig={dvSort} onSort={sortDV} align="right" />
+                      <SortableTh label="Desc. Especial" sortKey="descuento_especial" sortConfig={dvSort} onSort={sortDV} align="right" />
+                      <SortableTh label="Desc. Manual" sortKey="descuento_manual" sortConfig={dvSort} onSort={sortDV} align="right" />
+                      <SortableTh label="Descuento Total" sortKey="descuento_total" sortConfig={dvSort} onSort={sortDV} align="right" />
+                      <SortableTh label="% Desc." sortKey="porcentaje_descuento" sortConfig={dvSort} onSort={sortDV} align="right" />
                     </tr>
                   </thead>
                   <tbody>
-                    {data.auditoria_descuentos.por_vendedor.length === 0 ? (
+                    {sortedDescVend.length === 0 ? (
                       <tr>
                         <td colSpan={8} className="muted">
                           No hay ventas registradas para auditar en esta fecha.
@@ -877,7 +894,7 @@ export function DailySummaryPage() {
                       </tr>
                     ) : (
                       <>
-                        {data.auditoria_descuentos.por_vendedor.map((v) => (
+                        {sortedDescVend.map((v) => (
                           <tr key={v.vendedor_id}>
                             <td>
                               <strong>{v.vendedor}</strong>
@@ -936,23 +953,23 @@ export function DailySummaryPage() {
               <table>
                 <thead>
                   <tr>
-                    <th>Hora</th>
-                    <th>Módulo</th>
-                    <th>Operación</th>
-                    <th>Usuario</th>
-                    <th>Ubicación</th>
-                    <th>Referencia</th>
-                    <th>Detalle</th>
-                    <th className="num">Monto</th>
+                    <SortableTh label="Hora" sortKey="hora" sortConfig={bitSort} onSort={sortBit} />
+                    <SortableTh label="Módulo" sortKey="modulo" sortConfig={bitSort} onSort={sortBit} />
+                    <SortableTh label="Operación" sortKey="accion" sortConfig={bitSort} onSort={sortBit} />
+                    <SortableTh label="Usuario" sortKey="usuario" sortConfig={bitSort} onSort={sortBit} />
+                    <SortableTh label="Ubicación" sortKey="ubicacion" sortConfig={bitSort} onSort={sortBit} />
+                    <SortableTh label="Referencia" sortKey="referencia" sortConfig={bitSort} onSort={sortBit} />
+                    <SortableTh label="Detalle" sortKey="detalle" sortConfig={bitSort} onSort={sortBit} />
+                    <SortableTh label="Monto" sortKey="monto" sortConfig={bitSort} onSort={sortBit} align="right" />
                   </tr>
                 </thead>
                 <tbody>
-                  {data.bitacora.length === 0 ? (
+                  {sortedBitacora.length === 0 ? (
                     <tr>
                       <td colSpan={8}>No se registraron movimientos operativos en esta fecha.</td>
                     </tr>
                   ) : (
-                    data.bitacora.map((b, idx) => (
+                    sortedBitacora.map((b, idx) => (
                       <tr key={`${b.timestamp}-${idx}`}>
                         <td className="code-mono">{b.hora}</td>
                         <td>

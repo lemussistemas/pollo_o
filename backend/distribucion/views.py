@@ -1,6 +1,7 @@
 from decimal import Decimal
 
-from django.db.models import Q, Sum
+from django.contrib.auth import get_user_model
+from django.db.models import ProtectedError, Q, Sum
 from django.shortcuts import get_object_or_404
 from django.utils.text import slugify
 from rest_framework import status
@@ -14,13 +15,27 @@ from accounts.permissions import require_access
 from bodega.services import StockError, exigir_bodega_abierta
 from clientes.models import PuntoVenta
 
-from .models import Carga, EstadoCarga, Ruta, SolicitudCarga, Vehiculo
-from .serializers import CargaSerializer, CargaWriteSerializer, LineaWriteSerializer, VehiculoAssignSerializer, VehiculoSerializer
+from .models import Carga, EstadoCarga, Ruta, SolicitudCarga, TipoVehiculo, Vehiculo
+from .serializers import (
+    CargaSerializer,
+    CargaWriteSerializer,
+    LineaWriteSerializer,
+    VehiculoAssignSerializer,
+    VehiculoCreateSerializer,
+    VehiculoSerializer,
+    tipo_vehiculo_label,
+    vehiculo_tiene_historial,
+)
 from .services import agregar_linea, despachar, regresar
 
 
 def puede_operar(user):
     return user.has_access("distribucion.carga", "operate")
+
+
+def _es_admin_o_gerencia(user):
+    role_code = getattr(getattr(user, "role", None), "code", "")
+    return bool(user.is_superuser or role_code in {"admin", "gerencia"})
 
 
 def vehiculos_para(user):
@@ -47,16 +62,33 @@ class VehiculoListView(APIView):
 
     def get(self, request):
         vehicles = VehiculoSerializer(vehiculos_para(request.user), many=True).data
-        payload = {"vehiculos": vehicles}
+        payload = {
+            "vehiculos": vehicles,
+            "tipos_vehiculo": [{"code": c, "name": l} for c, l in TipoVehiculo.choices],
+        }
         if puede_operar(request.user):
-            from django.contrib.auth import get_user_model
-
             User = get_user_model()
             payload["vendedores"] = [
                 {"id": seller.id, "full_name": seller.get_full_name().strip() or seller.username}
                 for seller in User.objects.filter(role__code="vendedor", is_active=True).order_by("first_name", "username")
             ]
         return Response(payload)
+
+    def post(self, request):
+        if not _es_admin_o_gerencia(request.user):
+            raise PermissionDenied("Solo administración o gerencia puede agregar vehículos a la flota.")
+        write = VehiculoCreateSerializer(data=request.data)
+        write.is_valid(raise_exception=True)
+        vehicle = write.save()
+        registrar_auditoria(
+            usuario=request.user,
+            modulo="DISTRIBUCION",
+            accion="VEHICULO_CREADO",
+            detalle=f"Vehículo creado: {vehicle.nombre} ({tipo_vehiculo_label(vehicle.tipo)}).",
+            referencia=f"VEHICULO-{vehicle.id}",
+            origen="WEB",
+        )
+        return Response(VehiculoSerializer(vehicle).data, status=status.HTTP_201_CREATED)
 
 
 class VehiculoDetailView(APIView):
@@ -69,6 +101,62 @@ class VehiculoDetailView(APIView):
         write.save()
         vehicle = vehiculos_para(request.user).get(pk=vehicle.pk)
         return Response(VehiculoSerializer(vehicle).data)
+
+    def delete(self, request, pk):
+        if not _es_admin_o_gerencia(request.user):
+            raise PermissionDenied("Solo administración o gerencia puede quitar vehículos de la flota.")
+        vehicle = get_object_or_404(Vehiculo.objects.all(), pk=pk)
+        nombre = vehicle.nombre
+        User = get_user_model()
+        User.objects.filter(vehiculo_asignado=vehicle).update(vehiculo_asignado=None)
+
+        def _baja_logica():
+            vehicle.activo = False
+            vehicle.vendedor = None
+            vehicle.save(update_fields=["activo", "vendedor"])
+            registrar_auditoria(
+                usuario=request.user,
+                modulo="DISTRIBUCION",
+                accion="VEHICULO_BAJA_LOGICA",
+                detalle=f"Baja lógica de vehículo con historial: {nombre}.",
+                referencia=f"VEHICULO-{vehicle.id}",
+                origen="WEB",
+            )
+            return Response(
+                {
+                    "id": vehicle.id,
+                    "eliminado_fisicamente": False,
+                    "activo": False,
+                    "detail": f"{nombre} tiene historial operativo; se dio de baja lógica y quedó oculto de la flota activa.",
+                },
+                status=status.HTTP_200_OK,
+            )
+
+        if vehiculo_tiene_historial(vehicle):
+            return _baja_logica()
+
+        try:
+            vehicle.delete()
+        except ProtectedError:
+            return _baja_logica()
+
+        registrar_auditoria(
+            usuario=request.user,
+            modulo="DISTRIBUCION",
+            accion="VEHICULO_ELIMINADO",
+            detalle=f"Vehículo eliminado permanentemente: {nombre}.",
+            referencia=f"VEHICULO-{pk}",
+            origen="WEB",
+        )
+        return Response(
+            {
+                "id": pk,
+                "eliminado_fisicamente": True,
+                "activo": False,
+                "detail": f"{nombre} fue eliminado permanentemente de la flota.",
+            },
+            status=status.HTTP_200_OK,
+        )
 
 
 class CargaListCreateView(APIView):
@@ -619,7 +707,10 @@ class ChequeosResumenView(APIView):
                     "id": v.id,
                     "codigo": v.codigo,
                     "nombre": v.nombre,
-                    "tipo_label": v.get_tipo_display(),
+                    "tipo": v.tipo,
+                    "tipo_label": tipo_vehiculo_label(v.tipo),
+                    "placa": v.placa,
+                    "tiene_historial": vehiculo_tiene_historial(v),
                     "ruta_predeterminada": v.ruta_predeterminada,
                     "ruta_predeterminada_label": ruta_label_map.get(v.ruta_predeterminada, v.ruta_predeterminada or "Sin ruta"),
                     "ruta_autorizada": st["ruta_autorizada"],

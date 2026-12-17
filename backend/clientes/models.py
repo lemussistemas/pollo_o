@@ -175,6 +175,14 @@ class TomaFisica(models.TextChoices):
 
 
 class AsignacionEquipo(models.Model):
+    cliente = models.ForeignKey(
+        Cliente,
+        verbose_name="cliente vinculado",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="equipos_asignados",
+    )
     sku = models.CharField("SKU", max_length=32, unique=True)
     serie = models.CharField("serie", max_length=40, blank=True)
     descripcion = models.CharField("descripción", max_length=160)

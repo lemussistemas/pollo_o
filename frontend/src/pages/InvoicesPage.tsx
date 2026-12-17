@@ -15,6 +15,7 @@ import { CheckoutModal } from "../components/CheckoutModal.tsx"
 import { InvoiceSheet, type Documento } from "../components/InvoiceSheet.tsx"
 import { AnularCompensarModal, type AnularCompensarPayload } from "../components/AnularCompensarModal.tsx"
 import { DevolucionClientePanel } from "../components/DevolucionClientePanel.tsx"
+import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
 
 type Punto = { id: number; code: string; name: string }
 
@@ -302,6 +303,16 @@ export function InvoicesPage() {
     )
     void loadReabastecimientos().catch(() => {})
   }, [allowed, tab, loadDia, loadReabastecimientos])
+
+  const { sortedItems: sortedFacturas, sortConfig: facSort, requestSort: sortFac } = useSortableData(
+    historico?.facturas ?? [],
+    {
+      factura: (f) => (f.numero ? `${f.serie}-${f.numero}` : f.codigo),
+      punto: (f) => f.punto?.name || "",
+      condicion: (f) => f.condicion || f.forma_pago || "",
+      estado: (f) => f.estado || "",
+    },
+  )
 
   if (!allowed) return <Navigate to="/" replace />
 
@@ -791,23 +802,23 @@ export function InvoicesPage() {
                 <thead>
                   <tr>
                     <th>#</th>
-                    <th>Factura</th>
-                    <th>Fecha</th>
-                    <th>Dónde se facturó</th>
-                    <th>Cliente</th>
-                    <th>Condición / Pago</th>
-                    <th className="num">Total</th>
-                    <th>Estado</th>
+                    <SortableTh label="Factura" sortKey="factura" sortConfig={facSort} onSort={sortFac} />
+                    <SortableTh label="Fecha" sortKey="fecha" sortConfig={facSort} onSort={sortFac} />
+                    <SortableTh label="Dónde se facturó" sortKey="punto" sortConfig={facSort} onSort={sortFac} />
+                    <SortableTh label="Cliente" sortKey="cliente_nombre" sortConfig={facSort} onSort={sortFac} />
+                    <SortableTh label="Condición / Pago" sortKey="condicion" sortConfig={facSort} onSort={sortFac} />
+                    <SortableTh label="Total" sortKey="total" sortConfig={facSort} onSort={sortFac} align="right" />
+                    <SortableTh label="Estado" sortKey="estado" sortConfig={facSort} onSort={sortFac} />
                     <th>Acción</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {!historico || historico.facturas.length === 0 ? (
+                  {!historico || sortedFacturas.length === 0 ? (
                     <tr>
                       <td colSpan={9}>No hay facturas registradas todavía.</td>
                     </tr>
                   ) : (
-                    (historico.facturas ?? []).map((fac, idx) => (
+                    sortedFacturas.map((fac, idx) => (
                       <tr key={fac.id}>
                         <td className="muted">{idx + 1}</td>
                         <td className="code-mono">

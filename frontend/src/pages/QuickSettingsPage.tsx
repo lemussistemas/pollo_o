@@ -4,6 +4,8 @@ import { Navigate } from "react-router-dom"
 
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import { Modal } from "../components/Modal.tsx"
+import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
 
 type PuntoAdmin = {
   id: number
@@ -47,7 +49,9 @@ type FlotaVehiculo = {
   id: number
   codigo: string
   nombre: string
+  tipo?: string
   tipo_label: string
+  placa?: string
   vendedor_nombre: string
   disponible: boolean
   en_mantenimiento: boolean
@@ -55,7 +59,11 @@ type FlotaVehiculo = {
   estado_flota: string
   estado_flota_label: string
   estado_color: string
+  tiene_historial?: boolean
 }
+
+type VendedorOpt = { id: number; full_name: string }
+type TipoVehiculoOpt = { code: string; name: string }
 
 type SettingsTab = "puntos" | "rutas_zonas" | "proveedores" | "flota"
 
@@ -142,6 +150,22 @@ export function QuickSettingsPage() {
   // Flota
   const [flota, setFlota] = useState<FlotaVehiculo[]>([])
   const [mantMotivoDraft, setMantMotivoDraft] = useState<Record<number, string>>({})
+  const [vendedoresFlota, setVendedoresFlota] = useState<VendedorOpt[]>([])
+  const [tiposVehiculo, setTiposVehiculo] = useState<TipoVehiculoOpt[]>([
+    { code: "camion", name: "Camión" },
+    { code: "montacargas", name: "Montacargas" },
+    { code: "motocarga", name: "Motocarga" },
+    { code: "pickup", name: "Pick-up" },
+    { code: "panel", name: "Panel" },
+    { code: "otro", name: "Otro" },
+  ])
+  const [showAddVehModal, setShowAddVehModal] = useState(false)
+  const [vehNombre, setVehNombre] = useState("")
+  const [vehTipo, setVehTipo] = useState("camion")
+  const [vehTipoCustom, setVehTipoCustom] = useState("")
+  const [vehPlaca, setVehPlaca] = useState("")
+  const [vehVendedorId, setVehVendedorId] = useState("")
+  const [vehToDelete, setVehToDelete] = useState<FlotaVehiculo | null>(null)
 
   // App Vendedores (Android)
   const [minVersionCode, setMinVersionCode] = useState("1")
@@ -159,12 +183,13 @@ export function QuickSettingsPage() {
 
   const loadAll = useCallback(async () => {
     if (!isGerencia) return
-    const [pRes, rRes, zRes, provRes, flotaRes, appVerRes] = await Promise.all([
+    const [pRes, rRes, zRes, provRes, flotaRes, vehRes, appVerRes] = await Promise.all([
       api<{ puntos: PuntoAdmin[] }>("/api/clientes/puntos/"),
       api<RutaAdmin[]>("/api/distribucion/rutas/?incluir_inactivas=1"),
       api<{ zonas: ZonaAdmin[] }>("/api/clientes/zonas/"),
       api<{ proveedores: ProveedorAdmin[] }>("/api/proveedores/"),
       api<{ flota: FlotaVehiculo[] }>("/api/distribucion/chequeos/"),
+      api<{ vendedores?: VendedorOpt[]; tipos_vehiculo?: TipoVehiculoOpt[] }>("/api/distribucion/vehiculos/"),
       api<AppVersionConfig>("/api/app-version/"),
     ])
     setPuntos(pRes.puntos)
@@ -177,6 +202,8 @@ export function QuickSettingsPage() {
     }
     setProvDiasDraft(diasMap)
     setFlota(flotaRes.flota)
+    if (vehRes.vendedores) setVendedoresFlota(vehRes.vendedores)
+    if (vehRes.tipos_vehiculo && vehRes.tipos_vehiculo.length > 0) setTiposVehiculo(vehRes.tipos_vehiculo)
     setMinVersionCode(String(appVerRes.min_version_code ?? 1))
     setLatestVersionName(appVerRes.latest_version_name || "1.0.0")
     setDownloadUrl(appVerRes.download_url || DEFAULT_APK_URL)
@@ -212,6 +239,23 @@ export function QuickSettingsPage() {
     })
     void checkGithubLatest()
   }, [loadAll, checkGithubLatest])
+
+  const { sortedItems: sortedPuntos, sortConfig: ptoSort, requestSort: sortPto } = useSortableData(puntos, {
+    estado: (p) => (p.activo ? "Activo" : "Inactivo"),
+    historial: (p) => (p.tiene_historial ? "Con movimientos" : "Sin uso"),
+  })
+  const { sortedItems: sortedRutas, sortConfig: rutSort, requestSort: sortRut } = useSortableData(rutas, {
+    estado: (r) => (r.activa ? "Activa" : "Inactiva"),
+  })
+  const { sortedItems: sortedZonas, sortConfig: zonSort, requestSort: sortZon } = useSortableData(zonas, {
+    estado: (z) => (z.activa ? "Activa" : "Inactiva"),
+  })
+  const { sortedItems: sortedProveedores, sortConfig: provSort, requestSort: sortProv } = useSortableData(proveedores, {
+    condicion: (p) => p.condicion_label || p.condicion_pago || "",
+  })
+  const { sortedItems: sortedFlota, sortConfig: floSort, requestSort: sortFlo } = useSortableData(flota, {
+    motivo: (v) => v.motivo_mantenimiento || "",
+  })
 
   if (!isGerencia) {
     return <Navigate to="/" replace />
@@ -518,6 +562,57 @@ export function QuickSettingsPage() {
     }
   }
 
+  async function onAddVehiculo(e: FormEvent) {
+    e.preventDefault()
+    if (!vehNombre.trim()) return
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      const created = await api<{ nombre: string }>("/api/distribucion/vehiculos/", {
+        method: "POST",
+        body: JSON.stringify({
+          nombre: vehNombre.trim(),
+          tipo: vehTipo,
+          tipo_personalizado: vehTipo === "otro" ? vehTipoCustom.trim() : "",
+          placa: vehPlaca.trim(),
+          vendedor_id: vehVendedorId ? Number(vehVendedorId) : null,
+        }),
+      })
+      setShowAddVehModal(false)
+      setVehNombre("")
+      setVehTipo("camion")
+      setVehTipoCustom("")
+      setVehPlaca("")
+      setVehVendedorId("")
+      setSuccess(`Vehículo "${created.nombre}" agregado a la flota.`)
+      await loadAll()
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo agregar el vehículo.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function onConfirmDeleteVehiculo() {
+    if (!vehToDelete) return
+    setSaving(true)
+    setError("")
+    setSuccess("")
+    try {
+      const res = await api<{ detail: string }>(`/api/distribucion/vehiculos/${vehToDelete.id}/`, {
+        method: "DELETE",
+      })
+      setVehToDelete(null)
+      setSuccess(res.detail || "Vehículo quitado de la flota.")
+      await loadAll()
+    } catch (cause: unknown) {
+      setError(cause instanceof ApiError ? cause.message : "No se pudo quitar el vehículo.")
+    } finally {
+      setSaving(false)
+    }
+  }
+
   // --- App Vendedores (Android) ---
   async function onSaveAppVersion(e: FormEvent) {
     e.preventDefault()
@@ -670,15 +765,15 @@ export function QuickSettingsPage() {
             <table>
               <thead>
                 <tr>
-                  <th>Nombre</th>
-                  <th>Código</th>
-                  <th>Estado</th>
-                  <th>Historial</th>
+                  <SortableTh label="Nombre" sortKey="name" sortConfig={ptoSort} onSort={sortPto} />
+                  <SortableTh label="Código" sortKey="code" sortConfig={ptoSort} onSort={sortPto} />
+                  <SortableTh label="Estado" sortKey="estado" sortConfig={ptoSort} onSort={sortPto} />
+                  <SortableTh label="Historial" sortKey="historial" sortConfig={ptoSort} onSort={sortPto} />
                   <th>Acciones</th>
                 </tr>
               </thead>
               <tbody>
-                {puntos.map((p) => (
+                {sortedPuntos.map((p) => (
                   <tr key={p.id} style={p.activo ? undefined : { opacity: 0.6 }}>
                     <td>
                       {editPuntoId === p.id ? (
@@ -779,13 +874,13 @@ export function QuickSettingsPage() {
               <table>
                 <thead>
                   <tr>
-                    <th>Ruta</th>
-                    <th>Estado</th>
+                    <SortableTh label="Ruta" sortKey="nombre" sortConfig={rutSort} onSort={sortRut} />
+                    <SortableTh label="Estado" sortKey="estado" sortConfig={rutSort} onSort={sortRut} />
                     <th>Acciones</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {rutas.map((r) => (
+                  {sortedRutas.map((r) => (
                     <tr key={r.id} style={r.activa ? undefined : { opacity: 0.6 }}>
                       <td>
                         {editRutaId === r.id ? (
@@ -885,13 +980,13 @@ export function QuickSettingsPage() {
               <table>
                 <thead>
                   <tr>
-                    <th>Zona</th>
-                    <th>Estado</th>
+                    <SortableTh label="Zona" sortKey="nombre" sortConfig={zonSort} onSort={sortZon} />
+                    <SortableTh label="Estado" sortKey="estado" sortConfig={zonSort} onSort={sortZon} />
                     <th>Acciones</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {zonas.map((z) => (
+                  {sortedZonas.map((z) => (
                     <tr key={z.id} style={z.activa ? undefined : { opacity: 0.6 }}>
                       <td>
                         {editZonaId === z.id ? (
@@ -967,19 +1062,19 @@ export function QuickSettingsPage() {
             <table>
               <thead>
                 <tr>
-                  <th>Proveedor</th>
-                  <th>RTN / Contacto</th>
-                  <th>Condición rápida</th>
-                  <th>Días de crédito</th>
+                  <SortableTh label="Proveedor" sortKey="nombre" sortConfig={provSort} onSort={sortProv} />
+                  <SortableTh label="RTN / Contacto" sortKey="rtn" sortConfig={provSort} onSort={sortProv} />
+                  <SortableTh label="Condición rápida" sortKey="condicion" sortConfig={provSort} onSort={sortProv} />
+                  <SortableTh label="Días de crédito" sortKey="dias_credito" sortConfig={provSort} onSort={sortProv} />
                 </tr>
               </thead>
               <tbody>
-                {proveedores.length === 0 ? (
+                {sortedProveedores.length === 0 ? (
                   <tr>
                     <td colSpan={4}>Sin proveedores registrados.</td>
                   </tr>
                 ) : (
-                  proveedores.map((p) => {
+                  sortedProveedores.map((p) => {
                     const isContado = p.condicion_pago === "contado"
                     return (
                       <tr key={p.id}>
@@ -1054,34 +1149,50 @@ export function QuickSettingsPage() {
 
       {tab === "flota" ? (
         <section className="panel stack">
-          <div>
-            <h2>Flota · Estado rápido</h2>
-            <p className="perm-help">
-              Alterna rápidamente entre Disponible y En mantenimiento, o restablece un bloqueo operativo.
-            </p>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "1rem", flexWrap: "wrap" }}>
+            <div>
+              <h2>Flota · Estado rápido</h2>
+              <p className="perm-help" style={{ marginBottom: 0 }}>
+                Agrega o quita vehículos (camiones, montacargas, etc.), alterna entre Disponible y En mantenimiento, o restablece un bloqueo operativo.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="button"
+              onClick={() => {
+                setError("")
+                setSuccess("")
+                setShowAddVehModal(true)
+              }}
+            >
+              + Agregar vehículo
+            </button>
           </div>
           <div className="table-scroll">
             <table>
               <thead>
                 <tr>
-                  <th>Vehículo</th>
-                  <th>Vendedor</th>
-                  <th>Estado actual</th>
-                  <th>Motivo mantenimiento</th>
+                  <SortableTh label="Vehículo" sortKey="nombre" sortConfig={floSort} onSort={sortFlo} />
+                  <SortableTh label="Vendedor" sortKey="vendedor_nombre" sortConfig={floSort} onSort={sortFlo} />
+                  <SortableTh label="Estado actual" sortKey="estado_flota_label" sortConfig={floSort} onSort={sortFlo} />
+                  <SortableTh label="Motivo mantenimiento" sortKey="motivo" sortConfig={floSort} onSort={sortFlo} />
                   <th>Acción rápida</th>
                 </tr>
               </thead>
               <tbody>
-                {flota.length === 0 ? (
+                {sortedFlota.length === 0 ? (
                   <tr>
                     <td colSpan={5}>No hay vehículos registrados.</td>
                   </tr>
                 ) : (
-                  flota.map((v) => (
+                  sortedFlota.map((v) => (
                     <tr key={v.id}>
                       <td>
                         <strong>{v.nombre}</strong>
-                        <div className="perm-help">{v.tipo_label}</div>
+                        <div className="perm-help">
+                          {v.tipo_label}
+                          {v.placa ? ` · Placa ${v.placa}` : ""}
+                        </div>
                       </td>
                       <td>{v.vendedor_nombre}</td>
                       <td>
@@ -1121,6 +1232,15 @@ export function QuickSettingsPage() {
                               Restablecer bloqueo
                             </button>
                           ) : null}
+                          <button
+                            type="button"
+                            className="button button-quiet"
+                            style={{ color: "#b91c1c" }}
+                            disabled={saving}
+                            onClick={() => setVehToDelete(v)}
+                          >
+                            Quitar
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -1129,6 +1249,120 @@ export function QuickSettingsPage() {
               </tbody>
             </table>
           </div>
+
+          <Modal
+            open={showAddVehModal}
+            onClose={() => setShowAddVehModal(false)}
+            title="Agregar vehículo a la flota"
+          >
+            <form className="stack" onSubmit={onAddVehiculo}>
+              <label>
+                Nombre del vehículo *
+                <input
+                  value={vehNombre}
+                  onChange={(e) => setVehNombre(e.target.value)}
+                  placeholder="Ej. Camión 4, Montacargas Bodega…"
+                  required
+                />
+              </label>
+              <label>
+                Tipo de vehículo
+                <select value={vehTipo} onChange={(e) => setVehTipo(e.target.value)}>
+                  {tiposVehiculo.map((t) => (
+                    <option key={t.code} value={t.code}>
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {vehTipo === "otro" ? (
+                <label>
+                  Especificar tipo (opcional)
+                  <input
+                    value={vehTipoCustom}
+                    onChange={(e) => setVehTipoCustom(e.target.value)}
+                    placeholder="Ej. Furgoneta, Grúa, Triciclo…"
+                  />
+                </label>
+              ) : null}
+              <label>
+                Placa / Identificador (opcional)
+                <input
+                  value={vehPlaca}
+                  onChange={(e) => setVehPlaca(e.target.value)}
+                  placeholder="Ej. HAA-1234"
+                />
+              </label>
+              <label>
+                Vendedor asignado (opcional)
+                <select value={vehVendedorId} onChange={(e) => setVehVendedorId(e.target.value)}>
+                  <option value="">Sin vendedor asignado</option>
+                  {vendedoresFlota.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.full_name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="actions">
+                <button type="submit" className="button" disabled={saving || !vehNombre.trim()}>
+                  {saving ? "Guardando…" : "Guardar vehículo"}
+                </button>
+                <button
+                  type="button"
+                  className="button button-quiet"
+                  onClick={() => setShowAddVehModal(false)}
+                >
+                  Cancelar
+                </button>
+              </div>
+            </form>
+          </Modal>
+
+          <Modal
+            open={vehToDelete !== null}
+            onClose={() => setVehToDelete(null)}
+            title={vehToDelete ? `Quitar vehículo · ${vehToDelete.nombre}` : "Quitar vehículo"}
+          >
+            {vehToDelete ? (
+              <div className="stack">
+                {vehToDelete.tiene_historial ? (
+                  <p className="warning-banner" style={{ margin: 0 }}>
+                    <strong>{vehToDelete.nombre}</strong> ya tiene historial operativo (rutas, cargas, facturas o mantenimientos).
+                    Para proteger la contabilidad y los registros históricos, se dará de <strong>baja lógica</strong> y quedará oculto de la flota activa y de nuevos despachos.
+                  </p>
+                ) : (
+                  <p style={{ margin: 0 }}>
+                    <strong>{vehToDelete.nombre}</strong> no tiene historial operativo registrado, por lo que se{" "}
+                    <strong>eliminará permanentemente</strong> de la flota. ¿Deseas continuar?
+                  </p>
+                )}
+                <div className="actions">
+                  <button
+                    type="button"
+                    className="button"
+                    style={{ background: "#b91c1c", borderColor: "#b91c1c" }}
+                    disabled={saving}
+                    onClick={() => void onConfirmDeleteVehiculo()}
+                  >
+                    {saving
+                      ? "Procesando…"
+                      : vehToDelete.tiene_historial
+                        ? "Confirmar baja lógica"
+                        : "Eliminar permanentemente"}
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-quiet"
+                    disabled={saving}
+                    onClick={() => setVehToDelete(null)}
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </Modal>
         </section>
       ) : null}
 

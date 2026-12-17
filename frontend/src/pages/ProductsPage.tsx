@@ -5,6 +5,7 @@ import { Navigate } from "react-router-dom"
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { Modal } from "../components/Modal.tsx"
+import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
 import type { Categoria, Paginated, Producto } from "../types.ts"
 
 type NivelPrecio = {
@@ -205,6 +206,35 @@ export function ProductsPage() {
       setError(e instanceof ApiError ? e.message : "No se pudo cargar el catálogo."),
     )
   }, [allowed, loadProducts])
+
+  const {
+    sortedItems: sortedProducts,
+    sortConfig: prodSort,
+    requestSort: sortProducts,
+  } = useSortableData(pageData?.results ?? [], {
+    categoria: (p) => p.categoria_nombre || p.categoria_sugerida_nombre || "",
+    estado: (p) => (p.activo ? "Activo" : "Inactivo"),
+  })
+
+  const {
+    sortedItems: sortedCategorias,
+    sortConfig: catSort,
+    requestSort: sortCategorias,
+  } = useSortableData(opciones?.categorias ?? [], {
+    estado: (c) => (c.pendiente_revision ? "Pendiente" : c.activa ? "Activa" : "Inactiva"),
+  })
+
+  const {
+    sortedItems: sortedNiveles,
+    sortConfig: tierSort,
+    requestSort: sortNiveles,
+  } = useSortableData(opciones?.niveles_precio ?? [])
+
+  const {
+    sortedItems: sortedPricing,
+    sortConfig: pricingSort,
+    requestSort: sortPricing,
+  } = useSortableData(pricingProduct?.precios ?? [])
 
   if (!allowed) return <Navigate to="/" replace />
 
@@ -1134,18 +1164,18 @@ export function ProductsPage() {
                 <table>
                   <thead>
                     <tr>
-                      <th>Cliente</th>
-                      <th className="num">Precio</th>
+                      <SortableTh label="Cliente" sortKey="cliente_nombre" sortConfig={pricingSort} onSort={sortPricing} />
+                      <SortableTh label="Precio" sortKey="precio" sortConfig={pricingSort} onSort={sortPricing} align="right" />
                       {canPrice ? <th>Acción</th> : null}
                     </tr>
                   </thead>
                   <tbody>
-                    {pricingProduct.precios.length === 0 ? (
+                    {sortedPricing.length === 0 ? (
                       <tr>
                         <td colSpan={canPrice ? 3 : 2}>Sin precios especiales; usa precio de lista ({money(pricingProduct.precio_base)}).</td>
                       </tr>
                     ) : (
-                      pricingProduct.precios.map((pr) => (
+                      sortedPricing.map((pr) => (
                         <tr key={pr.id}>
                           <td>
                             {pr.cliente_codigo} · {pr.cliente_nombre}
@@ -1264,20 +1294,20 @@ export function ProductsPage() {
                 <thead>
                   <tr>
                     <th>#</th>
-                    <th>Código</th>
-                    <th>Descripción</th>
-                    <th>Categoría</th>
-                    <th>UM</th>
-                    <th className="num">Costo</th>
-                    <th className="num">Precio venta</th>
-                    <th className="num">Mín. vendedores</th>
-                    <th className="num">Mínima</th>
-                    <th>Estado</th>
+                    <SortableTh label="Código" sortKey="codigo" sortConfig={prodSort} onSort={sortProducts} />
+                    <SortableTh label="Descripción" sortKey="nombre" sortConfig={prodSort} onSort={sortProducts} />
+                    <SortableTh label="Categoría" sortKey="categoria" sortConfig={prodSort} onSort={sortProducts} />
+                    <SortableTh label="UM" sortKey="unidad_codigo" sortConfig={prodSort} onSort={sortProducts} />
+                    <SortableTh label="Costo" sortKey="costo_referencia" sortConfig={prodSort} onSort={sortProducts} align="right" />
+                    <SortableTh label="Precio venta" sortKey="precio_base" sortConfig={prodSort} onSort={sortProducts} align="right" />
+                    <SortableTh label="Mín. vendedores" sortKey="precio_minimo_vendedor" sortConfig={prodSort} onSort={sortProducts} align="right" />
+                    <SortableTh label="Mínima" sortKey="existencia_minima" sortConfig={prodSort} onSort={sortProducts} align="right" />
+                    <SortableTh label="Estado" sortKey="estado" sortConfig={prodSort} onSort={sortProducts} />
                     <th>Acciones</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {pageData?.results.map((prod, idx) => (
+                  {sortedProducts.map((prod, idx) => (
                     <tr key={prod.id}>
                       <td className="muted">{(page - 1) * 50 + idx + 1}</td>
                       <td className="code-mono">
@@ -1505,16 +1535,16 @@ export function ProductsPage() {
               <table>
                 <thead>
                   <tr>
-                    <th>Categoría</th>
-                    <th>Estado</th>
-                    <th className="num">Confirmados</th>
-                    <th className="num">Sugeridos</th>
-                    <th>Notas</th>
+                    <SortableTh label="Categoría" sortKey="nombre" sortConfig={catSort} onSort={sortCategorias} />
+                    <SortableTh label="Estado" sortKey="estado" sortConfig={catSort} onSort={sortCategorias} />
+                    <SortableTh label="Confirmados" sortKey="productos_confirmados" sortConfig={catSort} onSort={sortCategorias} align="right" />
+                    <SortableTh label="Sugeridos" sortKey="productos_sugeridos" sortConfig={catSort} onSort={sortCategorias} align="right" />
+                    <SortableTh label="Notas" sortKey="notas" sortConfig={catSort} onSort={sortCategorias} />
                     <th>Acciones</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {opciones?.categorias.map((cat) => (
+                  {sortedCategorias.map((cat) => (
                     <tr key={cat.id}>
                       <td>
                         <strong>{cat.nombre}</strong>
@@ -1590,16 +1620,16 @@ export function ProductsPage() {
             <table>
               <thead>
                 <tr>
-                  <th>Nivel</th>
-                  <th>Nombre de la categoría</th>
-                  <th className="num">Descuento (%)</th>
+                  <SortableTh label="Nivel" sortKey="nivel" sortConfig={tierSort} onSort={sortNiveles} />
+                  <SortableTh label="Nombre de la categoría" sortKey="nombre" sortConfig={tierSort} onSort={sortNiveles} />
+                  <SortableTh label="Descuento (%)" sortKey="descuento_porcentaje" sortConfig={tierSort} onSort={sortNiveles} align="right" />
                   <th className="num">Ejemplo (Base L 100.00)</th>
-                  <th>Notas</th>
+                  <SortableTh label="Notas" sortKey="notas" sortConfig={tierSort} onSort={sortNiveles} />
                   <th>Acción</th>
                 </tr>
               </thead>
               <tbody>
-                {(opciones?.niveles_precio || []).map((n) => {
+                {sortedNiveles.map((n) => {
                   const draft = tierDrafts[n.id] || {
                     nombre: n.nombre,
                     descuento_porcentaje: n.descuento_porcentaje,

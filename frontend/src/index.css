@@ -4212,3 +4212,77 @@ select {
   color: #ffffff;
   border-color: #0f172a;
 }
+
+/* Sortable table headers */
+.sort-th-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  font-weight: inherit;
+  color: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+}
+
+.sort-th-btn:hover {
+  color: #0f172a;
+}
+
+.sort-th-btn.sort-th-right {
+  justify-content: flex-end;
+}
+
+.sort-indicator {
+  font-size: 0.78em;
+  opacity: 0.45;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.sort-th-btn.sort-th-active .sort-indicator,
+.sort-th-btn:hover .sort-indicator {
+  opacity: 1;
+  color: #1b4f9c;
+}
+
+.client-link-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  font-weight: 600;
+  color: #1b4f9c;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.client-link-btn:hover {
+  color: #10284a;
+}
+
+.equipo-popup-btn {
+  margin-top: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid #1b4f9c;
+  background: #eff6ff;
+  color: #10284a;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.equipo-popup-btn:hover {
+  background: #dbeafe;
+}

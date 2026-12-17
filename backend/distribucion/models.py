@@ -27,12 +27,17 @@ class Ruta(models.Model):
 class TipoVehiculo(models.TextChoices):
     CAMION = "camion", "Camión"
     MOTOCARGA = "motocarga", "Motocarga"
+    MONTACARGAS = "montacargas", "Montacargas"
+    PICKUP = "pickup", "Pick-up"
+    PANEL = "panel", "Panel"
+    OTRO = "otro", "Otro"
 
 
 class Vehiculo(models.Model):
     codigo = models.CharField("código", max_length=32, unique=True)
     nombre = models.CharField("nombre", max_length=80)
-    tipo = models.CharField("tipo", max_length=16, choices=TipoVehiculo.choices)
+    tipo = models.CharField("tipo", max_length=32, default=TipoVehiculo.CAMION)
+    placa = models.CharField("placa / identificador", max_length=32, blank=True, default="")
     ruta_predeterminada = models.CharField(
         "ruta predeterminada",
         max_length=32,
