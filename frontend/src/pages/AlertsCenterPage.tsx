@@ -162,28 +162,32 @@ export function AlertsCenterPage() {
       {error ? <p className="notice notice-error">{error}</p> : null}
       {notice ? <p className="notice notice-ok">{notice}</p> : null}
 
-      <div className="kpi-grid" style={{ marginBottom: "1rem" }}>
-        <div className="card">
-          <p className="muted">Alertas activas</p>
+      <section className="kpi-strip" style={{ marginBottom: "1rem" }}>
+        <div className="kpi-box">
+          <p className="kpi-label">Alertas activas</p>
           <p className="kpi-value">{resumen.total_activas}</p>
         </div>
-        <div className="card">
-          <p className="muted">Críticas</p>
+        <div className="kpi-box kpi-red">
+          <p className="kpi-label">Críticas</p>
           <p className="kpi-value" style={{ color: "#dc2626" }}>{resumen.criticas}</p>
         </div>
-        <div className="card">
-          <p className="muted">Advertencias</p>
+        <div className="kpi-box kpi-gold">
+          <p className="kpi-label">Advertencias</p>
           <p className="kpi-value" style={{ color: "#d97706" }}>{resumen.advertencias}</p>
         </div>
-        <div className="card">
-          <p className="muted">Sin leer</p>
+        <div className="kpi-box">
+          <p className="kpi-label">Sin leer</p>
           <p className="kpi-value">{resumen.no_leidas}</p>
         </div>
-      </div>
+      </section>
 
       <section className="card" style={{ marginBottom: "1rem" }}>
         <div className="toolbar" style={{ display: "flex", flexWrap: "wrap", gap: "0.75rem", alignItems: "center" }}>
-          <select value={categoria} onChange={(e) => setCategoria(e.target.value as "" | AlertaCategoria)}>
+          <select
+            value={categoria}
+            onChange={(e) => setCategoria(e.target.value as "" | AlertaCategoria)}
+            style={{ width: "auto", minWidth: "180px", flex: "1 1 180px" }}
+          >
             {CATEGORIA_OPTIONS.map((opt) => (
               <option key={opt.value || "all"} value={opt.value}>
                 {opt.label}
@@ -191,7 +195,11 @@ export function AlertsCenterPage() {
             ))}
           </select>
 
-          <select value={severidad} onChange={(e) => setSeveridad(e.target.value as "" | AlertaSeveridad)}>
+          <select
+            value={severidad}
+            onChange={(e) => setSeveridad(e.target.value as "" | AlertaSeveridad)}
+            style={{ width: "auto", minWidth: "170px", flex: "1 1 170px" }}
+          >
             {SEVERIDAD_OPTIONS.map((opt) => (
               <option key={opt.value || "all"} value={opt.value}>
                 {opt.label}
@@ -199,17 +207,32 @@ export function AlertsCenterPage() {
             ))}
           </select>
 
-          <select value={estado} onChange={(e) => setEstado(e.target.value as "activas" | "resueltas" | "todas")}>
+          <select
+            value={estado}
+            onChange={(e) => setEstado(e.target.value as "activas" | "resueltas" | "todas")}
+            style={{ width: "auto", minWidth: "150px", flex: "1 1 150px" }}
+          >
             <option value="activas">Solo activas</option>
             <option value="resueltas">Solo resueltas</option>
             <option value="todas">Todas</option>
           </select>
 
-          <label style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem", cursor: "pointer" }}>
+          <label
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "0.45rem",
+              cursor: "pointer",
+              whiteSpace: "nowrap",
+              flexShrink: 0,
+              margin: 0,
+            }}
+          >
             <input
               type="checkbox"
               checked={soloNoLeidas}
               onChange={(e) => setSoloNoLeidas(e.target.checked)}
+              style={{ width: "auto", margin: 0, flexShrink: 0 }}
             />
             <span>Solo no leídas</span>
           </label>

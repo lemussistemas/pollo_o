@@ -5,6 +5,7 @@ import { Navigate, useSearchParams } from "react-router-dom"
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
+import { TableFullscreenContainer } from "../components/TableFullscreenContainer.tsx"
 
 type FlotaItem = {
   id: number
@@ -468,8 +469,10 @@ export function ReturnPage() {
       ) : null}
 
       {/* Filtros opcionales */}
-      <section className="panel">
-        <div className="filter-grid">
+      <TableFullscreenContainer title="Rutas y Regreso · Movimientos de camiones">
+        <div className="stack">
+          <section className="panel">
+            <div className="filter-grid">
           <label>
             Filtrar por camión
             <select value={vehFilter} onChange={(e) => setVehFilter(e.target.value)}>
@@ -589,6 +592,8 @@ export function ReturnPage() {
           </table>
         </div>
       </section>
+        </div>
+      </TableFullscreenContainer>
     </div>
   )
 }

@@ -10,6 +10,7 @@ import { EquipoMap, type Marca } from "../components/EquipoMap.tsx"
 import { ExportBar } from "../components/ExportBar.tsx"
 import { Modal } from "../components/Modal.tsx"
 import { SortableTh, compareValues, useSortableData, type SortConfig } from "../components/SortableTable.tsx"
+import { TableFullscreenContainer } from "../components/TableFullscreenContainer.tsx"
 import { downloadExcel, downloadPdf, type Hoja } from "../export.ts"
 import type { Cliente } from "../types.ts"
 
@@ -501,7 +502,9 @@ export function EquipmentBoard() {
           </div>
         </section>
       ) : null}
-      <form className="filters" onSubmit={search}>
+      <TableFullscreenContainer title="Inventario de Equipo">
+        <div className="stack">
+          <form className="filters" onSubmit={search}>
         <label>
           Buscar
           <input name="q" defaultValue={query} placeholder="Cliente, serie o SKU" />
@@ -645,6 +648,8 @@ export function EquipmentBoard() {
           </table>
         </div>
       </section>
+        </div>
+      </TableFullscreenContainer>
 
       <Modal
         open={perfilClienteId !== null}

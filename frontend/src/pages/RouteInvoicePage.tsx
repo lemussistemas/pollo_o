@@ -9,6 +9,7 @@ import { ErrorAlert } from "../components/ErrorAlert.tsx"
 import type { ErrorAlertValue } from "../components/ErrorAlert.tsx"
 import { InvoiceSheet } from "../components/InvoiceSheet.tsx"
 import type { Documento } from "../components/InvoiceSheet.tsx"
+import { TableFullscreenContainer } from "../components/TableFullscreenContainer.tsx"
 import type { Vehiculo } from "../types.ts"
 
 type Linea = {
@@ -412,6 +413,7 @@ export function RouteInvoicePage() {
       ) : null}
       <div className={canSell && dia?.carga && !dia.regreso ? "users-layout" : "users-layout single"}>
         <section>
+          <TableFullscreenContainer title={dia?.carga ? `${dia.carga.vehiculo_nombre} · Carga` : "En ruta"}>
           <div className="table-wrap">
             <table>
               <caption>
@@ -474,6 +476,7 @@ export function RouteInvoicePage() {
               </tbody>
             </table>
           </div>
+          </TableFullscreenContainer>
           {(day ? (dia?.facturas ?? []) : (dia?.facturas_recientes ?? dia?.facturas ?? [])).map((factura) => (
             <InvoiceSheet
               key={factura.id}

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react"
 
 import { ApiError, api, downloadAuthorized } from "../api.ts"
 import { SortableTh, useSortableData } from "./SortableTable.tsx"
+import { TableFullscreenContainer } from "./TableFullscreenContainer.tsx"
 
 type BucketRow = {
   categoria: string
@@ -328,7 +329,9 @@ export function CategorySalesReport() {
             </div>
           </section>
 
-          <nav className="account-tabs" aria-label="Vistas del informe">
+          <TableFullscreenContainer title="Reporte de Ventas por Categoría">
+            <div className="stack">
+              <nav className="account-tabs" aria-label="Vistas del informe">
             <button type="button" className={vista === "general" ? "active" : ""} onClick={() => setVista("general")}>
               General
             </button>
@@ -467,6 +470,8 @@ export function CategorySalesReport() {
               </div>
             </section>
           ) : null}
+            </div>
+          </TableFullscreenContainer>
         </>
       ) : loading ? (
         <p className="boot">Cargando informe…</p>

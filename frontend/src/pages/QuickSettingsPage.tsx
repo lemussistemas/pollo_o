@@ -8,6 +8,7 @@ import { ErrorAlert } from "../components/ErrorAlert.tsx"
 import type { ErrorAlertValue } from "../components/ErrorAlert.tsx"
 import { Modal } from "../components/Modal.tsx"
 import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
+import { TableFullscreenContainer } from "../components/TableFullscreenContainer.tsx"
 
 type PuntoAdmin = {
   id: number
@@ -1166,6 +1167,7 @@ export function QuickSettingsPage() {
               + Agregar vehículo
             </button>
           </div>
+          <TableFullscreenContainer title="Flota · Estado rápido">
           <div className="table-scroll">
             <table>
               <thead>
@@ -1247,6 +1249,7 @@ export function QuickSettingsPage() {
               </tbody>
             </table>
           </div>
+          </TableFullscreenContainer>
 
           <Modal
             open={showAddVehModal}

@@ -178,12 +178,31 @@ const ICONS = {
   ),
 }
 
+const SIDEBAR_COLLAPSED_KEY = "pollo:sidebar-collapsed"
+
+function readSidebarCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1"
+  } catch {
+    return false
+  }
+}
+
 export function Shell() {
   const { user, logout, can } = useAuth()
   const location = useLocation()
   const [menuOpen, setMenuOpen] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readSidebarCollapsed)
   const [pendientesBodega, setPendientesBodega] = useState(0)
   const connectivity = useConnectivity()
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, sidebarCollapsed ? "1" : "0")
+    } catch {
+      // Ignorar si localStorage no está disponible
+    }
+  }, [sidebarCollapsed])
 
   useEffect(() => {
     setMenuOpen(false)
@@ -248,13 +267,24 @@ export function Shell() {
   }, [seesWarehouse, fetchPendientesBodega, location.pathname])
 
   return (
-    <div className="shell">
+    <div className={sidebarCollapsed ? "shell sidebar-collapsed" : "shell"}>
       {menuOpen ? (
         <div
           className="sidebar-backdrop"
           aria-hidden="true"
           onClick={() => setMenuOpen(false)}
         />
+      ) : null}
+      {sidebarCollapsed ? (
+        <button
+          type="button"
+          className="sidebar-expand-tab"
+          onClick={() => setSidebarCollapsed(false)}
+          title="Mostrar menú"
+          aria-label="Mostrar menú"
+        >
+          <span aria-hidden="true">›</span>
+        </button>
       ) : null}
       <aside
         className={menuOpen ? "sidebar nav-open" : "sidebar"}
@@ -269,6 +299,15 @@ export function Shell() {
                 className="brand-logo-main"
               />
             </div>
+            <button
+              type="button"
+              className="sidebar-collapse-btn"
+              title="Ocultar menú"
+              aria-label="Ocultar menú"
+              onClick={() => setSidebarCollapsed(true)}
+            >
+              <span aria-hidden="true">‹</span>
+            </button>
             <button
               type="button"
               className="menu-toggle"

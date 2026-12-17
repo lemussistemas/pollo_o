@@ -16,6 +16,7 @@ import { InvoiceSheet, type Documento } from "../components/InvoiceSheet.tsx"
 import { AnularCompensarModal, type AnularCompensarPayload } from "../components/AnularCompensarModal.tsx"
 import { DevolucionClientePanel } from "../components/DevolucionClientePanel.tsx"
 import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
+import { TableFullscreenContainer } from "../components/TableFullscreenContainer.tsx"
 
 type Punto = { id: number; code: string; name: string }
 
@@ -735,10 +736,12 @@ export function InvoicesPage() {
             </section>
           ) : null}
 
-          <section className="panel">
-            <div className="filter-grid">
-              <label>
-                Buscar factura o cliente
+          <TableFullscreenContainer title="Facturas emitidas">
+            <div className="stack">
+              <section className="panel">
+                <div className="filter-grid">
+                  <label>
+                    Buscar factura o cliente
                 <input
                   value={histQ}
                   onChange={(e) => setHistQ(e.target.value)}
@@ -871,6 +874,8 @@ export function InvoicesPage() {
               </table>
             </div>
           </section>
+            </div>
+          </TableFullscreenContainer>
         </div>
       ) : null}
 

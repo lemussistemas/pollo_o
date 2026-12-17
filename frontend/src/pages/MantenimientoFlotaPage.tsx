@@ -21,6 +21,7 @@ import type {
 import { useAuth } from "../auth/useAuth.ts"
 import { Modal } from "../components/Modal.tsx"
 import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
+import { TableFullscreenContainer } from "../components/TableFullscreenContainer.tsx"
 import { formatMoneyBlur, sanitizeMoneyInput } from "../money.ts"
 
 const moneyFmt = new Intl.NumberFormat("es-HN", { style: "currency", currency: "HNL" })
@@ -557,6 +558,7 @@ export function MantenimientoFlotaPage() {
             {resumen.planes.length === 0 ? (
               <p className="muted">No hay planes preventivos configurados todavía.</p>
             ) : (
+              <TableFullscreenContainer title="Planes de Mantenimiento Preventivo">
               <div className="table-wrap">
                 <table>
                   <thead>
@@ -609,12 +611,14 @@ export function MantenimientoFlotaPage() {
                   </tbody>
                 </table>
               </div>
+              </TableFullscreenContainer>
             )}
           </section>
         </div>
       ) : null}
 
       {tab === "ordenes" && resumen ? (
+        <TableFullscreenContainer title="Órdenes de Reparación">
         <section className="panel">
           <div style={{ display: "flex", flexWrap: "wrap", gap: "0.75rem", justifyContent: "space-between", alignItems: "center", marginBottom: "1rem" }}>
             <h2 style={{ margin: 0 }}>Órdenes de Reparación</h2>
@@ -744,6 +748,7 @@ export function MantenimientoFlotaPage() {
             </div>
           )}
         </section>
+        </TableFullscreenContainer>
       ) : null}
 
       {tab === "costos" ? (

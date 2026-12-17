@@ -8,6 +8,7 @@ import { ErrorAlert } from "../components/ErrorAlert.tsx"
 import type { ErrorAlertValue } from "../components/ErrorAlert.tsx"
 import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
 import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
+import { TableFullscreenContainer } from "../components/TableFullscreenContainer.tsx"
 import { useAuth } from "../auth/useAuth.ts"
 import type { BodegaUbicacion, Existencia, ManifiestoBodegaSeca, MovimientoBodega, Paginated } from "../types.ts"
 
@@ -1553,6 +1554,7 @@ export function WarehousePage() {
       ) : null}
 
       {tab === "existencias" ? (
+      <TableFullscreenContainer title="Existencias por Bodega">
       <section className="panel">
         <div className="page-head" style={{ marginBottom: "0.75rem" }}>
           <div>
@@ -1799,6 +1801,7 @@ export function WarehousePage() {
           </table>
         </div>
       </section>
+      </TableFullscreenContainer>
       ) : null}
 
       {tab === "movimientos" ? (

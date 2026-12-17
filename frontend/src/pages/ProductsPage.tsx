@@ -8,6 +8,7 @@ import { ErrorAlert } from "../components/ErrorAlert.tsx"
 import type { ErrorAlertValue } from "../components/ErrorAlert.tsx"
 import { Modal } from "../components/Modal.tsx"
 import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
+import { TableFullscreenContainer } from "../components/TableFullscreenContainer.tsx"
 import type { Categoria, Paginated, Producto } from "../types.ts"
 
 type NivelPrecio = {
@@ -1201,8 +1202,10 @@ export function ProductsPage() {
             </div>
           ) : null}
 
-          <section className="panel">
-            <div className="filter-grid">
+          <TableFullscreenContainer title="Productos">
+            <div className="stack">
+              <section className="panel">
+                <div className="filter-grid">
               <label>
                 Buscar (código, descripción o categoría)
                 <input
@@ -1434,7 +1437,9 @@ export function ProductsPage() {
                 </button>
               </div>
             ) : null}
-          </section>
+              </section>
+            </div>
+          </TableFullscreenContainer>
         </div>
       ) : null}
 

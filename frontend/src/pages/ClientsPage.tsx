@@ -11,6 +11,7 @@ import { ClientesMap } from "../components/ClientesMap.tsx"
 import { PreciosEspecialesPanel } from "../components/PreciosEspecialesPanel.tsx"
 import { SearchableSelect } from "../components/SearchableSelect.tsx"
 import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
+import { TableFullscreenContainer } from "../components/TableFullscreenContainer.tsx"
 import type { Cliente, ClienteOpciones, Paginated, SolicitudCredito } from "../types.ts"
 
 type NivelPrecio = {
@@ -1221,8 +1222,10 @@ export function ClientsPage() {
               ) : null}
           </Modal>
 
-          <section className="panel">
-            <div className="filter-grid">
+          <TableFullscreenContainer title="Clientes">
+            <div className="stack">
+              <section className="panel">
+                <div className="filter-grid">
               <label>
                 Buscar cliente (nombre, teléfono, RTN o código)
                 <input
@@ -1379,7 +1382,9 @@ export function ClientsPage() {
               </table>
             </div>
             {paginationBar}
-          </section>
+              </section>
+            </div>
+          </TableFullscreenContainer>
         </div>
       ) : null}
 
