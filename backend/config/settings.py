@@ -128,6 +128,7 @@ INSTALLED_APPS = [
     "rrhh",
     "activos_fijos",
     "presupuestos",
+    "core",
 ]
 
 MIDDLEWARE = [
@@ -141,6 +142,7 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "accounts.middleware.LastSeenMiddleware",
+    "core.middleware.GlobalExceptionMiddleware",
 ]
 
 ROOT_URLCONF = 'config.urls'
@@ -173,7 +175,7 @@ DATABASES = {
         'ENGINE': 'django.db.backends.sqlite3',
         'NAME': BASE_DIR / 'db.sqlite3',
         'OPTIONS': {
-            'timeout': 30,
+            'timeout': 20,
             'transaction_mode': 'IMMEDIATE',
         },
     }
@@ -237,7 +239,7 @@ REST_FRAMEWORK = {
         "login": "5/minute",
         "password_reset": "10/hour",
     },
-    "EXCEPTION_HANDLER": "config.exceptions.custom_exception_handler",
+    "EXCEPTION_HANDLER": "core.exceptions.custom_exception_handler",
 }
 
 SIMPLE_JWT = {
