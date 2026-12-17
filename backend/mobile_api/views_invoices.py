@@ -27,6 +27,7 @@ from distribucion.models import (
 from facturacion.models import (
     CanalFactura,
     CondicionDocumento,
+    ConfiguracionFiscalEmisor,
     EstadoFactura,
     EstadoSincronizacion,
     Factura,
@@ -36,6 +37,7 @@ from facturacion.models import (
     IncidenteSincronizacion,
     OrigenFactura,
     Pago,
+    RangoFiscal,
 )
 from facturacion.services import (
     FacturaError,
@@ -55,6 +57,165 @@ def _d2(val):
 
 def _d3(val):
     return Decimal(str(val)).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+
+
+_UNIDADES = (
+    "",
+    "UN",
+    "DOS",
+    "TRES",
+    "CUATRO",
+    "CINCO",
+    "SEIS",
+    "SIETE",
+    "OCHO",
+    "NUEVE",
+    "DIEZ",
+    "ONCE",
+    "DOCE",
+    "TRECE",
+    "CATORCE",
+    "QUINCE",
+    "DIECISEIS",
+    "DIECISIETE",
+    "DIECIOCHO",
+    "DIECINUEVE",
+    "VEINTE",
+    "VEINTIUN",
+    "VEINTIDOS",
+    "VEINTITRES",
+    "VEINTICUATRO",
+    "VEINTICINCO",
+    "VEINTISEIS",
+    "VEINTISIETE",
+    "VEINTIOCHO",
+    "VEINTINUEVE",
+)
+_DECENAS = ("", "", "", "TREINTA", "CUARENTA", "CINCUENTA", "SESENTA", "SETENTA", "OCHENTA", "NOVENTA")
+_CENTENAS = (
+    "",
+    "CIENTO",
+    "DOSCIENTOS",
+    "TRESCIENTOS",
+    "CUATROCIENTOS",
+    "QUINIENTOS",
+    "SEISCIENTOS",
+    "SETECIENTOS",
+    "OCHOCIENTOS",
+    "NOVECIENTOS",
+)
+
+
+def _entero_a_letras(n):
+    if n == 0:
+        return "CERO"
+    if n == 100:
+        return "CIEN"
+    if n < 30:
+        return _UNIDADES[n]
+    if n < 100:
+        dec, uni = divmod(n, 10)
+        return _DECENAS[dec] if uni == 0 else f"{_DECENAS[dec]} Y {_UNIDADES[uni]}"
+    if n < 1000:
+        cen, resto = divmod(n, 100)
+        return _CENTENAS[cen] if resto == 0 else f"{_CENTENAS[cen]} {_entero_a_letras(resto)}"
+    if n < 1_000_000:
+        miles, resto = divmod(n, 1000)
+        prefijo = "MIL" if miles == 1 else f"{_entero_a_letras(miles)} MIL"
+        return prefijo if resto == 0 else f"{prefijo} {_entero_a_letras(resto)}"
+    millones, resto = divmod(n, 1_000_000)
+    prefijo = "UN MILLON" if millones == 1 else f"{_entero_a_letras(millones)} MILLONES"
+    return prefijo if resto == 0 else f"{prefijo} {_entero_a_letras(resto)}"
+
+
+def _monto_en_letras(monto):
+    valor = _d2(monto or 0)
+    entero = int(valor)
+    centavos = int((valor - Decimal(entero)) * 100)
+    moneda = "LEMPIRA" if entero == 1 else "LEMPIRAS"
+    if entero >= 1_000_000 and entero % 1_000_000 == 0:
+        moneda = f"DE {moneda}"
+    return f"{_entero_a_letras(entero)} {moneda} CON {centavos:02d}/100"
+
+
+def _build_fiscal_sar_block(factura):
+    emisor = ConfiguracionFiscalEmisor.obtener_activa()
+    rango_desde = ""
+    rango_hasta = ""
+    if factura.lleva_cai and factura.serie:
+        rango_obj = (
+            RangoFiscal.objects.filter(punto_id=factura.punto_id, serie=factura.serie)
+            .order_by("-id")
+            .first()
+        )
+        if rango_obj:
+            rango_desde = f"{rango_obj.serie}-{rango_obj.desde:08d}"
+            rango_hasta = f"{rango_obj.serie}-{rango_obj.hasta:08d}"
+
+    numero_sar = f"{factura.serie}-{factura.numero}" if (factura.serie and factura.numero) else (factura.numero or "")
+    exenta = _d2(factura.exenta or 0)
+    gravada_15 = _d2(factura.gravada_15 or 0)
+    gravada_18 = _d2(factura.gravada_18 or 0)
+    isv_15 = _d2(factura.isv_15 or 0)
+    isv_18 = _d2(factura.isv_18 or 0)
+    descuento = _d2(factura.descuento or 0)
+    total_a_pagar = _d2(factura.total_documento or 0)
+    subtotal = exenta + gravada_15 + gravada_18
+
+    tiene_exoneracion = bool(
+        (factura.no_constancia_exonerada or "").strip() or (factura.nro_orden_exenta or "").strip()
+    )
+    importe_exonerado = exenta if tiene_exoneracion else Decimal("0.00")
+    importe_exento = Decimal("0.00") if tiene_exoneracion else exenta
+
+    lineas_sar = []
+    for line in factura.lineas.all().order_by("id"):
+        tasa = Decimal(line.tasa_impuesto or 0)
+        lineas_sar.append(
+            {
+                "id": line.id,
+                "codigo_articulo": line.codigo_articulo,
+                "descripcion": line.descripcion,
+                "cantidad": f"{_d3(line.cantidad):.3f}",
+                "unidad_medida": line.unidad_medida,
+                "precio": f"{_d2(line.precio):.2f}",
+                "descuento": f"{_d2(line.descuento):.2f}",
+                "tasa_impuesto": f"{_d2(tasa):.2f}",
+                "importe": f"{_d2(line.importe):.2f}",
+                "gravado": "G" if tasa > 0 else "E",
+            }
+        )
+
+    return {
+        "nombre_comercial": emisor.nombre_comercial,
+        "subtitulo": emisor.nombre_emisor,
+        "propietario": emisor.propietario,
+        "direccion": emisor.direccion,
+        "telefono": emisor.telefono,
+        "rtn_emisor": emisor.rtn,
+        "correo": emisor.correo,
+        "numero_sar": numero_sar,
+        "cai": factura.cai or "",
+        "rango_desde": rango_desde,
+        "rango_hasta": rango_hasta,
+        "fecha_limite_emision": factura.fecha_limite.isoformat() if factura.fecha_limite else None,
+        "subtotal": f"{subtotal:.2f}",
+        "importe_exento": f"{importe_exento:.2f}",
+        "importe_exonerado": f"{importe_exonerado:.2f}",
+        "descuentos_rebajas": f"{descuento:.2f}",
+        "importe_gravado_15": f"{gravada_15:.2f}",
+        "importe_gravado_18": f"{gravada_18:.2f}",
+        "isv_15": f"{isv_15:.2f}",
+        "isv_18": f"{isv_18:.2f}",
+        "total_a_pagar": f"{total_a_pagar:.2f}",
+        "monto_en_letras": _monto_en_letras(total_a_pagar),
+        "forma_pago": factura.forma_pago,
+        "fecha_vencimiento": factura.fecha_vencimiento.isoformat() if factura.fecha_vencimiento else None,
+        "no_constancia_exonerada": factura.no_constancia_exonerada or "",
+        "nro_orden_exenta": factura.nro_orden_exenta or "",
+        "registro_sag": factura.registro_sag or "",
+        "lineas": lineas_sar,
+    }
 
 
 def _registrar_incidente(uid, user, vehicle, dispositivo_id, secuencia_local, tipo, mensaje, payload):
@@ -119,6 +280,7 @@ def procesar_factura_movil(payload, user):
             "recibido_en": existing.creado_en.isoformat(),
             "message": "Factura ya sincronizada previamente (idempotencia garantizada).",
             "reason": None,
+            "fiscal_sar": _build_fiscal_sar_block(existing),
         }
 
     # 2. Validate assigned vehicle
@@ -520,6 +682,9 @@ def procesar_factura_movil(payload, user):
                 condicion=CondicionDocumento.CONTADO,
                 forma_pago=FormaDocumento.EFECTIVO if forma_pago == FormaPago.EFECTIVO else FormaDocumento.TRANSFERENCIA,
                 rtn=cliente.rtn or "",
+                no_constancia_exonerada=(payload.get("no_constancia_exonerada") or "").strip()[:80],
+                nro_orden_exenta=(payload.get("nro_orden_exenta") or "").strip()[:80],
+                registro_sag=(payload.get("registro_sag") or "").strip()[:80],
                 exenta=Decimal("0.00"),
                 descuento=total_descuento,
                 total_documento=total_bruto,
@@ -628,6 +793,7 @@ def procesar_factura_movil(payload, user):
                 "recibido_en": existing.creado_en.isoformat(),
                 "message": "Factura ya sincronizada previamente.",
                 "reason": None,
+                "fiscal_sar": _build_fiscal_sar_block(existing),
             }
         raise
     except LookupError as exc:
@@ -683,6 +849,7 @@ def procesar_factura_movil(payload, user):
         "recibido_en": factura.creado_en.isoformat(),
         "message": sync_note or "Factura sincronizada correctamente.",
         "reason": None,
+        "fiscal_sar": _build_fiscal_sar_block(factura),
     }
 
 

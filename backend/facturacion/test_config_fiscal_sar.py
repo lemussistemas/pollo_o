@@ -230,3 +230,167 @@ class ConfiguracionFiscalSARTests(TestCase):
         self.assertEqual(fac.nro_orden_exenta, "ORD-EX-9988")
         self.assertEqual(fac.registro_sag, "SAG-HN-4455")
         self.assertEqual(fac.fecha_vencimiento, venc)
+
+    def test_mobile_invoice_incluye_bloque_fiscal_sar_aditivo(self):
+        import uuid
+        from decimal import Decimal
+        from django.contrib.auth import get_user_model
+        from bodega.models import Movimiento, TipoMovimiento
+        from bodega.services import aplicar_movimiento
+        from distribucion.models import Carga, CargaLinea, EstadoCarga, Vehiculo
+        from productos.models import Categoria, Producto, TipoImpuesto
+
+        User = get_user_model()
+        vendedor = User.objects.get(username="vendedor")
+        gerencia_user = User.objects.get(username="gerencia")
+        vehiculo = Vehiculo.objects.get(codigo="camion-1")
+        vehiculo.vendedor = vendedor
+        vehiculo.save(update_fields=["vendedor"])
+
+        punto_ruta = PuntoVenta.objects.get(code="ruta_foranea")
+        gerencia = self._login("gerencia")
+        fecha_ok = (timezone.localdate() + timedelta(days=90)).isoformat()
+        r_cfg = gerencia.put(
+            f"/api/facturacion/configuracion-fiscal/puntos/{punto_ruta.id}/",
+            {
+                "cai": "ABCDEF-123456-789012-345678-901234-55",
+                "rango_desde": "000-009-01-00000001",
+                "rango_hasta": "000-009-01-00001000",
+                "correlativo_actual": "000-009-01-00000001",
+                "fecha_limite_emision": fecha_ok,
+            },
+            format="json",
+        )
+        self.assertEqual(r_cfg.status_code, 200, r_cfg.content)
+
+        cat = Categoria.objects.create(nombre="AVICOLA SAR", activa=True)
+        prod_gravado = Producto.objects.create(
+            codigo="7001",
+            nombre="POLLO GRAVADO 15",
+            categoria=cat,
+            categoria_confirmada=True,
+            unidad="libra",
+            precio_base=Decimal("100.00"),
+            tipo_impuesto=TipoImpuesto.ISV_15,
+            activo=True,
+        )
+        prod_exento = Producto.objects.create(
+            codigo="7002",
+            nombre="POLLO EXENTO",
+            categoria=cat,
+            categoria_confirmada=True,
+            unidad="libra",
+            precio_base=Decimal("50.00"),
+            tipo_impuesto=TipoImpuesto.EXENTO,
+            activo=True,
+        )
+        for prod in (prod_gravado, prod_exento):
+            mov = Movimiento.objects.create(
+                tipo=TipoMovimiento.INGRESO,
+                producto=prod,
+                cantidad=Decimal("20.000"),
+                nota="Stock SAR test",
+                creado_por=gerencia_user,
+            )
+            aplicar_movimiento(mov)
+
+        carga = Carga.objects.create(
+            vehiculo=vehiculo,
+            fecha=timezone.localdate(),
+            estado=EstadoCarga.CONFIRMADA,
+            creado_por=gerencia_user,
+        )
+        CargaLinea.objects.create(carga=carga, producto=prod_gravado, cantidad=Decimal("10.000"))
+        CargaLinea.objects.create(carga=carga, producto=prod_exento, cantidad=Decimal("10.000"))
+
+        mobile = APIClient()
+        login_res = mobile.post(
+            "/api/mobile/v1/auth/login/",
+            {"username": "vendedor", "password": DEMO_PASSWORD},
+            format="json",
+        )
+        self.assertEqual(login_res.status_code, 200, login_res.content)
+        mobile.credentials(HTTP_AUTHORIZATION=f"Bearer {login_res.data['access']}")
+
+        inv_uuid = str(uuid.uuid4())
+        payload = {
+            "uuid": inv_uuid,
+            "forma_pago": "efectivo",
+            "lleva_cai": True,
+            "no_constancia_exonerada": "CONST-MOB-01",
+            "nro_orden_exenta": "ORD-MOB-02",
+            "registro_sag": "SAG-MOB-03",
+            "lineas": [
+                {
+                    "producto_id": prod_gravado.id,
+                    "codigo_producto": "7001",
+                    "unidad_medida": "LB",
+                    "libras": "1.000",
+                    "precio_unitario": "100.00",
+                },
+                {
+                    "producto_id": prod_exento.id,
+                    "codigo_producto": "7002",
+                    "unidad_medida": "LB",
+                    "libras": "1.000",
+                    "precio_unitario": "50.00",
+                },
+            ],
+        }
+        res = mobile.post("/api/mobile/v1/invoices/", payload, format="json")
+        self.assertEqual(res.status_code, 201, res.content)
+
+        # Campos previos intactos
+        for key in (
+            "uuid",
+            "status",
+            "factura_id",
+            "codigo",
+            "estado_sincronizacion",
+            "es_documento_fiscal",
+            "recibido_en",
+            "message",
+            "reason",
+        ):
+            self.assertIn(key, res.data)
+        self.assertEqual(res.data["status"], "synced")
+
+        # Bloque fiscal_sar completo
+        sar = res.data["fiscal_sar"]
+        self.assertEqual(sar["nombre_comercial"], "POLLO REY")
+        self.assertEqual(sar["subtitulo"], "DEPOSITO OLANCHITO")
+        self.assertEqual(sar["propietario"], "PROP. ELICEO CASTRO Y FAMILIA")
+        self.assertEqual(sar["rtn_emisor"], "07051954000776")
+        self.assertTrue(sar["direccion"])
+        self.assertTrue(sar["telefono"])
+        self.assertTrue(sar["correo"])
+
+        self.assertEqual(sar["numero_sar"], "000-009-01-00000001")
+        self.assertEqual(sar["cai"], "ABCDEF-123456-789012-345678-901234-55")
+        self.assertEqual(sar["rango_desde"], "000-009-01-00000001")
+        self.assertEqual(sar["rango_hasta"], "000-009-01-00001000")
+        self.assertEqual(sar["fecha_limite_emision"], fecha_ok)
+
+        self.assertEqual(sar["subtotal"], "150.00")
+        self.assertEqual(sar["importe_exento"], "0.00")
+        self.assertEqual(sar["importe_exonerado"], "50.00")
+        self.assertEqual(sar["descuentos_rebajas"], "0.00")
+        self.assertEqual(sar["importe_gravado_15"], "100.00")
+        self.assertEqual(sar["importe_gravado_18"], "0.00")
+        self.assertEqual(sar["isv_15"], "15.00")
+        self.assertEqual(sar["isv_18"], "0.00")
+        self.assertEqual(sar["total_a_pagar"], "165.00")
+        self.assertEqual(sar["monto_en_letras"], "CIENTO SESENTA Y CINCO LEMPIRAS CON 00/100")
+        self.assertEqual(sar["forma_pago"], "efectivo")
+        self.assertIsNone(sar["fecha_vencimiento"])
+        self.assertEqual(sar["no_constancia_exonerada"], "CONST-MOB-01")
+        self.assertEqual(sar["nro_orden_exenta"], "ORD-MOB-02")
+        self.assertEqual(sar["registro_sag"], "SAG-MOB-03")
+        self.assertEqual([l["gravado"] for l in sar["lineas"]], ["G", "E"])
+
+        # Idempotencia (consulta por UUID repetido) también incluye fiscal_sar y campos previos
+        res_dup = mobile.post("/api/mobile/v1/invoices/", payload, format="json")
+        self.assertEqual(res_dup.status_code, 200, res_dup.content)
+        self.assertEqual(res_dup.data["status"], "already_synced")
+        self.assertEqual(res_dup.data["factura_id"], res.data["factura_id"])
+        self.assertEqual(res_dup.data["fiscal_sar"]["numero_sar"], "000-009-01-00000001")
