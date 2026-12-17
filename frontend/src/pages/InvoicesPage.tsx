@@ -256,6 +256,7 @@ export function InvoicesPage() {
       }
       setPuntoId(chosen)
     }
+    return data
   }, [histQ, histPunto, histCanal, histEstado, histDesde, histHasta, histOrden, puntoId, user])
 
   useEffect(() => {
@@ -597,7 +598,7 @@ export function InvoicesPage() {
           : "Factura anulada.",
     )
     setSelectedDoc(null)
-    await loadHistorico()
+    await Promise.all([loadHistorico(), loadDia()])
   }
 
   async function onAbono(id: number, forma: string, monto: string, referencia: string) {
@@ -606,7 +607,11 @@ export function InvoicesPage() {
     const url = isRoute ? `/api/facturacion/ruta/${id}/abonos/` : `/api/facturacion/facturas/${id}/abonos/`
     await api(url, { method: "POST", body: JSON.stringify({ forma, monto, referencia }) })
     setSuccess("Abono registrado.")
-    await loadHistorico()
+    const [hist] = await Promise.all([loadHistorico(), loadDia()])
+    if (selectedDoc && selectedDoc.id === id) {
+      const updated = hist.facturas.find((f) => f.id === id)
+      if (updated) setSelectedDoc(updated)
+    }
   }
 
   async function onNota(id: number, motivo: string, lineas: { factura_linea_id: number; cantidad: string }[]) {
@@ -616,7 +621,11 @@ export function InvoicesPage() {
       body: JSON.stringify({ motivo, fecha, lineas }),
     })
     setSuccess("Nota de crédito emitida.")
-    await loadHistorico()
+    const [hist] = await Promise.all([loadHistorico(), loadDia()])
+    if (selectedDoc && selectedDoc.id === id) {
+      const updated = hist.facturas.find((f) => f.id === id)
+      if (updated) setSelectedDoc(updated)
+    }
   }
 
   const hasSarAlert = (dia?.rangos ?? []).filter((r) => r.activo).some((r) => {
@@ -1590,7 +1599,7 @@ export function InvoicesPage() {
               })),
             }))}
           onResolved={() => {
-            void loadHistorico()
+            void Promise.all([loadHistorico(), loadDia()])
           }}
         />
       ) : null}

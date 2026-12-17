@@ -18,7 +18,7 @@ export function AlertsBell({ compact = false }: { compact?: boolean }) {
 
   const cargarConteo = useCallback(async () => {
     try {
-      const data = await api<AlertasResumen>("/api/alertas/centro/?solo_conteo=1")
+      const data = await api<AlertasResumen>("/api/alertas/centro/?solo_conteo=1", { cache: "no-store" })
       setResumen(data)
     } catch {
       // Silencioso en cabecera
@@ -27,7 +27,11 @@ export function AlertsBell({ compact = false }: { compact?: boolean }) {
 
   useEffect(() => {
     void cargarConteo()
-    const onChanged = () => {
+    const onChanged = (ev: Event) => {
+      const custom = ev as CustomEvent<AlertasResumen | undefined>
+      if (custom.detail && typeof custom.detail.total_activas === "number") {
+        setResumen(custom.detail)
+      }
       void cargarConteo()
     }
     window.addEventListener("pollo:alertas-changed", onChanged)

@@ -3,7 +3,13 @@ import { Link } from "react-router-dom"
 
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
-import type { AlertaCategoria, AlertaSeveridad, AlertaSistemaItem, AlertasCentroResponse } from "../types.ts"
+import type {
+  AlertaCategoria,
+  AlertaSeveridad,
+  AlertaSistemaItem,
+  AlertasCentroResponse,
+  AlertasResumen,
+} from "../types.ts"
 
 const CATEGORIA_OPTIONS: { value: "" | AlertaCategoria; label: string }[] = [
   { value: "", label: "Todas las categorías" },
@@ -24,8 +30,8 @@ const SEVERIDAD_OPTIONS: { value: "" | AlertaSeveridad; label: string }[] = [
   { value: "info", label: "Informativa" },
 ]
 
-function notifyAlertsChanged() {
-  window.dispatchEvent(new Event("pollo:alertas-changed"))
+function notifyAlertsChanged(resumen?: AlertasResumen) {
+  window.dispatchEvent(new CustomEvent("pollo:alertas-changed", { detail: resumen }))
 }
 
 export function AlertsCenterPage() {
@@ -39,26 +45,32 @@ export function AlertsCenterPage() {
   const [notaResolucion, setNotaResolucion] = useState<Record<number, string>>({})
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
+  const [actingId, setActingId] = useState<number | null>(null)
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
 
-  const cargar = useCallback(async () => {
-    setLoading(true)
-    setError("")
-    try {
-      const params = new URLSearchParams()
-      params.set("estado", estado)
-      if (categoria) params.set("categoria", categoria)
-      if (severidad) params.set("severidad", severidad)
-      if (soloNoLeidas) params.set("solo_no_leidas", "1")
-      const res = await api<AlertasCentroResponse>(`/api/alertas/centro/?${params.toString()}`)
-      setData(res)
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "No se pudo cargar el Centro de Alertas.")
-    } finally {
-      setLoading(false)
-    }
-  }, [estado, categoria, severidad, soloNoLeidas])
+  const cargar = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true)
+      setError("")
+      try {
+        const params = new URLSearchParams()
+        params.set("estado", estado)
+        if (categoria) params.set("categoria", categoria)
+        if (severidad) params.set("severidad", severidad)
+        if (soloNoLeidas) params.set("solo_no_leidas", "1")
+        const res = await api<AlertasCentroResponse>(`/api/alertas/centro/?${params.toString()}`, {
+          cache: "no-store",
+        })
+        setData(res)
+      } catch (err) {
+        setError(err instanceof ApiError ? err.message : "No se pudo cargar el Centro de Alertas.")
+      } finally {
+        if (!silent) setLoading(false)
+      }
+    },
+    [estado, categoria, severidad, soloNoLeidas],
+  )
 
   useEffect(() => {
     void cargar()
@@ -76,7 +88,7 @@ export function AlertsCenterPage() {
         `Evaluación completada: ${res.resultado.creadas} nueva(s), ${res.resultado.actualizadas} actualizada(s), ${res.resultado.autoresueltas} autoresuelta(s).`,
       )
       notifyAlertsChanged()
-      await cargar()
+      await cargar(true)
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "No se pudo evaluar el sistema.")
     } finally {
@@ -91,8 +103,17 @@ export function AlertsCenterPage() {
     try {
       const res = await api<{ marcadas: number }>("/api/alertas/centro/leer-todas/", { method: "POST" })
       setNotice(`Se marcaron ${res.marcadas} alerta(s) como leídas.`)
-      notifyAlertsChanged()
-      await cargar()
+      const nextResumen: AlertasResumen | undefined = data ? { ...data.resumen, no_leidas: 0 } : undefined
+      setData((prev) => {
+        if (!prev) return prev
+        return {
+          ...prev,
+          resumen: { ...prev.resumen, no_leidas: 0 },
+          alertas: soloNoLeidas ? [] : prev.alertas.map((item) => ({ ...item, leida: true })),
+        }
+      })
+      notifyAlertsChanged(nextResumen)
+      await cargar(true)
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "No se pudieron marcar las alertas.")
     } finally {
@@ -101,32 +122,94 @@ export function AlertsCenterPage() {
   }
 
   async function marcarLeida(alerta: AlertaSistemaItem) {
+    setActingId(alerta.id)
     setError("")
     try {
       await api(`/api/alertas/centro/${alerta.id}/leer/`, { method: "POST" })
-      notifyAlertsChanged()
-      await cargar()
+      const nextResumen: AlertasResumen | undefined = data
+        ? {
+            ...data.resumen,
+            no_leidas: Math.max(0, data.resumen.no_leidas - (alerta.leida ? 0 : 1)),
+          }
+        : undefined
+      setData((prev) => {
+        if (!prev) return prev
+        const updatedAlertas = soloNoLeidas
+          ? prev.alertas.filter((item) => item.id !== alerta.id)
+          : prev.alertas.map((item) => (item.id === alerta.id ? { ...item, leida: true } : item))
+        return {
+          ...prev,
+          resumen: {
+            ...prev.resumen,
+            no_leidas: Math.max(0, prev.resumen.no_leidas - (alerta.leida ? 0 : 1)),
+          },
+          alertas: updatedAlertas,
+        }
+      })
+      notifyAlertsChanged(nextResumen)
+      await cargar(true)
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "No se pudo marcar como leída.")
+    } finally {
+      setActingId(null)
     }
   }
 
   async function resolverAlerta(alerta: AlertaSistemaItem) {
-    setBusy(true)
+    setActingId(alerta.id)
     setError("")
     setNotice("")
+    const nota = notaResolucion[alerta.id] || ""
     try {
       await api(`/api/alertas/centro/${alerta.id}/resolver/`, {
         method: "POST",
-        body: JSON.stringify({ nota: notaResolucion[alerta.id] || "" }),
+        body: JSON.stringify({ nota }),
       })
       setNotice(`Alerta "${alerta.titulo}" marcada como resuelta.`)
-      notifyAlertsChanged()
-      await cargar()
+      const wasActive = !alerta.resuelta
+      const nextResumen: AlertasResumen | undefined = data
+        ? {
+            total_activas: Math.max(0, data.resumen.total_activas - (wasActive ? 1 : 0)),
+            no_leidas: Math.max(0, data.resumen.no_leidas - (wasActive && !alerta.leida ? 1 : 0)),
+            criticas: Math.max(0, data.resumen.criticas - (wasActive && alerta.severidad === "critica" ? 1 : 0)),
+            advertencias: Math.max(
+              0,
+              data.resumen.advertencias - (wasActive && alerta.severidad === "advertencia" ? 1 : 0),
+            ),
+            info: Math.max(0, data.resumen.info - (wasActive && alerta.severidad === "info" ? 1 : 0)),
+          }
+        : undefined
+      setData((prev) => {
+        if (!prev) return prev
+        const updatedAlertas =
+          estado === "activas"
+            ? prev.alertas.filter((item) => item.id !== alerta.id)
+            : prev.alertas.map((item) =>
+                item.id === alerta.id
+                  ? { ...item, resuelta: true, leida: true, nota_resolucion: nota || item.nota_resolucion }
+                  : item,
+              )
+        return {
+          ...prev,
+          resumen: {
+            total_activas: Math.max(0, prev.resumen.total_activas - (wasActive ? 1 : 0)),
+            no_leidas: Math.max(0, prev.resumen.no_leidas - (wasActive && !alerta.leida ? 1 : 0)),
+            criticas: Math.max(0, prev.resumen.criticas - (wasActive && alerta.severidad === "critica" ? 1 : 0)),
+            advertencias: Math.max(
+              0,
+              prev.resumen.advertencias - (wasActive && alerta.severidad === "advertencia" ? 1 : 0),
+            ),
+            info: Math.max(0, prev.resumen.info - (wasActive && alerta.severidad === "info" ? 1 : 0)),
+          },
+          alertas: updatedAlertas,
+        }
+      })
+      notifyAlertsChanged(nextResumen)
+      await cargar(true)
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "No se pudo resolver la alerta.")
     } finally {
-      setBusy(false)
+      setActingId(null)
     }
   }
 
@@ -296,8 +379,13 @@ export function AlertsCenterPage() {
                       </Link>
                     ) : null}
                     {!a.leida && !a.resuelta ? (
-                      <button type="button" className="button button-quiet" onClick={() => marcarLeida(a)}>
-                        Marcar leída
+                      <button
+                        type="button"
+                        className="button button-quiet"
+                        disabled={busy || actingId === a.id}
+                        onClick={() => marcarLeida(a)}
+                      >
+                        {actingId === a.id ? "Marcando…" : "Marcar leída"}
                       </button>
                     ) : null}
                     {!a.resuelta && !isChequeo ? (
@@ -314,10 +402,10 @@ export function AlertsCenterPage() {
                         <button
                           type="button"
                           className="button"
-                          disabled={busy}
+                          disabled={busy || actingId === a.id}
                           onClick={() => resolverAlerta(a)}
                         >
-                          Resolver
+                          {actingId === a.id ? "Resolviendo…" : "Resolver"}
                         </button>
                       </>
                     ) : null}
