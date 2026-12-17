@@ -2,8 +2,10 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from "react"
 import type { FormEvent } from "react"
 import { Navigate } from "react-router-dom"
 
-import { ApiError, api } from "../api.ts"
+import { api, resolveError } from "../api.ts"
 import { ConteoFisicoPanel } from "../components/ConteoFisicoPanel.tsx"
+import { ErrorAlert } from "../components/ErrorAlert.tsx"
+import type { ErrorAlertValue } from "../components/ErrorAlert.tsx"
 import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
 import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
 import { useAuth } from "../auth/useAuth.ts"
@@ -225,7 +227,7 @@ export function WarehousePage() {
   const [editBarcode, setEditBarcode] = useState("")
   const [editNota, setEditNota] = useState("")
 
-  const [error, setError] = useState("")
+  const [error, setError] = useState<ErrorAlertValue>(null)
   const [success, setSuccess] = useState("")
   const [saving, setSaving] = useState(false)
 
@@ -250,7 +252,7 @@ export function WarehousePage() {
   }, [])
 
   async function onDecideAjuste(ajusteId: number, aprobar: boolean) {
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       await api(`/api/bodega/ajustes-solicitud/${ajusteId}/decidir/`, {
@@ -260,14 +262,14 @@ export function WarehousePage() {
       setSuccess(aprobar ? "Ajuste de inventario aprobado." : "Ajuste de inventario rechazado.")
       await loadAll()
     } catch (cause: unknown) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo decidir el ajuste.")
+      setError(resolveError(cause, "No se pudo decidir el ajuste."))
     }
   }
 
   useEffect(() => {
     if (!allowed) return
     void loadAll().catch((e: unknown) =>
-      setError(e instanceof ApiError ? e.message : "No se pudo cargar la bodega."),
+      setError(resolveError(e, "No se pudo cargar la bodega.")),
     )
     void api<{ estado: "ABIERTA" | "CERRADA" }>("/api/bodega/jornada/")
       .then((res) => setJornadaEstado(res.estado === "ABIERTA" ? "ABIERTA" : "CERRADA"))
@@ -276,7 +278,7 @@ export function WarehousePage() {
 
   async function onToggleJornada() {
     setTogglingJornada(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       const endpoint =
@@ -289,7 +291,7 @@ export function WarehousePage() {
           : "Jornada de bodega cerrada correctamente."
       )
     } catch (cause: unknown) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo cambiar la jornada de bodega.")
+      setError(resolveError(cause, "No se pudo cambiar la jornada de bodega."))
     } finally {
       setTogglingJornada(false)
     }
@@ -315,7 +317,7 @@ export function WarehousePage() {
   async function onSubmitMovement(event: FormEvent) {
     event.preventDefault()
     setSaving(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       await api<MovimientoBodega>("/api/bodega/movimientos/", {
@@ -341,7 +343,7 @@ export function WarehousePage() {
       window.dispatchEvent(new Event("pollo:alertas-changed"))
       await loadAll()
     } catch (cause: unknown) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo registrar el movimiento.")
+      setError(resolveError(cause, "No se pudo registrar el movimiento."))
     } finally {
       setSaving(false)
     }
@@ -354,7 +356,7 @@ export function WarehousePage() {
     setEditVence(item.fecha_vencimiento || "")
     setEditBarcode(item.codigo_barra || "")
     setEditNota("")
-    setError("")
+    setError(null)
     setSuccess("")
   }
 
@@ -362,7 +364,7 @@ export function WarehousePage() {
     event.preventDefault()
     if (!editing) return
     setSaving(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       await api<Existencia>(`/api/bodega/existencias/${editing.id}/`, {
@@ -380,7 +382,7 @@ export function WarehousePage() {
       window.dispatchEvent(new Event("pollo:alertas-changed"))
       await loadAll()
     } catch (cause: unknown) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo guardar la corrección.")
+      setError(resolveError(cause, "No se pudo guardar la corrección."))
     } finally {
       setSaving(false)
     }
@@ -408,7 +410,7 @@ export function WarehousePage() {
         discrepancia_nota: "",
       })),
     )
-    setError("")
+    setError(null)
     setSuccess("")
   }
 
@@ -420,7 +422,7 @@ export function WarehousePage() {
     event.preventDefault()
     if (!verifyingCompra) return
     setSaving(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       await api(`/api/bodega/recepciones-pendientes/${verifyingCompra.id}/confirmar/`, {
@@ -446,7 +448,7 @@ export function WarehousePage() {
       window.dispatchEvent(new Event("pollo:bodega-pendientes-changed"))
       await loadAll()
     } catch (cause: unknown) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo confirmar la recepción física.")
+      setError(resolveError(cause, "No se pudo confirmar la recepción física."))
     } finally {
       setSaving(false)
     }
@@ -570,7 +572,7 @@ export function WarehousePage() {
       return
     }
     setSavingStockMin(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       await api("/api/bodega/stock-minimo/", {
@@ -587,7 +589,7 @@ export function WarehousePage() {
       window.dispatchEvent(new Event("pollo:alertas-changed"))
       await loadAll()
     } catch (cause: unknown) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo guardar el stock mínimo/máximo.")
+      setError(resolveError(cause, "No se pudo guardar el stock mínimo/máximo."))
     } finally {
       setSavingStockMin(false)
     }
@@ -596,7 +598,7 @@ export function WarehousePage() {
   async function onSubmitManifiesto(event: FormEvent) {
     event.preventDefault()
     setSavingManifiesto(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       const lineasPayload = manLineas
@@ -629,7 +631,7 @@ export function WarehousePage() {
       setManLineas([{ producto_id: "", cantidad: "", costo_unitario: "", lote: "" }])
       await loadAll()
     } catch (cause: unknown) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo registrar el manifiesto en Bodega Seca.")
+      setError(resolveError(cause, "No se pudo registrar el manifiesto en Bodega Seca."))
     } finally {
       setSavingManifiesto(false)
     }
@@ -667,7 +669,7 @@ export function WarehousePage() {
                 disabled={jornadaEstado !== "ABIERTA"}
                 title={jornadaEstado !== "ABIERTA" ? "Abre la jornada de Bodega para introducir productos" : undefined}
                 onClick={() => {
-                  setError("")
+                  setError(null)
                   setSuccess("")
                   setShowAddModal(true)
                 }}
@@ -696,11 +698,7 @@ export function WarehousePage() {
         </div>
       ) : null}
 
-      {error ? (
-        <p className="notice" role="alert">
-          {error}
-        </p>
-      ) : null}
+      <ErrorAlert error={error} onDismiss={() => setError(null)} />
       {success ? <p className="success-banner">{success}</p> : null}
 
       {pendientesCount > 0 ? (
@@ -877,7 +875,7 @@ export function WarehousePage() {
                             setBarcodeScan("")
                             return
                           }
-                          setError("")
+                          setError(null)
                           onSelectProduct(String(found.id))
                           setCantidad((prev) => String((Number(prev) || 0) + 1))
                           setBarcodeScan("")

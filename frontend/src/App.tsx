@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from "react-router-dom"
 
 import { useAuth } from "./auth/useAuth.ts"
 import { ConnectivityStatus } from "./components/ConnectivityStatus.tsx"
+import { RouteErrorBoundary } from "./components/ErrorBoundary.tsx"
 import { Shell } from "./components/Shell.tsx"
 import { BooksPage } from "./pages/BooksPage.tsx"
 import { CashPage } from "./pages/CashPage.tsx"
@@ -68,7 +69,7 @@ function GuestOnly() {
 
 export function App() {
   return (
-    <>
+    <RouteErrorBoundary>
       <Routes>
         <Route path="/login" element={<GuestOnly />} />
         <Route element={<RequireAuth />}>
@@ -152,6 +153,6 @@ export function App() {
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
-    </>
+    </RouteErrorBoundary>
   )
 }

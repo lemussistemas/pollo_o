@@ -2,8 +2,10 @@ import { useCallback, useEffect, useState } from "react"
 import type { FormEvent } from "react"
 import { Navigate } from "react-router-dom"
 
-import { ApiError, api } from "../api.ts"
+import { api, resolveError } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import { ErrorAlert } from "../components/ErrorAlert.tsx"
+import type { ErrorAlertValue } from "../components/ErrorAlert.tsx"
 import { Modal } from "../components/Modal.tsx"
 import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
 import type { Categoria, Paginated, Producto } from "../types.ts"
@@ -147,7 +149,7 @@ export function ProductsPage() {
   const [preview, setPreview] = useState<ImportPreview | null>(null)
   const [importing, setImporting] = useState(false)
 
-  const [error, setError] = useState("")
+  const [error, setError] = useState<ErrorAlertValue>(null)
   const [success, setSuccess] = useState("")
   const [saving, setSaving] = useState(false)
 
@@ -165,7 +167,7 @@ export function ProductsPage() {
     const draft = tierDrafts[tierId]
     if (!draft) return
     setSaving(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       await api(`/api/productos/niveles-precio/${tierId}/`, {
@@ -175,7 +177,7 @@ export function ProductsPage() {
       setSuccess("Categoría de precio actualizada correctamente.")
       await loadOpciones()
     } catch (cause: unknown) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo actualizar la categoría de precio.")
+      setError(resolveError(cause, "No se pudo actualizar la categoría de precio."))
     } finally {
       setSaving(false)
     }
@@ -196,14 +198,14 @@ export function ProductsPage() {
   useEffect(() => {
     if (!allowed) return
     void loadOpciones().catch((e: unknown) =>
-      setError(e instanceof ApiError ? e.message : "No se pudieron cargar las opciones."),
+      setError(resolveError(e, "No se pudieron cargar las opciones.")),
     )
   }, [allowed, loadOpciones])
 
   useEffect(() => {
     if (!allowed) return
     void loadProducts().catch((e: unknown) =>
-      setError(e instanceof ApiError ? e.message : "No se pudo cargar el catálogo."),
+      setError(resolveError(e, "No se pudo cargar el catálogo.")),
     )
   }, [allowed, loadProducts])
 
@@ -242,7 +244,7 @@ export function ProductsPage() {
     setEditing(null)
     setForm(EMPTY_FORM)
     setShowForm(true)
-    setError("")
+    setError(null)
     setSuccess("")
   }
 
@@ -276,7 +278,7 @@ export function ProductsPage() {
       notas: prod.notas || "",
     })
     setShowForm(true)
-    setError("")
+    setError(null)
     setSuccess("")
   }
 
@@ -289,7 +291,7 @@ export function ProductsPage() {
       return
     }
     setSaving(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       const payload = {
@@ -336,14 +338,14 @@ export function ProductsPage() {
       window.dispatchEvent(new Event("pollo:alertas-changed"))
       await Promise.all([loadProducts(), loadOpciones()])
     } catch (cause: unknown) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo guardar el producto.")
+      setError(resolveError(cause, "No se pudo guardar el producto."))
     } finally {
       setSaving(false)
     }
   }
 
   async function onConfirmCategory(prod: Producto, categoriaId?: number) {
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       await api<Producto>(`/api/productos/${prod.id}/confirmar-categoria/`, {
@@ -353,7 +355,7 @@ export function ProductsPage() {
       setSuccess(`Categoría confirmada para ${prod.nombre}.`)
       await Promise.all([loadProducts(), loadOpciones()])
     } catch (cause: unknown) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo confirmar la categoría.")
+      setError(resolveError(cause, "No se pudo confirmar la categoría."))
     }
   }
 
@@ -361,7 +363,7 @@ export function ProductsPage() {
     event.preventDefault()
     if (!pricingProduct) return
     setSaving(true)
-    setError("")
+    setError(null)
     try {
       const updated = await api<Producto>(`/api/productos/${pricingProduct.id}/precios/`, {
         method: "POST",
@@ -372,14 +374,14 @@ export function ProductsPage() {
       setPriceValue("")
       await loadProducts()
     } catch (cause: unknown) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo guardar el precio.")
+      setError(resolveError(cause, "No se pudo guardar el precio."))
     } finally {
       setSaving(false)
     }
   }
 
   async function onDeleteCustomerPrice(prodId: number, priceId: number) {
-    setError("")
+    setError(null)
     try {
       const updated = await api<Producto>(`/api/productos/${prodId}/precios/${priceId}/`, {
         method: "DELETE",
@@ -387,14 +389,14 @@ export function ProductsPage() {
       setPricingProduct(updated)
       await loadProducts()
     } catch (cause: unknown) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo quitar el precio.")
+      setError(resolveError(cause, "No se pudo quitar el precio."))
     }
   }
 
   async function onSaveCategory(event: FormEvent) {
     event.preventDefault()
     setSaving(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       const payload = {
@@ -424,14 +426,14 @@ export function ProductsPage() {
       setCatPendiente(false)
       await Promise.all([loadOpciones(), loadProducts()])
     } catch (cause: unknown) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo guardar la categoría.")
+      setError(resolveError(cause, "No se pudo guardar la categoría."))
     } finally {
       setSaving(false)
     }
   }
 
   async function onToggleCategoryActive(cat: Categoria) {
-    setError("")
+    setError(null)
     try {
       await api<Categoria>(`/api/productos/categorias/${cat.id}/`, {
         method: "PATCH",
@@ -439,14 +441,14 @@ export function ProductsPage() {
       })
       await loadOpciones()
     } catch (cause: unknown) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo actualizar la categoría.")
+      setError(resolveError(cause, "No se pudo actualizar la categoría."))
     }
   }
 
   async function onPreviewImport() {
     if (!importFile) return
     setImporting(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       const fd = new FormData()
@@ -457,7 +459,7 @@ export function ProductsPage() {
       })
       setPreview(data)
     } catch (cause: unknown) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo analizar el archivo.")
+      setError(resolveError(cause, "No se pudo analizar el archivo."))
     } finally {
       setImporting(false)
     }
@@ -466,7 +468,7 @@ export function ProductsPage() {
   async function onConfirmImport() {
     if (!importFile) return
     setImporting(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       const fd = new FormData()
@@ -483,7 +485,7 @@ export function ProductsPage() {
       }
       await Promise.all([loadOpciones(), loadProducts()])
     } catch (cause: unknown) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo completar la importación.")
+      setError(resolveError(cause, "No se pudo completar la importación."))
     } finally {
       setImporting(false)
     }
@@ -552,11 +554,7 @@ export function ProductsPage() {
         ) : null}
       </nav>
 
-      {error ? (
-        <p className="notice" role="alert">
-          {error}
-        </p>
-      ) : null}
+      <ErrorAlert error={error} onDismiss={() => setError(null)} />
       {success ? <p className="success-banner">{success}</p> : null}
 
       {tab === "catalogo" ? (

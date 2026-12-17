@@ -2,8 +2,10 @@ import { useCallback, useEffect, useState } from "react"
 import type { FormEvent } from "react"
 import { Navigate } from "react-router-dom"
 
-import { ApiError, api } from "../api.ts"
+import { ApiError, api, resolveError } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import { ErrorAlert } from "../components/ErrorAlert.tsx"
+import type { ErrorAlertValue } from "../components/ErrorAlert.tsx"
 import { Modal } from "../components/Modal.tsx"
 import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
 
@@ -120,7 +122,7 @@ export function QuickSettingsPage() {
   const isGerencia = user?.role?.code === "admin" || user?.role?.code === "gerencia"
 
   const [tab, setTab] = useState<SettingsTab>("puntos")
-  const [error, setError] = useState("")
+  const [error, setError] = useState<ErrorAlertValue>(null)
   const [success, setSuccess] = useState("")
   const [saving, setSaving] = useState(false)
 
@@ -235,7 +237,7 @@ export function QuickSettingsPage() {
 
   useEffect(() => {
     void loadAll().catch((e: unknown) => {
-      setError(e instanceof ApiError ? e.message : "No se pudieron cargar los ajustes rápidos.")
+      setError(resolveError(e, "No se pudieron cargar los ajustes rápidos."))
     })
     void checkGithubLatest()
   }, [loadAll, checkGithubLatest])
@@ -266,7 +268,7 @@ export function QuickSettingsPage() {
     e.preventDefault()
     if (!nuevoPunto.trim()) return
     setSaving(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       await api("/api/clientes/puntos/", {
@@ -277,7 +279,7 @@ export function QuickSettingsPage() {
       setSuccess("Punto de venta agregado correctamente.")
       await loadAll()
     } catch (e: unknown) {
-      setError(e instanceof ApiError ? e.message : "No se pudo agregar el punto de venta.")
+      setError(resolveError(e, "No se pudo agregar el punto de venta."))
     } finally {
       setSaving(false)
     }
@@ -286,7 +288,7 @@ export function QuickSettingsPage() {
   async function onRenamePunto(id: number) {
     if (!editPuntoName.trim()) return
     setSaving(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       await api(`/api/clientes/puntos/${id}/`, {
@@ -297,7 +299,7 @@ export function QuickSettingsPage() {
       setSuccess("Punto de venta renombrado.")
       await loadAll()
     } catch (e: unknown) {
-      setError(e instanceof ApiError ? e.message : "No se pudo renombrar el punto de venta.")
+      setError(resolveError(e, "No se pudo renombrar el punto de venta."))
     } finally {
       setSaving(false)
     }
@@ -305,7 +307,7 @@ export function QuickSettingsPage() {
 
   async function onTogglePuntoActivo(p: PuntoAdmin) {
     setSaving(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       if (p.activo) {
@@ -320,7 +322,7 @@ export function QuickSettingsPage() {
       }
       await loadAll()
     } catch (e: unknown) {
-      setError(e instanceof ApiError ? e.message : "No se pudo actualizar el punto de venta.")
+      setError(resolveError(e, "No se pudo actualizar el punto de venta."))
     } finally {
       setSaving(false)
     }
@@ -331,7 +333,7 @@ export function QuickSettingsPage() {
     e.preventDefault()
     if (!nuevaRuta.trim()) return
     setSaving(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       await api("/api/distribucion/rutas/", {
@@ -343,7 +345,7 @@ export function QuickSettingsPage() {
       setSuccess("Ruta agregada correctamente.")
       await loadAll()
     } catch (e: unknown) {
-      setError(e instanceof ApiError ? e.message : "No se pudo agregar la ruta.")
+      setError(resolveError(e, "No se pudo agregar la ruta."))
     } finally {
       setSaving(false)
     }
@@ -352,7 +354,7 @@ export function QuickSettingsPage() {
   async function onSaveEditRuta(id: number) {
     if (!editRutaNombre.trim()) return
     setSaving(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       await api(`/api/distribucion/rutas/${id}/`, {
@@ -363,7 +365,7 @@ export function QuickSettingsPage() {
       setSuccess("Ruta actualizada.")
       await loadAll()
     } catch (e: unknown) {
-      setError(e instanceof ApiError ? e.message : "No se pudo actualizar la ruta.")
+      setError(resolveError(e, "No se pudo actualizar la ruta."))
     } finally {
       setSaving(false)
     }
@@ -371,7 +373,7 @@ export function QuickSettingsPage() {
 
   async function onToggleRutaActiva(r: RutaAdmin) {
     setSaving(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       if (r.activa) {
@@ -386,7 +388,7 @@ export function QuickSettingsPage() {
       }
       await loadAll()
     } catch (e: unknown) {
-      setError(e instanceof ApiError ? e.message : "No se pudo cambiar el estado de la ruta.")
+      setError(resolveError(e, "No se pudo cambiar el estado de la ruta."))
     } finally {
       setSaving(false)
     }
@@ -397,7 +399,7 @@ export function QuickSettingsPage() {
     e.preventDefault()
     if (!nuevaZona.trim()) return
     setSaving(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       await api("/api/clientes/zonas/", {
@@ -408,7 +410,7 @@ export function QuickSettingsPage() {
       setSuccess("Zona agregada correctamente.")
       await loadAll()
     } catch (e: unknown) {
-      setError(e instanceof ApiError ? e.message : "No se pudo agregar la zona.")
+      setError(resolveError(e, "No se pudo agregar la zona."))
     } finally {
       setSaving(false)
     }
@@ -417,7 +419,7 @@ export function QuickSettingsPage() {
   async function onSaveEditZona(id: number) {
     if (!editZonaNombre.trim()) return
     setSaving(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       await api(`/api/clientes/zonas/${id}/`, {
@@ -428,7 +430,7 @@ export function QuickSettingsPage() {
       setSuccess("Zona actualizada.")
       await loadAll()
     } catch (e: unknown) {
-      setError(e instanceof ApiError ? e.message : "No se pudo actualizar la zona.")
+      setError(resolveError(e, "No se pudo actualizar la zona."))
     } finally {
       setSaving(false)
     }
@@ -436,7 +438,7 @@ export function QuickSettingsPage() {
 
   async function onToggleZonaActiva(z: ZonaAdmin) {
     setSaving(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       if (z.activa) {
@@ -451,7 +453,7 @@ export function QuickSettingsPage() {
       }
       await loadAll()
     } catch (e: unknown) {
-      setError(e instanceof ApiError ? e.message : "No se pudo cambiar el estado de la zona.")
+      setError(resolveError(e, "No se pudo cambiar el estado de la zona."))
     } finally {
       setSaving(false)
     }
@@ -460,7 +462,7 @@ export function QuickSettingsPage() {
   // --- Proveedores ---
   async function onToggleProveedorCondicion(p: ProveedorAdmin, nextCondicion: "contado" | "credito") {
     setSaving(true)
-    setError("")
+    setError(null)
     setSuccess("")
     const dias = nextCondicion === "credito" ? Math.max(Number(provDiasDraft[p.id] || p.dias_credito || 15), 1) : 0
     try {
@@ -476,7 +478,7 @@ export function QuickSettingsPage() {
       )
       await loadAll()
     } catch (e: unknown) {
-      setError(e instanceof ApiError ? e.message : "No se pudo actualizar la condición del proveedor.")
+      setError(resolveError(e, "No se pudo actualizar la condición del proveedor."))
     } finally {
       setSaving(false)
     }
@@ -485,7 +487,7 @@ export function QuickSettingsPage() {
   async function onSaveProveedorDias(p: ProveedorAdmin) {
     const dias = Math.max(Number(provDiasDraft[p.id] ?? p.dias_credito ?? 0), 0)
     setSaving(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       await api(`/api/proveedores/${p.id}/`, {
@@ -498,7 +500,7 @@ export function QuickSettingsPage() {
       setSuccess(`${p.nombre}: plazo actualizado a ${dias} días.`)
       await loadAll()
     } catch (e: unknown) {
-      setError(e instanceof ApiError ? e.message : "No se pudo guardar los días de crédito.")
+      setError(resolveError(e, "No se pudo guardar los días de crédito."))
     } finally {
       setSaving(false)
     }
@@ -507,14 +509,14 @@ export function QuickSettingsPage() {
   async function onDeleteProveedor(p: ProveedorAdmin) {
     if (!window.confirm(`¿Eliminar al proveedor "${p.nombre}"?`)) return
     setSaving(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       await api(`/api/proveedores/${p.id}/`, { method: "DELETE" })
       setSuccess(`Proveedor "${p.nombre}" eliminado correctamente.`)
       await loadAll()
     } catch (e: unknown) {
-      setError(e instanceof ApiError ? e.message : "No se pudo eliminar el proveedor.")
+      setError(resolveError(e, "No se pudo eliminar el proveedor."))
     } finally {
       setSaving(false)
     }
@@ -523,7 +525,7 @@ export function QuickSettingsPage() {
   // --- Flota ---
   async function onToggleMantenimiento(v: FlotaVehiculo) {
     setSaving(true)
-    setError("")
+    setError(null)
     setSuccess("")
     const nextMant = !v.en_mantenimiento
     const motivo = (mantMotivoDraft[v.id] || "").trim() || (nextMant ? "Mantenimiento preventivo" : "")
@@ -538,7 +540,7 @@ export function QuickSettingsPage() {
       setSuccess(`${v.nombre} marcado como ${nextMant ? "En mantenimiento" : "Disponible"}.`)
       await loadAll()
     } catch (e: unknown) {
-      setError(e instanceof ApiError ? e.message : "No se pudo cambiar el estado del vehículo.")
+      setError(resolveError(e, "No se pudo cambiar el estado del vehículo."))
     } finally {
       setSaving(false)
     }
@@ -546,7 +548,7 @@ export function QuickSettingsPage() {
 
   async function onRestablecerVehiculo(v: FlotaVehiculo) {
     setSaving(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       await api(`/api/distribucion/vehiculos/${v.id}/restablecer/`, {
@@ -556,7 +558,7 @@ export function QuickSettingsPage() {
       setSuccess(`${v.nombre} restablecido a Disponible.`)
       await loadAll()
     } catch (e: unknown) {
-      setError(e instanceof ApiError ? e.message : "No se pudo restablecer el vehículo.")
+      setError(resolveError(e, "No se pudo restablecer el vehículo."))
     } finally {
       setSaving(false)
     }
@@ -566,7 +568,7 @@ export function QuickSettingsPage() {
     e.preventDefault()
     if (!vehNombre.trim()) return
     setSaving(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       const created = await api<{ nombre: string }>("/api/distribucion/vehiculos/", {
@@ -588,7 +590,7 @@ export function QuickSettingsPage() {
       setSuccess(`Vehículo "${created.nombre}" agregado a la flota.`)
       await loadAll()
     } catch (cause: unknown) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo agregar el vehículo.")
+      setError(resolveError(cause, "No se pudo agregar el vehículo."))
     } finally {
       setSaving(false)
     }
@@ -597,7 +599,7 @@ export function QuickSettingsPage() {
   async function onConfirmDeleteVehiculo() {
     if (!vehToDelete) return
     setSaving(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       const res = await api<{ detail: string }>(`/api/distribucion/vehiculos/${vehToDelete.id}/`, {
@@ -607,7 +609,7 @@ export function QuickSettingsPage() {
       setSuccess(res.detail || "Vehículo quitado de la flota.")
       await loadAll()
     } catch (cause: unknown) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo quitar el vehículo.")
+      setError(resolveError(cause, "No se pudo quitar el vehículo."))
     } finally {
       setSaving(false)
     }
@@ -618,7 +620,7 @@ export function QuickSettingsPage() {
     e.preventDefault()
     const code = Math.max(parseInt(minVersionCode, 10) || 1, 1)
     setSavingAppVersion(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       const updated = await api<AppVersionConfig>("/api/app-version/", {
@@ -640,9 +642,7 @@ export function QuickSettingsPage() {
         `Aviso de actualización publicado (v${updated.latest_version_name}, versionCode mínimo ${updated.min_version_code}).`
       )
     } catch (e: unknown) {
-      setError(
-        e instanceof ApiError ? e.message : "No se pudo publicar el aviso de actualización."
-      )
+      setError(resolveError(e, "No se pudo publicar el aviso de actualización."))
     } finally {
       setSavingAppVersion(false)
     }
@@ -660,7 +660,7 @@ export function QuickSettingsPage() {
     setDownloadUrl(nextDownloadUrl)
 
     setSavingAppVersion(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       const updated = await api<AppVersionConfig>("/api/app-version/", {
@@ -683,9 +683,7 @@ export function QuickSettingsPage() {
         `Aviso de actualización publicado desde GitHub (v${updated.latest_version_name}, versionCode mínimo ${updated.min_version_code}).`
       )
     } catch (e: unknown) {
-      setError(
-        e instanceof ApiError ? e.message : "No se pudo publicar el aviso de actualización."
-      )
+      setError(resolveError(e, "No se pudo publicar el aviso de actualización."))
     } finally {
       setSavingAppVersion(false)
     }
@@ -700,7 +698,7 @@ export function QuickSettingsPage() {
         </div>
       </header>
 
-      {error ? <p className="error-banner">{error}</p> : null}
+      <ErrorAlert error={error} onDismiss={() => setError(null)} />
       {success ? <p className="success-banner">{success}</p> : null}
 
       <div className="tabs">
@@ -1160,7 +1158,7 @@ export function QuickSettingsPage() {
               type="button"
               className="button"
               onClick={() => {
-                setError("")
+                setError(null)
                 setSuccess("")
                 setShowAddVehModal(true)
               }}

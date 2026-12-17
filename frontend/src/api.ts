@@ -82,15 +82,75 @@ const FIELD_LABELS: Record<string, string> = {
   tope_cesantia_meses: "Tope de cesantía",
 }
 
+export interface ErrorUbicacion {
+  archivo: string
+  linea: number
+  funcion: string
+}
+
+export interface ErrorDetalleAdmin {
+  endpoint: string
+  excepcion: string
+  ubicacion: ErrorUbicacion
+  causa_probable: string
+  accion_sugerida: string
+  [key: string]: unknown
+}
+
+export interface StandardApiErrorPayload {
+  error_id?: string
+  tipo_error?: string
+  mensaje_usuario?: string
+  reintentable?: boolean
+  detail?: string
+  errores?: unknown
+  code?: string
+  detalle_admin?: ErrorDetalleAdmin
+}
+
+export interface ApiErrorOptions {
+  errorId?: string
+  tipoError?: string
+  mensajeUsuario?: string
+  reintentable?: boolean
+  detalleAdmin?: ErrorDetalleAdmin
+  errores?: unknown
+  payload?: unknown
+}
+
 export class ApiError extends Error {
   status: number
+  errorId?: string
+  tipoError?: string
+  mensajeUsuario?: string
+  reintentable: boolean
+  detalleAdmin?: ErrorDetalleAdmin
+  errores?: unknown
+  payload?: unknown
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, options: ApiErrorOptions = {}) {
     super(message)
     this.name = "ApiError"
     this.status = status
+    this.errorId = options.errorId
+    this.tipoError = options.tipoError
+    this.mensajeUsuario = options.mensajeUsuario ?? message
+    this.reintentable = Boolean(options.reintentable)
+    this.detalleAdmin = options.detalleAdmin
+    this.errores = options.errores
+    this.payload = options.payload
   }
 }
+
+const ERROR_METADATA_KEYS = new Set([
+  "error_id",
+  "tipo_error",
+  "mensaje_usuario",
+  "reintentable",
+  "detalle_admin",
+  "code",
+  "errores",
+])
 
 function messageFrom(value: unknown): string {
   if (typeof value === "string") return value
@@ -99,23 +159,102 @@ function messageFrom(value: unknown): string {
   return ""
 }
 
-export function formatApiError(payload: unknown): string {
-  if (!payload || typeof payload !== "object") return "No se pudo completar la acción."
-  const data = payload as Record<string, unknown>
-  if (typeof data.detail === "string") return data.detail
+function formatFieldEntries(data: Record<string, unknown>, ignoreMetadata = false): string {
   const parts: string[] = []
   for (const [key, value] of Object.entries(data)) {
+    if (ignoreMetadata && ERROR_METADATA_KEYS.has(key)) continue
     const text = messageFrom(value)
     if (!text) continue
     const label = FIELD_LABELS[key]
     parts.push(label ? `${label}: ${text}` : text)
   }
-  return parts.join(" ") || "No se pudo completar la acción."
+  return parts.join(" ")
+}
+
+export function formatApiError(payload: unknown): string {
+  if (!payload || typeof payload !== "object") return "No se pudo completar la acción."
+  const data = payload as Record<string, unknown>
+  if (data.tipo_error === "VALIDATION_ERROR" && data.errores !== undefined) {
+    const formattedErrors =
+      typeof data.errores === "object" && data.errores !== null && !Array.isArray(data.errores)
+        ? formatFieldEntries(data.errores as Record<string, unknown>)
+        : messageFrom(data.errores)
+    if (formattedErrors) return formattedErrors
+  }
+  if (typeof data.mensaje_usuario === "string" && data.mensaje_usuario.trim()) {
+    return data.mensaje_usuario.trim()
+  }
+  if (typeof data.detail === "string" && data.detail.trim()) return data.detail.trim()
+  return formatFieldEntries(data, true) || "No se pudo completar la acción."
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+function extractDetalleAdmin(value: unknown): ErrorDetalleAdmin | undefined {
+  const rec = asRecord(value)
+  if (!rec) return undefined
+  const ub = asRecord(rec.ubicacion)
+  return {
+    ...rec,
+    endpoint: typeof rec.endpoint === "string" ? rec.endpoint : "N/A",
+    excepcion: typeof rec.excepcion === "string" ? rec.excepcion : "N/A",
+    ubicacion: {
+      archivo: typeof ub?.archivo === "string" ? ub.archivo : "N/A",
+      linea: typeof ub?.linea === "number" ? ub.linea : 0,
+      funcion: typeof ub?.funcion === "string" ? ub.funcion : "N/A",
+    },
+    causa_probable: typeof rec.causa_probable === "string" ? rec.causa_probable : "N/A",
+    accion_sugerida: typeof rec.accion_sugerida === "string" ? rec.accion_sugerida : "N/A",
+  }
+}
+
+export function buildApiError(status: number, payload: unknown, fallbackMessage?: string): ApiError {
+  const rec = asRecord(payload)
+  const formatted = payload ? formatApiError(payload) : ""
+  const message =
+    formatted && formatted !== "No se pudo completar la acción."
+      ? formatted
+      : (fallbackMessage ?? (formatted || "No se pudo completar la acción."))
+
+  return new ApiError(status, message, {
+    errorId: typeof rec?.error_id === "string" ? rec.error_id : undefined,
+    tipoError: typeof rec?.tipo_error === "string" ? rec.tipo_error : undefined,
+    mensajeUsuario:
+      typeof rec?.mensaje_usuario === "string" && rec.mensaje_usuario.trim()
+        ? rec.mensaje_usuario.trim()
+        : message,
+    reintentable: Boolean(rec?.reintentable),
+    detalleAdmin: extractDetalleAdmin(rec?.detalle_admin),
+    errores: rec?.errores,
+    payload,
+  })
+}
+
+export function classifyNetworkError(): ApiError {
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    return new ApiError(0, "Sin conexión a internet en tu dispositivo.", {
+      tipoError: "OFFLINE",
+      reintentable: true,
+    })
+  }
+  return new ApiError(0, "No se pudo conectar con el servidor. Verifica que el sistema esté en línea.", {
+    tipoError: "SERVER_UNREACHABLE",
+    reintentable: true,
+  })
+}
+
+export function resolveError(cause: unknown, fallback: string): ApiError | string {
+  if (cause instanceof ApiError) return cause
+  return fallback
 }
 
 let refreshPromise: Promise<string | null> | null = null
 
-const NETWORK_ERROR_MSG = "Sin conexión con el servidor. Revisa tu internet e intenta de nuevo."
+const GET_RETRY_DELAYS_MS = [400, 1000] as const
 const SESSION_EXPIRED_MSG = "Tu sesión venció. Inicia sesión nuevamente."
 export const SESSION_REPLACED_NOTICE_KEY = "pollo_session_replaced_notice"
 const SESSION_REPLACED_MSG =
@@ -131,17 +270,25 @@ function isAuthExcludedPath(path: string): boolean {
   )
 }
 
-function isNetworkError(err: unknown): boolean {
-  if (!(err instanceof Error)) return false
-  const msg = `${err.name} ${err.message}`.toLowerCase()
-  return (
-    msg.includes("failed to fetch") ||
-    msg.includes("networkerror") ||
-    msg.includes("network error") ||
-    msg.includes("timeout") ||
-    msg.includes("econnaborted") ||
-    msg.includes("load failed")
-  )
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === "AbortError"
+}
+
+function sleep(ms: number, signal?: AbortSignal | null): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new DOMException("Aborted", "AbortError"))
+  }
+  return new Promise((resolve, reject) => {
+    const timer = globalThis.setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort)
+      resolve()
+    }, ms)
+    function onAbort() {
+      globalThis.clearTimeout(timer)
+      reject(new DOMException("Aborted", "AbortError"))
+    }
+    signal?.addEventListener("abort", onAbort, { once: true })
+  })
 }
 
 async function refreshAccess(): Promise<string | null> {
@@ -165,88 +312,111 @@ async function refreshAccess(): Promise<string | null> {
 }
 
 export async function api<T>(path: string, init: RequestInit = {}, _retry = false): Promise<T> {
-  const headers = new Headers(init.headers)
-  if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json")
-  }
-  const access = localStorage.getItem(ACCESS_KEY)
-  if (access) headers.set("Authorization", `Bearer ${access}`)
+  const isGet = (init.method || "GET").toUpperCase() === "GET"
+  const maxAttempts = isGet ? GET_RETRY_DELAYS_MS.length : 0
 
-  let response: Response
-  try {
-    response = await fetch(resolveApiUrl(path), { ...init, headers })
-  } catch (err: unknown) {
-    if (isNetworkError(err)) {
-      throw new ApiError(0, NETWORK_ERROR_MSG)
+  for (let attempt = 0; attempt <= maxAttempts; attempt++) {
+    const headers = new Headers(init.headers)
+    if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json")
     }
-    throw new ApiError(0, NETWORK_ERROR_MSG)
-  }
+    const access = localStorage.getItem(ACCESS_KEY)
+    if (access) headers.set("Authorization", `Bearer ${access}`)
 
-  if (response.status === 401 && !_retry && !isAuthExcludedPath(path)) {
-    let raw401Text = ""
-    let data401: unknown = null
+    let response: Response
     try {
-      raw401Text = await response.clone().text()
-      data401 = raw401Text ? (JSON.parse(raw401Text) as unknown) : null
-    } catch {
-      data401 = null
-    }
-    const isSessionReplaced =
-      typeof data401 === "object" &&
-      data401 !== null &&
-      "code" in data401 &&
-      (data401 as { code?: unknown }).code === "SESSION_REPLACED"
-
-    if (isSessionReplaced) {
-      clearSession()
-      if (typeof window !== "undefined") {
-        try {
-          sessionStorage.setItem(SESSION_REPLACED_NOTICE_KEY, SESSION_REPLACED_MSG)
-        } catch {
-          // ignore storage errors
-        }
-        window.dispatchEvent(new Event("pollo:unauthorized"))
-        if (window.location.pathname !== "/login") {
-          window.location.assign("/login")
-        }
+      response = await fetch(resolveApiUrl(path), { ...init, headers })
+    } catch (err: unknown) {
+      if (isAbortError(err) || init.signal?.aborted) throw err
+      const canRetryNetwork = isGet && attempt < maxAttempts && (typeof navigator === "undefined" || navigator.onLine)
+      if (canRetryNetwork) {
+        await sleep(GET_RETRY_DELAYS_MS[attempt], init.signal)
+        continue
       }
-      throw new ApiError(401, SESSION_REPLACED_MSG)
+      throw classifyNetworkError()
     }
 
-    refreshPromise ??= refreshAccess().finally(() => {
-      refreshPromise = null
-    })
-    const next = await refreshPromise
-    if (next) return api<T>(path, init, true)
-    clearSession()
-    window.dispatchEvent(new Event("pollo:unauthorized"))
-    if (typeof window !== "undefined" && window.location.pathname !== "/login") {
-      window.location.assign("/login")
+    if (response.status === 401 && !_retry && !isAuthExcludedPath(path)) {
+      let raw401Text = ""
+      let data401: unknown = null
+      try {
+        raw401Text = await response.clone().text()
+        data401 = raw401Text ? (JSON.parse(raw401Text) as unknown) : null
+      } catch {
+        data401 = null
+      }
+      const isSessionReplaced =
+        typeof data401 === "object" &&
+        data401 !== null &&
+        "code" in data401 &&
+        (data401 as { code?: unknown }).code === "SESSION_REPLACED"
+
+      if (isSessionReplaced) {
+        clearSession()
+        if (typeof window !== "undefined") {
+          try {
+            sessionStorage.setItem(SESSION_REPLACED_NOTICE_KEY, SESSION_REPLACED_MSG)
+          } catch {
+            // ignore storage errors
+          }
+          window.dispatchEvent(new Event("pollo:unauthorized"))
+          if (window.location.pathname !== "/login") {
+            window.location.assign("/login")
+          }
+        }
+        throw buildApiError(401, data401, SESSION_REPLACED_MSG)
+      }
+
+      refreshPromise ??= refreshAccess().finally(() => {
+        refreshPromise = null
+      })
+      const next = await refreshPromise
+      if (next) return api<T>(path, init, true)
+      clearSession()
+      window.dispatchEvent(new Event("pollo:unauthorized"))
+      if (typeof window !== "undefined" && window.location.pathname !== "/login") {
+        window.location.assign("/login")
+      }
+      throw buildApiError(401, data401, SESSION_EXPIRED_MSG)
     }
-    throw new ApiError(401, SESSION_EXPIRED_MSG)
+
+    const text = await response.text()
+    let data: unknown = null
+    try {
+      data = text ? (JSON.parse(text) as unknown) : null
+    } catch {
+      data = null
+    }
+    if (!response.ok) {
+      if (response.status === 401 && !isAuthExcludedPath(path)) {
+        throw buildApiError(401, data, SESSION_EXPIRED_MSG)
+      }
+      const payloadRec = asRecord(data)
+      const isRetryableResponse =
+        response.status !== 429 &&
+        (response.status === 503 || payloadRec?.reintentable === true || payloadRec?.tipo_error === "DB_LOCKED")
+      if (isGet && isRetryableResponse && attempt < maxAttempts) {
+        await sleep(GET_RETRY_DELAYS_MS[attempt], init.signal)
+        continue
+      }
+      throw buildApiError(response.status, data)
+    }
+    return data as T
   }
 
-  const text = await response.text()
-  let data: unknown = null
-  try {
-    data = text ? (JSON.parse(text) as unknown) : null
-  } catch {
-    data = null
-  }
-  if (!response.ok) {
-    if (response.status === 401 && !isAuthExcludedPath(path)) {
-      throw new ApiError(401, SESSION_EXPIRED_MSG)
-    }
-    throw new ApiError(response.status, formatApiError(data))
-  }
-  return data as T
+  throw classifyNetworkError()
 }
 
 export async function downloadAuthorized(path: string, filename: string) {
   const headers = new Headers()
   const access = localStorage.getItem(ACCESS_KEY)
   if (access) headers.set("Authorization", `Bearer ${access}`)
-  const response = await fetch(resolveApiUrl(path), { headers })
+  let response: Response
+  try {
+    response = await fetch(resolveApiUrl(path), { headers })
+  } catch {
+    throw classifyNetworkError()
+  }
   if (!response.ok) {
     const text = await response.text()
     let payload: unknown = null
@@ -255,7 +425,7 @@ export async function downloadAuthorized(path: string, filename: string) {
     } catch {
       payload = null
     }
-    throw new ApiError(response.status, formatApiError(payload))
+    throw buildApiError(response.status, payload)
   }
   const blob = await response.blob()
   const url = URL.createObjectURL(blob)

@@ -2,8 +2,10 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react"
 import type { FormEvent } from "react"
 import { Navigate } from "react-router-dom"
 
-import { ApiError, api } from "../api.ts"
+import { ApiError, api, resolveError } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import { ErrorAlert } from "../components/ErrorAlert.tsx"
+import type { ErrorAlertValue } from "../components/ErrorAlert.tsx"
 import { EquipoMap, type Marca } from "../components/EquipoMap.tsx"
 import { ExportBar } from "../components/ExportBar.tsx"
 import { Modal } from "../components/Modal.tsx"
@@ -237,7 +239,7 @@ export function EquipmentBoard() {
   const [ubicacion, setUbicacion] = useState("")
   const [inventario, setInventario] = useState<Inventario | null>(null)
   const [foco, setFoco] = useState<string | null>(null)
-  const [error, setError] = useState("")
+  const [error, setError] = useState<ErrorAlertValue>(null)
   const [aviso, setAviso] = useState("")
   const [perfilClienteId, setPerfilClienteId] = useState<number | null>(null)
   const [perfilData, setPerfilData] = useState<ClientePerfil | null>(null)
@@ -280,7 +282,7 @@ export function EquipmentBoard() {
         if (!cancel) setInventario(data)
       })
       .catch((cause: unknown) => {
-        if (!cancel) setError(cause instanceof ApiError ? cause.message : "No se pudo leer el equipo.")
+        if (!cancel) setError(resolveError(cause, "No se pudo leer el equipo."))
       })
     return () => {
       cancel = true
@@ -386,11 +388,7 @@ export function EquipmentBoard() {
           />
         ) : null}
       </header>
-      {error ? (
-        <p className="notice" role="alert">
-          {error}
-        </p>
-      ) : null}
+      <ErrorAlert error={error} onDismiss={() => setError(null)} />
       {aviso ? (
         <p className="notice" role="alert">
           {aviso}

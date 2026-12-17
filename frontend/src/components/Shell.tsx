@@ -6,6 +6,7 @@ import { api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { AlertsBell } from "./AlertsBell.tsx"
 import { ConnectivityBadge, ConnectivityToast, useConnectivity } from "./ConnectivityStatus.tsx"
+import { RouteErrorBoundary } from "./ErrorBoundary.tsx"
 import { GerenciaApprovalGate } from "./GerenciaApprovalGate.tsx"
 import { InstallPwaButton } from "./InstallPwaButton.tsx"
 
@@ -540,7 +541,9 @@ export function Shell() {
           <AlertsBell />
         </div>
         <main className="content">
-          <Outlet />
+          <RouteErrorBoundary>
+            <Outlet />
+          </RouteErrorBoundary>
         </main>
       </div>
       <ConnectivityToast state={connectivity} />

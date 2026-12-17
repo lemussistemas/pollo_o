@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from "react"
 import type { FormEvent } from "react"
 import { Navigate } from "react-router-dom"
 
-import { ApiError, api } from "../api.ts"
+import { ApiError, api, resolveError } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import { ErrorAlert } from "../components/ErrorAlert.tsx"
+import type { ErrorAlertValue } from "../components/ErrorAlert.tsx"
 import { Modal } from "../components/Modal.tsx"
 import { ClientesMap } from "../components/ClientesMap.tsx"
 import { PreciosEspecialesPanel } from "../components/PreciosEspecialesPanel.tsx"
@@ -140,7 +142,7 @@ export function ClientsPage() {
   const [priceSaving, setPriceSaving] = useState(false)
   const [priceError, setPriceError] = useState("")
 
-  const [error, setError] = useState("")
+  const [error, setError] = useState<ErrorAlertValue>(null)
   const [warning, setWarning] = useState("")
   const [success, setSuccess] = useState("")
   const [saving, setSaving] = useState(false)
@@ -172,14 +174,14 @@ export function ClientsPage() {
   useEffect(() => {
     if (!allowed) return
     void loadOpciones().catch((e: unknown) =>
-      setError(e instanceof ApiError ? e.message : "No se pudieron cargar las opciones."),
+      setError(resolveError(e, "No se pudieron cargar las opciones.")),
     )
   }, [allowed, loadOpciones])
 
   useEffect(() => {
     if (!allowed) return
     void loadClients().catch((e: unknown) =>
-      setError(e instanceof ApiError ? e.message : "No se pudieron cargar los clientes."),
+      setError(resolveError(e, "No se pudieron cargar los clientes.")),
     )
   }, [allowed, loadClients])
 
@@ -277,7 +279,7 @@ export function ClientsPage() {
     setEquipoLatitud("")
     setEquipoLongitud("")
     setShowForm(true)
-    setError("")
+    setError(null)
     setWarning("")
     setSuccess("")
   }
@@ -312,7 +314,7 @@ export function ClientsPage() {
     setEquipoLatitud("")
     setEquipoLongitud("")
     setShowForm(true)
-    setError("")
+    setError(null)
     setWarning("")
     setSuccess("")
     setPriceProdId("")
@@ -430,7 +432,7 @@ export function ClientsPage() {
   async function onSaveClient(event: FormEvent) {
     event.preventDefault()
     setSaving(true)
-    setError("")
+    setError(null)
     setWarning("")
     setSuccess("")
     try {
@@ -507,7 +509,7 @@ export function ClientsPage() {
       setEditing(null)
       await Promise.all([loadClients(), loadOpciones()])
     } catch (cause: unknown) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo guardar el cliente.")
+      setError(resolveError(cause, "No se pudo guardar el cliente."))
     } finally {
       setSaving(false)
     }
@@ -516,7 +518,7 @@ export function ClientsPage() {
   async function onCreateCreditRequest(event: FormEvent) {
     event.preventDefault()
     setSaving(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       await api<SolicitudCredito>("/api/clientes/creditos/solicitudes/", {
@@ -533,7 +535,7 @@ export function ClientsPage() {
       setReqMotivo("")
       await Promise.all([loadSolicitudes(), loadOpciones()])
     } catch (cause: unknown) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo registrar la solicitud.")
+      setError(resolveError(cause, "No se pudo registrar la solicitud."))
     } finally {
       setSaving(false)
     }
@@ -541,7 +543,7 @@ export function ClientsPage() {
 
   async function onResolveCredit(sol: SolicitudCredito, decision: "aprobada" | "rechazada") {
     setSaving(true)
-    setError("")
+    setError(null)
     setSuccess("")
     try {
       await api<SolicitudCredito>(`/api/clientes/creditos/solicitudes/${sol.id}/resolver/`, {
@@ -559,7 +561,7 @@ export function ClientsPage() {
       )
       await Promise.all([loadSolicitudes(), loadClients(), loadOpciones()])
     } catch (cause: unknown) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo resolver la solicitud.")
+      setError(resolveError(cause, "No se pudo resolver la solicitud."))
     } finally {
       setSaving(false)
     }
@@ -712,11 +714,7 @@ export function ClientsPage() {
         </button>
       </nav>
 
-      {error ? (
-        <p className="notice" role="alert">
-          {error}
-        </p>
-      ) : null}
+      <ErrorAlert error={error} onDismiss={() => setError(null)} />
       {warning ? <p className="warning-banner">{warning}</p> : null}
       {success ? <p className="success-banner">{success}</p> : null}
 

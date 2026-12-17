@@ -3,8 +3,10 @@ import { useEffect, useState } from "react"
 import type { FormEvent } from "react"
 import { Navigate } from "react-router-dom"
 
-import { ApiError, api } from "../api.ts"
+import { api, resolveError } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import { ErrorAlert } from "../components/ErrorAlert.tsx"
+import type { ErrorAlertValue } from "../components/ErrorAlert.tsx"
 import { InvoiceSheet } from "../components/InvoiceSheet.tsx"
 import type { Documento } from "../components/InvoiceSheet.tsx"
 import type { Vehiculo } from "../types.ts"
@@ -103,7 +105,7 @@ export function RouteInvoicePage() {
   const [efectivo, setEfectivo] = useState("")
   const [transferencia, setTransferencia] = useState("")
   const [llevaCai, setLlevaCai] = useState(false)
-  const [error, setError] = useState("")
+  const [error, setError] = useState<ErrorAlertValue>(null)
   const [notice, setNotice] = useState("")
   const [revision, setRevision] = useState(0)
 
@@ -127,7 +129,7 @@ export function RouteInvoicePage() {
         }
       })
       .catch((cause: unknown) => {
-        if (!cancel) setError(cause instanceof ApiError ? cause.message : "No se pudo leer la ruta.")
+        if (!cancel) setError(resolveError(cause, "No se pudo leer la ruta."))
       })
     return () => {
       cancel = true
@@ -136,7 +138,7 @@ export function RouteInvoicePage() {
 
   async function guardarZonaPredeterminada() {
     setSavingZona(true)
-    setError("")
+    setError(null)
     setNotice("")
     try {
       const zonaToSave = zonaFilter === "all" ? "" : zonaFilter
@@ -154,7 +156,7 @@ export function RouteInvoicePage() {
       )
       setRevision((r) => r + 1)
     } catch (cause) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo guardar la zona.")
+      setError(resolveError(cause, "No se pudo guardar la zona."))
     } finally {
       setSavingZona(false)
     }
@@ -178,7 +180,7 @@ export function RouteInvoicePage() {
 
   async function save(event: FormEvent) {
     event.preventDefault()
-    setError("")
+    setError(null)
     setNotice("")
     const elegidas = lineas
       .filter((line) => Number(amounts[String(line.id)] || "0") > 0)
@@ -210,12 +212,12 @@ export function RouteInvoicePage() {
       setNotice(issued ? `Quedó ${issued.codigo} por ${lempiras(issued.total)}.` : "La factura quedó registrada.")
       setRevision((current) => current + 1)
     } catch (cause) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo facturar.")
+      setError(resolveError(cause, "No se pudo facturar."))
     }
   }
 
   async function anular(facturaId: number, payload: AnularCompensarPayload) {
-    setError("")
+    setError(null)
     setNotice("")
     try {
       const saved = await api<Dia>(`/api/facturacion/ruta/${facturaId}/anular/`, {
@@ -226,12 +228,12 @@ export function RouteInvoicePage() {
       setNotice("La factura quedó anulada y el producto volvió al vehículo.")
       setRevision((current) => current + 1)
     } catch (cause) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo anular.")
+      setError(resolveError(cause, "No se pudo anular."))
     }
   }
 
   async function abonar(facturaId: number, forma: string, monto: string, referencia: string) {
-    setError("")
+    setError(null)
     setNotice("")
     try {
       const saved = await api<Dia>(`/api/facturacion/ruta/${facturaId}/abonos/`, {
@@ -242,12 +244,12 @@ export function RouteInvoicePage() {
       setNotice("El abono quedó aplicado.")
       setRevision((current) => current + 1)
     } catch (cause) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo abonar.")
+      setError(resolveError(cause, "No se pudo abonar."))
     }
   }
 
   async function acreditar(facturaId: number, motivo: string, lineas: { factura_linea_id: number; cantidad: string }[]) {
-    setError("")
+    setError(null)
     setNotice("")
     try {
       const saved = await api<Dia>(`/api/facturacion/facturas/${facturaId}/notas/`, {
@@ -258,7 +260,7 @@ export function RouteInvoicePage() {
       setNotice("La nota de crédito quedó registrada.")
       setRevision((current) => current + 1)
     } catch (cause) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo emitir la nota.")
+      setError(resolveError(cause, "No se pudo emitir la nota."))
     }
   }
 
@@ -274,11 +276,7 @@ export function RouteInvoicePage() {
           </p>
         </div>
       </header>
-      {error ? (
-        <p className="notice" role="alert">
-          {error}
-        </p>
-      ) : null}
+      <ErrorAlert error={error} onDismiss={() => setError(null)} />
       {notice ? <p className="ok">{notice}</p> : null}
       <form className="filters" onSubmit={(event) => event.preventDefault()}>
         <label>

@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from "react"
 import { Navigate } from "react-router-dom"
 
-import { ApiError, api } from "../api.ts"
+import { api, resolveError } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import { ErrorAlert } from "../components/ErrorAlert.tsx"
+import type { ErrorAlertValue } from "../components/ErrorAlert.tsx"
 
 type Hallazgo = {
   tipo: string
@@ -125,12 +127,12 @@ export function RouteAnalysisPage() {
   const [soloDiferentes, setSoloDiferentes] = useState(false)
   const [data, setData] = useState<AnalisisResponse | null>(null)
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState("")
+  const [error, setError] = useState<ErrorAlertValue>(null)
 
   const cargar = useCallback(async () => {
     if (!allowed) return
     setLoading(true)
-    setError("")
+    setError(null)
     try {
       const params = new URLSearchParams()
       if (zona) params.set("zona", zona)
@@ -141,7 +143,7 @@ export function RouteAnalysisPage() {
       const res = await api<AnalisisResponse>(`/api/distribucion/rutas/analisis/${q ? `?${q}` : ""}`)
       setData(res)
     } catch (cause) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo cargar el análisis de rutas.")
+      setError(resolveError(cause, "No se pudo cargar el análisis de rutas."))
     } finally {
       setLoading(false)
     }
@@ -170,11 +172,7 @@ export function RouteAnalysisPage() {
         </button>
       </header>
 
-      {error ? (
-        <p className="notice" role="alert">
-          {error}
-        </p>
-      ) : null}
+      <ErrorAlert error={error} onDismiss={() => setError(null)} />
 
       <form className="filters" onSubmit={(e) => e.preventDefault()}>
         <label>
