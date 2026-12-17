@@ -1,6 +1,7 @@
 from django.contrib import admin
 
 from .models import (
+    ConfiguracionFiscalEmisor,
     EgresoCajaChica,
     ExtractoBancario,
     Factura,
@@ -45,6 +46,11 @@ class NotaCreditoAdmin(admin.ModelAdmin):
 @admin.register(RangoFiscal)
 class RangoFiscalAdmin(admin.ModelAdmin):
     list_display = ("punto", "tipo", "serie", "siguiente", "hasta", "fecha_limite", "activo")
+
+
+@admin.register(ConfiguracionFiscalEmisor)
+class ConfiguracionFiscalEmisorAdmin(admin.ModelAdmin):
+    list_display = ("nombre_emisor", "nombre_comercial", "rtn", "telefono", "correo", "actualizado_en")
 
 
 @admin.register(FondoCajaChica)

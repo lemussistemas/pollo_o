@@ -33,12 +33,14 @@ from .devoluciones_views import DevolucionClienteDecidirView, DevolucionClienteL
 from .reports import ReporteVentasCategoriasExcelView, ReporteVentasCategoriasView
 from .views import (
     ConfigFiscalCaiView,
+    ConfiguracionFiscalSARView,
     ConsumidorFinalView,
     FacturaAbonoView,
     FacturaAnularView,
     FacturaHistoricoView,
     FacturaListCreateView,
     NotaCreditoView,
+    PuntoVentaRangoSARView,
     RangoFiscalView,
     RutaAbonoView,
     RutaAnularView,
@@ -50,6 +52,12 @@ urlpatterns = [
     path("facturacion/facturas/", FacturaListCreateView.as_view(), name="facturas"),
     path("facturacion/consumidor-final/", ConsumidorFinalView.as_view(), name="facturas-consumidor-final"),
     path("facturacion/rangos/", RangoFiscalView.as_view(), name="rangos-fiscales"),
+    path("facturacion/configuracion-fiscal/", ConfiguracionFiscalSARView.as_view(), name="configuracion-fiscal-sar"),
+    path(
+        "facturacion/configuracion-fiscal/puntos/<int:punto_id>/",
+        PuntoVentaRangoSARView.as_view(),
+        name="configuracion-fiscal-sar-punto",
+    ),
     path("config-fiscal-cai/", ConfigFiscalCaiView.as_view(), name="config-fiscal-cai"),
     path("facturacion/facturas/<int:factura_id>/abonos/", FacturaAbonoView.as_view(), name="factura-abono"),
     path("facturacion/facturas/<int:factura_id>/anular/", FacturaAnularView.as_view(), name="factura-anular"),

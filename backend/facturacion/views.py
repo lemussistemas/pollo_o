@@ -24,14 +24,29 @@ from .billetes import alertas_sencillo_turno, normalizar_desglose
 from .models import (
     DENOMINACIONES_BILLETES,
     CanalFactura,
+    ConfiguracionFiscalEmisor,
     EstadoFactura,
     EstadoNota,
     EstadoTurnoCaja,
     Factura,
     RangoFiscal,
+    TipoFiscal,
     TurnoCaja,
 )
-from .services import FacturaError, _facturado, abonar, anular, compensar_factura, emitir_nota, en_camion, facturar, facturar_ruta, abrir_rango, saldos_de
+from .services import (
+    FacturaError,
+    _facturado,
+    abrir_rango,
+    abonar,
+    alertas_rango_fiscal,
+    anular,
+    compensar_factura,
+    emitir_nota,
+    en_camion,
+    facturar,
+    facturar_ruta,
+    saldos_de,
+)
 
 
 def _origen(line):
@@ -43,17 +58,46 @@ def _origen(line):
 
 
 def _rango(rango):
+    alert_data = alertas_rango_fiscal(rango)
     return {
         "id": rango.id,
+        "punto_id": rango.punto_id,
+        "punto_codigo": rango.punto.code if rango.punto_id else "",
+        "punto_nombre": rango.punto.name if rango.punto_id else "",
         "tipo": rango.tipo,
         "serie": rango.serie,
         "cai": rango.cai,
-        "fecha_limite": rango.fecha_limite,
+        "fecha_limite": rango.fecha_limite.isoformat() if rango.fecha_limite else None,
+        "fecha_limite_emision": rango.fecha_limite.isoformat() if rango.fecha_limite else None,
         "desde": rango.desde,
         "hasta": rango.hasta,
         "siguiente": rango.siguiente,
+        "rango_desde": rango.rango_desde,
+        "rango_hasta": rango.rango_hasta,
+        "correlativo_actual": rango.correlativo_actual,
+        "correlativo_actual_formateado": rango.correlativo_actual_formateado,
         "activo": rango.activo,
+        **alert_data,
     }
+
+
+def _emisor_dict(emisor):
+    return {
+        "id": emisor.id,
+        "nombre_emisor": emisor.nombre_emisor,
+        "nombre_comercial": emisor.nombre_comercial,
+        "propietario": emisor.propietario,
+        "direccion": emisor.direccion,
+        "telefono": emisor.telefono,
+        "rtn": emisor.rtn,
+        "correo": emisor.correo,
+        "actualizado_en": emisor.actualizado_en.isoformat() if emisor.actualizado_en else None,
+    }
+
+
+def _es_gerencia_o_admin(user):
+    role_code = getattr(getattr(user, "role", None), "code", "")
+    return bool(user.is_superuser or role_code in ("admin", "gerencia"))
 
 
 def _cliente_zona_label(codigo):
@@ -120,6 +164,9 @@ def _factura(factura):
         "numero": factura.numero,
         "cai": factura.cai,
         "fecha_limite": factura.fecha_limite,
+        "no_constancia_exonerada": factura.no_constancia_exonerada,
+        "nro_orden_exenta": factura.nro_orden_exenta,
+        "registro_sag": factura.registro_sag,
         "rango_desde": rango_desde,
         "rango_hasta": rango_hasta,
         "condicion": factura.condicion,
@@ -407,6 +454,15 @@ def _fecha(value):
         raise ValidationError({"fecha": "Indica la fecha."}) from exc
 
 
+def _fecha_opcional(value, field="fecha_vencimiento"):
+    if value in (None, ""):
+        return None
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except ValueError as exc:
+        raise ValidationError({field: f"Fecha inválida en {field} (use YYYY-MM-DD)."}) from exc
+
+
 def _decimal(value, field, message):
     try:
         return Decimal(str(value))
@@ -513,6 +569,10 @@ class FacturaListCreateView(APIView):
                 desglose_salida=request.data.get("desglose_salida"),
                 client_uuid=client_uuid,
                 is_offline_sync=is_offline_sync,
+                no_constancia_exonerada=request.data.get("no_constancia_exonerada") or "",
+                nro_orden_exenta=request.data.get("nro_orden_exenta") or "",
+                registro_sag=request.data.get("registro_sag") or "",
+                fecha_vencimiento=_fecha_opcional(request.data.get("fecha_vencimiento"), "fecha_vencimiento"),
             )
         except IntegrityError as exc:
             if client_uuid is not None:
@@ -899,6 +959,10 @@ class RutaFacturaView(APIView):
                 limpios,
                 request.user,
                 lleva_cai=bool(request.data.get("lleva_cai", False)),
+                no_constancia_exonerada=request.data.get("no_constancia_exonerada") or "",
+                nro_orden_exenta=request.data.get("nro_orden_exenta") or "",
+                registro_sag=request.data.get("registro_sag") or "",
+                fecha_vencimiento=_fecha_opcional(request.data.get("fecha_vencimiento"), "fecha_vencimiento"),
             )
         except FacturaError as exc:
             raise ValidationError({"detail": exc.message}) from exc
@@ -1014,15 +1078,20 @@ class RangoFiscalView(APIView):
             if previo is not None
             else None
         )
+        fecha_lim_raw = request.data.get("fecha_limite_emision") or request.data.get("fecha_limite")
+        fecha_lim = _fecha_opcional(fecha_lim_raw, "fecha_limite") if fecha_lim_raw not in (None, "") else timezone.localdate()
         try:
             nuevo = abrir_rango(
                 punto,
-                request.data.get("tipo"),
+                request.data.get("tipo") or TipoFiscal.FACTURA,
                 request.data.get("serie"),
                 request.data.get("cai"),
-                _fecha(request.data.get("fecha_limite")),
+                fecha_lim,
                 request.data.get("desde"),
                 request.data.get("hasta"),
+                rango_desde=request.data.get("rango_desde"),
+                rango_hasta=request.data.get("rango_hasta"),
+                correlativo_actual=request.data.get("correlativo_actual"),
             )
         except FacturaError as exc:
             raise ValidationError({"detail": exc.message}) from exc
@@ -1054,28 +1123,185 @@ class ConfigFiscalCaiView(APIView):
 
     def get(self, request):
         rangos = RangoFiscal.objects.select_related("punto").filter(activo=True).order_by("punto_id", "-id")
-        data = [
-            {
-                "id": r.id,
-                "punto_emision_id": r.punto_id,
-                "punto_codigo": r.punto.code if r.punto_id else "",
-                "punto_nombre": r.punto.name if r.punto_id else "",
-                "tipo": r.tipo,
-                "cai": r.cai,
-                "prefijo": r.serie,
-                "serie": r.serie,
-                "rango_inicial": r.desde,
-                "rango_final": r.hasta,
-                "desde": r.desde,
-                "hasta": r.hasta,
-                "correlativo_actual": r.siguiente,
-                "siguiente": r.siguiente,
-                "fecha_limite_emision": r.fecha_limite.isoformat() if r.fecha_limite else None,
-                "activo": r.activo,
-            }
-            for r in rangos
-        ]
+        data = []
+        for r in rangos:
+            alert_data = alertas_rango_fiscal(r)
+            data.append(
+                {
+                    "id": r.id,
+                    "punto_emision_id": r.punto_id,
+                    "punto_codigo": r.punto.code if r.punto_id else "",
+                    "punto_nombre": r.punto.name if r.punto_id else "",
+                    "tipo": r.tipo,
+                    "cai": r.cai,
+                    "prefijo": r.serie,
+                    "serie": r.serie,
+                    "rango_inicial": r.desde,
+                    "rango_final": r.hasta,
+                    "desde": r.desde,
+                    "hasta": r.hasta,
+                    "rango_desde": r.rango_desde,
+                    "rango_hasta": r.rango_hasta,
+                    "correlativo_actual": r.siguiente,
+                    "correlativo_actual_formateado": r.correlativo_actual_formateado,
+                    "siguiente": r.siguiente,
+                    "fecha_limite_emision": r.fecha_limite.isoformat() if r.fecha_limite else None,
+                    "activo": r.activo,
+                    **alert_data,
+                }
+            )
         return Response(data)
+
+
+def _config_fiscal_sar_payload():
+    emisor = ConfiguracionFiscalEmisor.obtener_activa()
+    puntos_qs = PuntoVenta.objects.filter(activo=True).order_by("sort_order", "name")
+    rangos_activos = {
+        r.punto_id: r
+        for r in RangoFiscal.objects.select_related("punto").filter(activo=True).order_by("punto_id", "-id")
+    }
+    puntos_data = []
+    rangos_data = []
+    alertas_globales = []
+    for punto in puntos_qs:
+        rango = rangos_activos.get(punto.id)
+        rango_dict = _rango(rango) if rango else None
+        puntos_data.append(
+            {
+                "id": punto.id,
+                "code": punto.code,
+                "name": punto.name,
+                "rango": rango_dict,
+            }
+        )
+        if rango_dict is not None:
+            rangos_data.append(rango_dict)
+            for al in rango_dict["alertas"]:
+                alertas_globales.append({"punto_id": punto.id, "punto_nombre": punto.name, **al})
+    return {
+        "emisor": _emisor_dict(emisor),
+        "puntos": puntos_data,
+        "rangos": rangos_data,
+        "alertas": alertas_globales,
+    }
+
+
+class ConfiguracionFiscalSARView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        return Response(_config_fiscal_sar_payload())
+
+    def put(self, request):
+        return self._actualizar_emisor(request)
+
+    def patch(self, request):
+        return self._actualizar_emisor(request)
+
+    def _actualizar_emisor(self, request):
+        if not _es_gerencia_o_admin(request.user):
+            raise PermissionDenied("Solo Gerencia o Administración pueden editar la configuración fiscal del emisor.")
+        emisor = ConfiguracionFiscalEmisor.obtener_activa()
+        datos_ant = _emisor_dict(emisor)
+        campos = ("nombre_emisor", "nombre_comercial", "propietario", "direccion", "telefono", "rtn", "correo")
+        for campo in campos:
+            if campo in request.data and request.data.get(campo) is not None:
+                valor = str(request.data.get(campo)).strip()
+                if not valor and campo in ("nombre_emisor", "rtn"):
+                    raise ValidationError({campo: f"El campo {campo} no puede quedar vacío."})
+                setattr(emisor, campo, valor)
+        emisor.actualizado_por = request.user
+        emisor.save()
+
+        from libros.accounting import registrar_trazabilidad
+
+        registrar_trazabilidad(
+            usuario=request.user,
+            modulo="contabilidad",
+            accion="config_fiscal_emisor",
+            referencia="EMISOR-SAR",
+            detalle=f"Configuración fiscal del emisor actualizada ({emisor.nombre_emisor} · RTN {emisor.rtn}).",
+            datos_anteriores=datos_ant,
+            datos_nuevos=_emisor_dict(emisor),
+        )
+        return Response(_config_fiscal_sar_payload(), status=status.HTTP_200_OK)
+
+
+class PuntoVentaRangoSARView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, punto_id):
+        punto = get_object_or_404(PuntoVenta, pk=punto_id)
+        rango = RangoFiscal.objects.select_related("punto").filter(punto=punto, activo=True).order_by("-id").first()
+        return Response(
+            {
+                "punto_id": punto.id,
+                "punto_codigo": punto.code,
+                "punto_nombre": punto.name,
+                "rango": _rango(rango) if rango else None,
+            }
+        )
+
+    def put(self, request, punto_id):
+        return self._guardar(request, punto_id)
+
+    def patch(self, request, punto_id):
+        return self._guardar(request, punto_id)
+
+    def post(self, request, punto_id):
+        return self._guardar(request, punto_id)
+
+    def _guardar(self, request, punto_id):
+        if not _es_gerencia_o_admin(request.user):
+            raise PermissionDenied("Solo Gerencia o Administración pueden configurar rangos fiscales SAR.")
+        punto = get_object_or_404(PuntoVenta, pk=punto_id)
+        previo = RangoFiscal.objects.filter(punto=punto, activo=True).order_by("-id").first()
+        datos_ant = _rango(previo) if previo is not None else None
+
+        fecha_raw = request.data.get("fecha_limite_emision") or request.data.get("fecha_limite")
+        if fecha_raw in (None, ""):
+            raise ValidationError({"fecha_limite_emision": "La fecha límite de emisión es obligatoria."})
+        fecha_limite = _fecha_opcional(fecha_raw, "fecha_limite_emision")
+
+        try:
+            nuevo = abrir_rango(
+                punto,
+                request.data.get("tipo") or TipoFiscal.FACTURA,
+                request.data.get("serie"),
+                request.data.get("cai"),
+                fecha_limite,
+                request.data.get("desde"),
+                request.data.get("hasta"),
+                rango_desde=request.data.get("rango_desde"),
+                rango_hasta=request.data.get("rango_hasta"),
+                correlativo_actual=request.data.get("correlativo_actual"),
+            )
+        except FacturaError as exc:
+            raise ValidationError({"detail": exc.message}) from exc
+
+        from libros.accounting import registrar_trazabilidad
+
+        registrar_trazabilidad(
+            usuario=request.user,
+            modulo="contabilidad",
+            accion="regla_fiscal_cai",
+            referencia=f"SAR-{punto.code}",
+            detalle=(
+                f"Rango SAR actualizado en {punto.name}: {nuevo.rango_desde} a {nuevo.rango_hasta} "
+                f"(actual {nuevo.correlativo_actual_formateado}), CAI {nuevo.cai}, límite {nuevo.fecha_limite.isoformat()}."
+            ),
+            datos_anteriores=datos_ant,
+            datos_nuevos=_rango(nuevo),
+        )
+        return Response(
+            {
+                "punto_id": punto.id,
+                "punto_codigo": punto.code,
+                "punto_nombre": punto.name,
+                "rango": _rango(nuevo),
+            },
+            status=status.HTTP_200_OK,
+        )
 
 
 class FacturaHistoricoView(APIView):

@@ -303,6 +303,76 @@ def _snapshot_linea(producto, cantidad, item):
 
 SAR_SERIE_RE = re.compile(r"^\d{3}-\d{3}-\d{2}$")
 SAR_SERIE_LOOSE_RE = re.compile(r"^(\d{3})-(\d{3})-(\d{2})\d+$")
+SAR_NUMERO_COMPLETO_RE = re.compile(r"^(\d{3}-\d{3}-\d{2})-(\d{8})$")
+
+
+def parsear_numero_sar(valor, campo="rango"):
+    limpio = (valor or "").strip()
+    match = SAR_NUMERO_COMPLETO_RE.match(limpio)
+    if not match:
+        raise FacturaError(
+            f"El campo {campo} debe respetar el formato SAR XXX-XXX-XX-XXXXXXXX (ej. 000-001-01-00000001)."
+        )
+    serie = match.group(1)
+    numero = int(match.group(2))
+    if numero < 1:
+        raise FacturaError(f"El correlativo en {campo} debe ser mayor o igual a 1.")
+    return serie, numero
+
+
+def validar_sin_solapamiento_rango(punto, serie, desde, hasta):
+    conflicto = (
+        RangoFiscal.objects.select_related("punto")
+        .filter(activo=True, serie=serie, desde__lte=hasta, hasta__gte=desde)
+        .exclude(punto=punto)
+        .order_by("id")
+        .first()
+    )
+    if conflicto is not None:
+        raise FacturaError(
+            f"El rango {serie}-{desde:08d} a {serie}-{hasta:08d} se solapa con el Punto de Venta "
+            f"'{conflicto.punto.name}' ({conflicto.serie}-{conflicto.desde:08d} a {conflicto.serie}-{conflicto.hasta:08d})."
+        )
+
+
+def alertas_rango_fiscal(rango, hoy=None):
+    hoy = hoy or timezone.localdate()
+    facturas_restantes = max(0, rango.hasta - rango.siguiente + 1)
+    alerta_vencido = bool(rango.fecha_limite and hoy > rango.fecha_limite)
+    alerta_agotado = facturas_restantes <= 0
+    alerta_pocas_facturas = facturas_restantes < 50
+    alertas = []
+    if alerta_vencido:
+        alertas.append(
+            {
+                "codigo": "fecha_limite_vencida",
+                "severidad": "critica",
+                "mensaje": f"El CAI de {rango.punto.name} venció el {rango.fecha_limite.isoformat()}.",
+            }
+        )
+    if alerta_agotado:
+        alertas.append(
+            {
+                "codigo": "rango_agotado",
+                "severidad": "critica",
+                "mensaje": f"El rango fiscal de {rango.punto.name} está agotado.",
+            }
+        )
+    elif alerta_pocas_facturas:
+        alertas.append(
+            {
+                "codigo": "pocas_facturas",
+                "severidad": "advertencia",
+                "mensaje": f"Quedan {facturas_restantes} facturas disponibles en {rango.punto.name}.",
+            }
+        )
+    return {
+        "facturas_restantes": facturas_restantes,
+        "alerta_vencido": alerta_vencido,
+        "alerta_pocas_facturas": alerta_pocas_facturas,
+        "alerta_agotado": alerta_agotado,
+        "alertas": alertas,
+    }
 
 
 def normalizar_serie_sar(serie, *, strict=True):
@@ -469,21 +539,70 @@ def cerrar_documento(factura):
 
 
 @transaction.atomic
-def abrir_rango(punto, tipo, serie, cai, fecha_limite, desde, hasta):
-    serie = (serie or "").strip()
+def abrir_rango(
+    punto,
+    tipo,
+    serie,
+    cai,
+    fecha_limite,
+    desde,
+    hasta,
+    siguiente=None,
+    rango_desde=None,
+    rango_hasta=None,
+    correlativo_actual=None,
+):
+    tipo = (tipo or TipoFiscal.FACTURA).strip()
     cai = (cai or "").strip()
     if tipo not in (TipoFiscal.FACTURA, TipoFiscal.TALONARIO):
         raise FacturaError("El tipo es factura o talonario.")
-    if not serie or not cai:
-        raise FacturaError("La serie y el CAI son obligatorios.")
-    serie = normalizar_serie_sar(serie, strict=True)
-    try:
-        desde = int(desde)
-        hasta = int(hasta)
-    except (TypeError, ValueError) as exc:
-        raise FacturaError("Indica el rango de numeración.") from exc
-    if desde < 1 or hasta < desde:
-        raise FacturaError("El rango de numeración no es válido.")
+    if not cai:
+        raise FacturaError("El CAI es obligatorio.")
+    if fecha_limite is None:
+        raise FacturaError("La fecha límite de emisión es obligatoria.")
+
+    if rango_desde not in (None, "") or rango_hasta not in (None, ""):
+        if rango_desde in (None, "") or rango_hasta in (None, ""):
+            raise FacturaError("Debes indicar tanto rango_desde como rango_hasta en formato XXX-XXX-XX-XXXXXXXX.")
+        serie_desde, desde = parsear_numero_sar(rango_desde, campo="rango_desde")
+        serie_hasta, hasta = parsear_numero_sar(rango_hasta, campo="rango_hasta")
+        if serie_desde != serie_hasta:
+            raise FacturaError("El prefijo SAR (XXX-XXX-XX) de rango_desde y rango_hasta debe coincidir.")
+        serie = serie_desde
+    else:
+        serie = (serie or "").strip()
+        if not serie:
+            raise FacturaError("La serie y el CAI son obligatorios.")
+        serie = normalizar_serie_sar(serie, strict=True)
+        try:
+            desde = int(desde)
+            hasta = int(hasta)
+        except (TypeError, ValueError) as exc:
+            raise FacturaError("Indica el rango de numeración.") from exc
+
+    if desde < 1 or hasta > 99999999:
+        raise FacturaError("El rango de numeración debe estar entre 00000001 y 99999999.")
+    if desde > hasta:
+        raise FacturaError("El rango inicial (rango_desde) no puede ser mayor que el rango final (rango_hasta).")
+
+    raw_corr = correlativo_actual if correlativo_actual not in (None, "") else siguiente
+    if raw_corr in (None, ""):
+        corr = desde
+    elif isinstance(raw_corr, str) and "-" in raw_corr:
+        serie_corr, corr = parsear_numero_sar(raw_corr, campo="correlativo_actual")
+        if serie_corr != serie:
+            raise FacturaError("El prefijo SAR de correlativo_actual debe coincidir con el del rango.")
+    else:
+        try:
+            corr = int(raw_corr)
+        except (TypeError, ValueError) as exc:
+            raise FacturaError("El correlativo actual debe ser un número entero o formato SAR XXX-XXX-XX-XXXXXXXX.") from exc
+
+    if corr < desde or corr > hasta:
+        raise FacturaError("El correlativo actual debe estar dentro del rango autorizado (entre rango_desde y rango_hasta).")
+
+    validar_sin_solapamiento_rango(punto, serie, desde, hasta)
+
     RangoFiscal.objects.filter(punto=punto, activo=True).update(activo=False)
     return RangoFiscal.objects.create(
         punto=punto,
@@ -493,7 +612,7 @@ def abrir_rango(punto, tipo, serie, cai, fecha_limite, desde, hasta):
         fecha_limite=fecha_limite,
         desde=desde,
         hasta=hasta,
-        siguiente=desde,
+        siguiente=corr,
         activo=True,
     )
 
@@ -511,6 +630,10 @@ def facturar(
     desglose_salida=None,
     client_uuid=None,
     is_offline_sync=False,
+    no_constancia_exonerada="",
+    nro_orden_exenta="",
+    registro_sag="",
+    fecha_vencimiento=None,
 ):
     try:
         verificar_periodo_abierto(fecha, usuario, "facturacion", punto.name, "emitir_factura")
@@ -530,6 +653,10 @@ def facturar(
         desglose_salida=desglose_salida,
         client_uuid=client_uuid,
         is_offline_sync=bool(is_offline_sync),
+        no_constancia_exonerada=no_constancia_exonerada,
+        nro_orden_exenta=nro_orden_exenta,
+        registro_sag=registro_sag,
+        fecha_vencimiento=fecha_vencimiento,
     )
 
 
@@ -547,6 +674,10 @@ def _facturar_atomic(
     desglose_salida=None,
     client_uuid=None,
     is_offline_sync=False,
+    no_constancia_exonerada="",
+    nro_orden_exenta="",
+    registro_sag="",
+    fecha_vencimiento=None,
 ):
     cliente_bloqueado = cliente.__class__.objects.select_for_update().get(pk=cliente.pk)
     if not cliente_bloqueado.activo:
@@ -683,6 +814,10 @@ def _facturar_atomic(
         punto=punto,
         cliente=cliente_bloqueado,
         fecha=fecha,
+        fecha_vencimiento=fecha_vencimiento,
+        no_constancia_exonerada=(no_constancia_exonerada or "").strip()[:80],
+        nro_orden_exenta=(nro_orden_exenta or "").strip()[:80],
+        registro_sag=(registro_sag or "").strip()[:80],
         nota=(nota or "")[:200],
         lleva_cai=bool(lleva_cai),
         es_documento_fiscal=bool(lleva_cai),
@@ -1178,12 +1313,46 @@ def _emitir_nota_atomic(factura, lineas, motivo, usuario, fecha):
     return nota
 
 
-def facturar_ruta(cliente, fecha, lineas, pagos, usuario, lleva_cai=False):
-    return run_with_sqlite_retry(_facturar_ruta_atomic, cliente, fecha, lineas, pagos, usuario, lleva_cai=lleva_cai)
+def facturar_ruta(
+    cliente,
+    fecha,
+    lineas,
+    pagos,
+    usuario,
+    lleva_cai=False,
+    no_constancia_exonerada="",
+    nro_orden_exenta="",
+    registro_sag="",
+    fecha_vencimiento=None,
+):
+    return run_with_sqlite_retry(
+        _facturar_ruta_atomic,
+        cliente,
+        fecha,
+        lineas,
+        pagos,
+        usuario,
+        lleva_cai=lleva_cai,
+        no_constancia_exonerada=no_constancia_exonerada,
+        nro_orden_exenta=nro_orden_exenta,
+        registro_sag=registro_sag,
+        fecha_vencimiento=fecha_vencimiento,
+    )
 
 
 @transaction.atomic
-def _facturar_ruta_atomic(cliente, fecha, lineas, pagos, usuario, lleva_cai=False):
+def _facturar_ruta_atomic(
+    cliente,
+    fecha,
+    lineas,
+    pagos,
+    usuario,
+    lleva_cai=False,
+    no_constancia_exonerada="",
+    nro_orden_exenta="",
+    registro_sag="",
+    fecha_vencimiento=None,
+):
     try:
         verificar_periodo_abierto(fecha, usuario, "facturacion", "Ruta", "emitir_factura_ruta")
     except PeriodoCerradoError as exc:
@@ -1277,6 +1446,10 @@ def _facturar_ruta_atomic(cliente, fecha, lineas, pagos, usuario, lleva_cai=Fals
         canal=CanalFactura.RUTA,
         vehiculo=carga.vehiculo,
         fecha=fecha,
+        fecha_vencimiento=fecha_vencimiento,
+        no_constancia_exonerada=(no_constancia_exonerada or "").strip()[:80],
+        nro_orden_exenta=(nro_orden_exenta or "").strip()[:80],
+        registro_sag=(registro_sag or "").strip()[:80],
         nota="",
         lleva_cai=bool(lleva_cai),
         es_documento_fiscal=bool(lleva_cai),

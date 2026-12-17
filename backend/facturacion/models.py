@@ -119,6 +119,9 @@ class Factura(TransactionalModelMixin):
     numero = models.CharField("número", max_length=20, blank=True)
     cai = models.CharField("CAI", max_length=120, blank=True)
     fecha_limite = models.DateField("fecha límite de emisión", null=True, blank=True)
+    no_constancia_exonerada = models.CharField("no. constancia exonerada", max_length=80, blank=True, default="")
+    nro_orden_exenta = models.CharField("nro. orden exenta", max_length=80, blank=True, default="")
+    registro_sag = models.CharField("registro SAG", max_length=80, blank=True, default="")
     condicion = models.CharField(
         "condición",
         max_length=20,
@@ -306,6 +309,77 @@ class RangoFiscal(models.Model):
 
     def __str__(self):
         return f"{self.serie} {self.punto}"
+
+    @property
+    def rango_desde(self):
+        return f"{self.serie}-{self.desde:08d}"
+
+    @property
+    def rango_hasta(self):
+        return f"{self.serie}-{self.hasta:08d}"
+
+    @property
+    def correlativo_actual(self):
+        return self.siguiente
+
+    @property
+    def correlativo_actual_formateado(self):
+        return f"{self.serie}-{self.siguiente:08d}"
+
+    @property
+    def fecha_limite_emision(self):
+        return self.fecha_limite
+
+    @property
+    def facturas_restantes(self):
+        return max(0, self.hasta - self.siguiente + 1)
+
+    @property
+    def alerta_vencido(self):
+        return bool(self.fecha_limite and timezone.localdate() > self.fecha_limite)
+
+    @property
+    def alerta_pocas_facturas(self):
+        return self.facturas_restantes < 50
+
+    @property
+    def alerta_agotado(self):
+        return self.facturas_restantes <= 0
+
+
+class ConfiguracionFiscalEmisor(models.Model):
+    nombre_emisor = models.CharField("nombre del emisor", max_length=200, default="DEPOSITO OLANCHITO")
+    nombre_comercial = models.CharField("nombre comercial", max_length=200, default="POLLO REY")
+    propietario = models.CharField("propietario", max_length=200, default="PROP. ELICEO CASTRO Y FAMILIA")
+    direccion = models.TextField(
+        "dirección",
+        default="BO. EL CENTRO, CALLE PRINCIPAL, LOCAL DE ESQUINA, 1 CUADRA AL NORTE DE LA COTOL, OLANCHITO, YORO",
+    )
+    telefono = models.CharField("teléfono", max_length=60, default="2446-2493")
+    rtn = models.CharField("RTN", max_length=32, default="07051954000776")
+    correo = models.EmailField("correo electrónico", max_length=120, default="tamar_1963@yahoo.es")
+    actualizado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="config_fiscal_emisor_actualizada",
+    )
+    actualizado_en = models.DateTimeField("actualizado en", auto_now=True)
+
+    class Meta:
+        verbose_name = "configuración fiscal del emisor"
+        verbose_name_plural = "configuración fiscal del emisor"
+
+    def __str__(self):
+        return f"{self.nombre_emisor} ({self.nombre_comercial})"
+
+    @classmethod
+    def obtener_activa(cls):
+        obj = cls.objects.order_by("id").first()
+        if obj is None:
+            obj = cls.objects.create()
+        return obj
 
 
 class NotaCredito(TransactionalModelMixin):
