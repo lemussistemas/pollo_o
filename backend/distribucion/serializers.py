@@ -35,7 +35,7 @@ def vehiculo_tiene_historial(vehiculo: Vehiculo) -> bool:
 
 class VehiculoSerializer(serializers.ModelSerializer):
     tipo_label = serializers.SerializerMethodField()
-    ruta_predeterminada_label = serializers.CharField(source="get_ruta_predeterminada_display", read_only=True)
+    ruta_predeterminada_label = serializers.SerializerMethodField()
     vendedor_nombre = serializers.SerializerMethodField()
     tiene_historial = serializers.SerializerMethodField()
 
@@ -62,6 +62,13 @@ class VehiculoSerializer(serializers.ModelSerializer):
 
     def get_tipo_label(self, vehiculo):
         return tipo_vehiculo_label(vehiculo.tipo)
+
+    def get_ruta_predeterminada_label(self, vehiculo):
+        code = (vehiculo.ruta_predeterminada or "").strip()
+        if not code:
+            return "Sin ruta"
+        label_map = self.context.get("ruta_label_map") or {}
+        return label_map.get(code, code.replace("_", " ").strip().title())
 
     def get_tiene_historial(self, vehiculo):
         return vehiculo_tiene_historial(vehiculo)

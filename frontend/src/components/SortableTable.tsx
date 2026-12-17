@@ -127,12 +127,13 @@ export function useSortableData<T>(
   }
 
   const sortedItems = useMemo(() => {
-    if (!sortConfig) return [...items]
+    const list: readonly T[] = Array.isArray(items) ? items : []
+    if (!sortConfig) return [...list]
     const { key, direction } = sortConfig
     const accessor = accessors?.[key]
-    return [...items].sort((a, b) => {
-      const va = accessor ? accessor(a) : (a as Record<string, unknown>)[key]
-      const vb = accessor ? accessor(b) : (b as Record<string, unknown>)[key]
+    return [...list].sort((a, b) => {
+      const va = accessor ? accessor(a) : (a as Record<string, unknown> | null | undefined)?.[key]
+      const vb = accessor ? accessor(b) : (b as Record<string, unknown> | null | undefined)?.[key]
       return compareValues(va, vb, direction)
     })
   }, [items, sortConfig, accessors])

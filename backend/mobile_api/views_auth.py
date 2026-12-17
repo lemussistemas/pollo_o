@@ -19,6 +19,7 @@ from accounts.views import ActiveUserTokenRefreshView
 from bodega.models import Existencia, TipoUbicacion
 from clientes.models import Cliente, PuntoVenta, RutaCliente, Zona, ZonaCliente
 from distribucion.models import Vehiculo
+from distribucion.serializers import tipo_vehiculo_label
 from productos.models import Categoria, PrecioEspecialCliente, Producto
 from productos.views import ensure_niveles_precio
 
@@ -53,7 +54,7 @@ def _mobile_profile(user):
                 "codigo": vehicle.codigo,
                 "nombre": vehicle.nombre,
                 "tipo": vehicle.tipo,
-                "tipo_label": vehicle.get_tipo_display(),
+                "tipo_label": tipo_vehiculo_label(vehicle.tipo),
             }
             if vehicle
             else None
@@ -201,7 +202,7 @@ class MobileAssignedVehicleView(APIView):
                     "codigo": vehicle.codigo,
                     "nombre": vehicle.nombre,
                     "tipo": vehicle.tipo,
-                    "tipo_label": vehicle.get_tipo_display(),
+                    "tipo_label": tipo_vehiculo_label(vehicle.tipo),
                     "vendedor_id": request.user.id,
                     "vendedor_nombre": request.user.get_full_name().strip() or request.user.username,
                 },

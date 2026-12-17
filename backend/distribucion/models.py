@@ -63,6 +63,12 @@ class Vehiculo(models.Model):
         verbose_name = "vehículo"
         verbose_name_plural = "vehículos"
 
+    def get_tipo_display(self) -> str:
+        cleaned = (self.tipo or "").strip()
+        if not cleaned:
+            return "Otro"
+        return dict(TipoVehiculo.choices).get(cleaned, cleaned.replace("_", " ").strip().title())
+
     def __str__(self):
         return self.nombre
 

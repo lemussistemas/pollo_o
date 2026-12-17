@@ -23,6 +23,7 @@ from .models import (
     TipoOrdenMantenimiento,
     Vehiculo,
 )
+from .serializers import tipo_vehiculo_label
 from .views import _es_gerencia
 
 
@@ -280,7 +281,7 @@ class MantenimientoResumenView(APIView):
                     "codigo": v.codigo,
                     "nombre": v.nombre,
                     "tipo": v.tipo,
-                    "tipo_label": v.get_tipo_display(),
+                    "tipo_label": tipo_vehiculo_label(v.tipo),
                     "kilometraje_actual": v.kilometraje_actual,
                     "en_mantenimiento": v.en_mantenimiento,
                     "motivo_mantenimiento": v.motivo_mantenimiento,

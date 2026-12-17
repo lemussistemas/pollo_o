@@ -245,3 +245,66 @@ class FlotaYEquiposClienteTests(TestCase):
         self.assertEqual(cheq_res.status_code, 200)
         ids_flota = {v["id"] for v in cheq_res.data["flota"]}
         self.assertNotIn(con_hist.id, ids_flota)
+
+    def test_smoke_listados_principales_erp_responden_200(self):
+        veh = Vehiculo.objects.create(
+            codigo="furgon-smoke-1",
+            nombre="Furgón Smoke",
+            tipo="Furgoneta",
+            placa="HAA-9001",
+            vendedor=self.vendedor_user,
+            activo=True,
+        )
+        self.vendedor_user.vehiculo_asignado = veh
+        self.vendedor_user.save(update_fields=["vehiculo_asignado"])
+
+        cliente = Cliente.objects.create(
+            codigo="CLI-SMOKE-01",
+            nombre="Cliente Smoke Test",
+            telefono="9988-0011",
+            zona="24_de_mayo",
+            ruta="olanchito",
+            punto=self.punto,
+        )
+        AsignacionEquipo.objects.create(
+            cliente=cliente,
+            sku="EQ-SMOKE-01",
+            serie="SER-SMOKE-01",
+            descripcion="Congelador Smoke",
+            nombre="Congelador Smoke",
+            tipo="congelador",
+            cliente_final=cliente.nombre,
+        )
+
+        self.client.force_authenticate(user=self.admin_user)
+        endpoints = [
+            "/api/auth/me/",
+            "/api/productos/",
+            "/api/productos/opciones/",
+            "/api/bodega/existencias/",
+            "/api/bodega/opciones/",
+            "/api/bodega/movimientos/",
+            "/api/bodega/mermas-danados/",
+            "/api/clientes/",
+            "/api/clientes/opciones/",
+            "/api/clientes/creditos/solicitudes/",
+            "/api/equipo/",
+            "/api/distribucion/vehiculos/",
+            "/api/distribucion/chequeos/",
+            "/api/distribucion/rutas/",
+            "/api/distribucion/cargas/",
+            "/api/distribucion/despachos/",
+            "/api/distribucion/retornos/",
+            "/api/distribucion/mantenimiento/resumen/",
+            "/api/facturacion/facturas/",
+            "/api/facturacion/historico/",
+            "/api/alertas/centro/",
+        ]
+        for ep in endpoints:
+            res = self.client.get(ep)
+            self.assertEqual(res.status_code, 200, f"{ep} respondió {res.status_code}: {getattr(res, 'data', None)}")
+
+        self.client.force_authenticate(user=self.vendedor_user)
+        mob_res = self.client.get("/api/mobile/v1/vehicles/assigned/")
+        self.assertEqual(mob_res.status_code, 200, mob_res.data)
+        self.assertEqual(mob_res.data["vehiculo"]["tipo_label"], "Furgoneta")
