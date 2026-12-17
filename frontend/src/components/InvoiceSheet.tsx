@@ -1,6 +1,7 @@
 import { useRef, useState } from "react"
 import type { FormEvent } from "react"
 
+import { DEFAULT_EMISOR_FISCAL_SAR, type EmisorFiscalSAR } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { numeroALetrasLempiras } from "../money.ts"
 import { AnularCompensarModal, type AnularCompensarPayload } from "./AnularCompensarModal.tsx"
@@ -27,6 +28,9 @@ export type Documento = {
   numero: string
   cai: string
   fecha_limite: string | null
+  no_constancia_exonerada?: string
+  nro_orden_exenta?: string
+  registro_sag?: string
   rango_desde?: string
   rango_hasta?: string
   condicion: string
@@ -85,21 +89,31 @@ export type Documento = {
 }
 
 const FORMAS: Record<string, string> = {
-  efectivo: "Efectivo",
-  transferencia: "Transferencia",
-  mixto: "Mixto",
-  credito: "Crédito",
+  efectivo: "EFECTIVO",
+  transferencia: "TRANSFERENCIA",
+  mixto: "MIXTO",
+  credito: "CRÉDITO",
 }
 
 const CONDICIONES: Record<string, string> = {
-  contado: "Contado",
-  credito: "Crédito",
+  contado: "CONTADO",
+  credito: "CRÉDITO",
 }
 
 function fecha(value: string | null | undefined) {
   if (!value) return "—"
   const [year, month, day] = value.slice(0, 10).split("-")
   return `${day}/${month}/${year}`
+}
+
+function fechaHoraImpresion() {
+  const now = new Date()
+  const dd = String(now.getDate()).padStart(2, "0")
+  const mm = String(now.getMonth() + 1).padStart(2, "0")
+  const yyyy = now.getFullYear()
+  const hh = String(now.getHours()).padStart(2, "0")
+  const min = String(now.getMinutes()).padStart(2, "0")
+  return `${dd}/${mm}/${yyyy} ${hh}:${min}`
 }
 
 function lempiras(value: string | number | null | undefined) {
@@ -114,15 +128,16 @@ function num2(value: string | number | null | undefined) {
   return amount.toLocaleString("es-HN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
-function cantidad(value: string, unidad: string) {
+function cantFmt(value: string | number) {
   const amount = Number(value)
-  if (Number.isNaN(amount)) return value
-  return `${amount.toLocaleString("es-HN", { maximumFractionDigits: 3 })} ${unidad === "libra" ? "lb" : "und"}`
+  if (Number.isNaN(amount)) return String(value)
+  return amount.toLocaleString("es-HN", { maximumFractionDigits: 3 })
 }
 
 export function InvoiceSheet({
   factura,
   empresa,
+  emisor,
   canAct,
   onAnular,
   onAbono,
@@ -130,6 +145,7 @@ export function InvoiceSheet({
 }: {
   factura: Documento
   empresa: string
+  emisor?: EmisorFiscalSAR | null
   canAct: boolean
   onAnular: (id: number, payload: AnularCompensarPayload) => Promise<void>
   onAbono: (id: number, forma: string, monto: string, referencia: string) => Promise<void>
@@ -143,23 +159,56 @@ export function InvoiceSheet({
   const [referencia, setReferencia] = useState("")
   const [notaMotivo, setNotaMotivo] = useState("")
   const [notaQtys, setNotaQtys] = useState<Record<string, string>>({})
+  const [impresoEn, setImpresoEn] = useState(() => fechaHoraImpresion())
   const sheet = useRef<HTMLElement>(null)
 
   const abierta = canAct && factura.estado === "vigente"
   const roleCode = user?.role?.code || ""
-  const canAnular = factura.estado === "vigente" && (roleCode === "admin" || roleCode === "gerencia" || roleCode === "contador")
+  const canAnular =
+    factura.estado === "vigente" && (roleCode === "admin" || roleCode === "gerencia" || roleCode === "contador")
   const saldo = Number(factura.saldo)
 
-  // Separación estricta entre Factura Fiscal (con CAI) y Comprobante Interno (sin CAI)
   const esFiscal = Boolean(factura.lleva_cai || (factura.cai && factura.serie && factura.numero))
-  const tituloDocumento = esFiscal ? "FACTURA" : "NOTA DE VENTA / COMPROBANTE INTERNO"
+  const tituloDocumento = esFiscal ? "FACTURA DE VENTA" : "COMPROBANTE INTERNO"
   const correlativoDocumento = esFiscal && factura.numero ? `${factura.serie}-${factura.numero}` : factura.codigo
-  const rtnCliente = (factura.rtn || factura.cliente.rtn || "").trim() || "00000000000000 (Consumidor Final)"
-  const emisorNombre = empresa || "Depósito Olanchito · Distribuidora Pollo Rey"
+  const rtnCliente = (factura.rtn || factura.cliente.rtn || "").trim() || "00000000000000"
+
+  const emisorData: EmisorFiscalSAR = {
+    ...DEFAULT_EMISOR_FISCAL_SAR,
+    ...(emisor || {}),
+    nombre_emisor: emisor?.nombre_emisor || empresa || DEFAULT_EMISOR_FISCAL_SAR.nombre_emisor,
+  }
+
+  const cajeroNombre = factura.vendedor_nombre || user?.full_name || "Caja"
+  const atendioNombre = factura.vendedor_nombre || factura.punto.name || "Sala de Ventas"
+  const equipoNombre = factura.vehiculo_nombre || factura.punto.name || "POS"
+
+  const descuentosCalculados = Math.max(
+    Number(factura.descuento || 0),
+    (factura.lineas ?? []).reduce((acc, line) => {
+      const cantNum = Number(line.cantidad)
+      const precioNum = Number(line.precio)
+      const precioBaseNum = line.precio_base !== undefined ? Number(line.precio_base) : precioNum
+      const descExplicit = Number(line.descuento ?? 0)
+      const descRebaja =
+        precioBaseNum > precioNum ? Math.round((precioBaseNum - precioNum) * cantNum * 100) / 100 : 0
+      return Math.round((acc + descExplicit + descRebaja) * 100) / 100
+    }, 0)
+  )
+
+  const importeExento = Number(factura.exenta || 0)
+  const importeExonerado = 0
+  const gravado15 = Number(factura.gravada_15 || 0)
+  const gravado18 = Number(factura.gravada_18 || 0)
+  const isv15 = Number(factura.isv_15 || 0)
+  const isv18 = Number(factura.isv_18 || 0)
+  const subtotalBruto =
+    Math.round((importeExento + importeExonerado + gravado15 + gravado18 + descuentosCalculados) * 100) / 100
 
   function imprimir() {
     const node = sheet.current
     if (!node) return
+    setImpresoEn(fechaHoraImpresion())
     document.body.classList.add("printing-invoice")
     node.classList.add("is-printing")
     const finish = () => {
@@ -200,135 +249,99 @@ export function InvoiceSheet({
     })
   }
 
+  const formaPagoTexto = [
+    CONDICIONES[factura.condicion] ?? factura.condicion.toUpperCase(),
+    FORMAS[factura.forma_pago] ?? factura.forma_pago.toUpperCase(),
+  ]
+    .filter(Boolean)
+    .join(" · ")
+
   return (
-    <article ref={sheet} className={factura.estado === "anulada" ? "invoice-sheet void" : "invoice-sheet"}>
-      <p className="invoice-print">
-        <button type="button" className="button button-quiet" onClick={imprimir}>
-          Imprimir ({esFiscal ? "Factura" : "Comprobante"})
+    <article
+      ref={sheet}
+      className={factura.estado === "anulada" ? "invoice-sheet ticket-sheet void" : "invoice-sheet ticket-sheet"}
+    >
+      {/* Barra de acciones dentro del modal (oculta en impresión) */}
+      <div className="invoice-print no-print">
+        <button type="button" className="button" onClick={imprimir}>
+          Imprimir Ticket
         </button>
-      </p>
+        {canAnular ? (
+          <button
+            type="button"
+            className="button button-danger"
+            onClick={() => setShowAnularModal(true)}
+          >
+            Anular / Compensar
+          </button>
+        ) : null}
+      </div>
 
-      {/* Cabecera en 2 columnas */}
-      <header className="doc-sheet-header">
-        <div className="doc-issuer-box">
-          <div className="doc-issuer-top">
-            <img src="/logos/deposito-olanchito.jpg" alt="Depósito Olanchito" className="doc-logo" />
-            <div>
-              <strong style={{ fontSize: "1.05rem", color: "#10284a" }}>{emisorNombre}</strong>
-              {esFiscal ? (
-                <div style={{ fontSize: "0.8rem", color: "#475569" }}>
-                  <div>RTN Emisor: 0801-9000-000000 · Olanchito, Yoro, Honduras</div>
-                  <div>Tel: +504 2446-0000 · Correo: facturacion@depositoolanchito.hn</div>
-                </div>
-              ) : (
-                <div style={{ fontSize: "0.8rem", color: "#475569" }}>
-                  Punto de venta: {factura.punto.name} · Documento operativo interno
-                </div>
-              )}
-            </div>
-          </div>
+      {/* Ticket térmico oficial SAR 80 mm */}
+      <div className="sar-ticket-80mm">
+        {/* 1. Encabezado centrado del emisor */}
+        <header className="sar-ticket-header">
+          <div className="sar-ticket-emisor-main">{emisorData.nombre_emisor}</div>
+          {emisorData.nombre_comercial ? (
+            <div className="sar-ticket-emisor-sub">{emisorData.nombre_comercial}</div>
+          ) : null}
+          {emisorData.propietario ? <div className="sar-ticket-line">{emisorData.propietario}</div> : null}
+          {emisorData.direccion ? <div className="sar-ticket-line">{emisorData.direccion}</div> : null}
+          {emisorData.telefono ? <div className="sar-ticket-line">TEL: {emisorData.telefono}</div> : null}
+          <div className="sar-ticket-line">RTN: {emisorData.rtn}</div>
+          {emisorData.correo ? <div className="sar-ticket-line">CORREO: {emisorData.correo}</div> : null}
+        </header>
 
-          <div className="doc-client-box">
-            <div>
-              <strong>Cliente:</strong> {factura.cliente.codigo} · {factura.cliente.nombre}
-            </div>
-            <div>
-              <strong>RTN:</strong> {esFiscal ? rtnCliente : factura.cliente.rtn || "Consumidor Final"}
-            </div>
-            <div>
-              <strong>Dirección:</strong> {factura.cliente.direccion || "Olanchito, Yoro"}
-              {factura.cliente.zona ? ` (${factura.cliente.zona})` : ""}
-            </div>
-            <div>
-              <strong>Punto / Ruta:</strong> {factura.punto.name}
-              {factura.ruta_label ? ` · ${factura.ruta_label}` : ""}
-              {factura.cliente.telefono ? ` · Tel: ${factura.cliente.telefono}` : ""}
-            </div>
-          </div>
-        </div>
+        <div className="sar-ticket-sep" />
 
-        <div className="doc-meta-box">
+        {/* 2. Título y metadatos */}
+        <div className="sar-ticket-title">{tituloDocumento}</div>
+        {factura.estado === "anulada" ? (
+          <div className="sar-ticket-void-banner">*** DOCUMENTO ANULADO ***</div>
+        ) : null}
+
+        <div className="sar-ticket-meta">
           <div>
-            <div className="doc-title-badge">{tituloDocumento}</div>
-            <div className="doc-correlativo">N° {correlativoDocumento}</div>
+            <strong>FACTURA:</strong> {correlativoDocumento}
           </div>
-          {esFiscal ? (
-            <div style={{ fontSize: "0.78rem", wordBreak: "break-all" }}>
-              <strong>CAI:</strong> {factura.cai}
+          <div>
+            <strong>FECHA:</strong> {fecha(factura.fecha)}
+          </div>
+          <div>
+            <strong>CAJERO:</strong> {cajeroNombre}
+          </div>
+          <div>
+            <strong>ATENDIÓ:</strong> {atendioNombre}
+          </div>
+          {factura.condicion === "credito" && factura.fecha_vencimiento ? (
+            <div>
+              <strong>VENCE:</strong> {fecha(factura.fecha_vencimiento)}
             </div>
           ) : null}
           <div>
-            <div>
-              <strong>Fecha de emisión:</strong> {fecha(factura.fecha)}
-            </div>
-            {factura.condicion === "credito" && factura.fecha_vencimiento ? (
-              <div>
-                <strong>Fecha de vencimiento:</strong> {fecha(factura.fecha_vencimiento)}
-              </div>
-            ) : null}
-            <div>
-              <strong>Condición:</strong> {CONDICIONES[factura.condicion] ?? factura.condicion} ·{" "}
-              {FORMAS[factura.forma_pago] ?? factura.forma_pago}
-            </div>
-            <div>
-              <strong>Estado:</strong>{" "}
-              <span className={factura.estado === "anulada" ? "badge-pill badge-danger" : "badge-pill badge-ok"}>
-                {factura.estado === "anulada" ? "Anulada" : "Vigente"}
-              </span>
-            </div>
+            <strong>CLIENTE:</strong> {factura.cliente.nombre}
+          </div>
+          <div>
+            <strong>RTN:</strong> {rtnCliente}
+          </div>
+          <div>
+            <strong>DIRECCIÓN:</strong> {factura.cliente.direccion || "OLANCHITO, YORO"}
           </div>
         </div>
-      </header>
 
-      {/* Franja normativa SAR únicamente si es Factura Fiscal con CAI */}
-      {esFiscal ? (
-        <div className="doc-sar-strip">
-          <span>
-            <strong>Punto de emisión:</strong> {factura.punto.name} ({factura.serie})
-          </span>
-          <span>
-            <strong>Fecha límite de emisión:</strong> {fecha(factura.fecha_limite)}
-          </span>
-          {factura.rango_desde && factura.rango_hasta ? (
-            <span>
-              <strong>Rango autorizado:</strong> Del {factura.rango_desde} al {factura.rango_hasta}
-            </span>
-          ) : null}
-          <span>
-            <strong>Ref. interna:</strong> {factura.codigo}
-          </span>
-        </div>
-      ) : null}
+        <div className="sar-ticket-sep" />
 
-      {factura.origen === "android" ? (
-        <div className="actions invoice-actions" style={{ marginBottom: "0.6rem" }}>
-          <span className="badge-pill badge-info">Origen: Android (Ruta)</span>
-          {factura.vehiculo_nombre ? <span className="badge-pill badge-muted">{factura.vehiculo_nombre}</span> : null}
-          {factura.vendedor_nombre ? <span className="badge-pill badge-muted">Vendedor: {factura.vendedor_nombre}</span> : null}
-        </div>
-      ) : null}
-
-      {/* Tabla de detalle con columnas netas */}
-      <div className="table-wrap">
-        <table className="doc-detail-table">
+        {/* 3. Tabla PRODUCTO | DESC | TOTAL (2 líneas por ítem) */}
+        <table className="sar-ticket-items">
           <thead>
             <tr>
-              <th>Código</th>
-              <th className="money">Cant.</th>
-              <th>UM</th>
-              <th className="money">Libras</th>
-              <th>Descripción</th>
-              <th className="money">P. Unit.</th>
-              <th className="money">V. Exentas</th>
-              <th className="money">Descuento</th>
-              <th className="money">V. Exonerada</th>
-              <th className="money">V. Gravadas</th>
+              <th className="col-prod">PRODUCTO</th>
+              <th className="col-desc">DESC</th>
+              <th className="col-tot">TOTAL</th>
             </tr>
           </thead>
           <tbody>
             {(factura.lineas ?? []).map((line) => {
-              const um = line.unidad_medida || (line.unidad === "libra" ? "LB" : "UN")
-              const librasNum = Number(line.libras ?? (line.unidad === "libra" ? line.cantidad : 0))
               const cantNum = Number(line.cantidad)
               const precioNum = Number(line.precio)
               const precioBaseNum = line.precio_base !== undefined ? Number(line.precio_base) : precioNum
@@ -341,225 +354,211 @@ export function InvoiceSheet({
               const descMostrar = Math.round((descExplicit + descRebaja) * 100) / 100
               const impTotal = Number(line.importe)
               const brutoSinIsv = Math.round((cantNum * precioNum - descExplicit) * 100) / 100
-              const baseNeto =
-                line.base_imponible !== undefined && Number(line.base_imponible) > 0
-                  ? Number(line.base_imponible)
-                  : brutoSinIsv
               const tasaNum =
                 line.tasa_impuesto !== undefined
                   ? Number(line.tasa_impuesto)
                   : Math.abs(impTotal - brutoSinIsv) < 0.02
                     ? 0
                     : 15
-              const esExenta = tasaNum === 0
+              const sufijo = tasaNum === 0 ? "E" : "G"
+              const codigoPrefijo = line.codigo_articulo ? `${line.codigo_articulo} ` : ""
 
               return (
                 <tr key={line.id}>
-                  <td className="code-mono">{line.codigo_articulo || "—"}</td>
-                  <td className="money">{cantNum.toLocaleString("es-HN", { maximumFractionDigits: 3 })}</td>
-                  <td>{um}</td>
-                  <td className="money">
-                    {librasNum > 0 ? librasNum.toLocaleString("es-HN", { maximumFractionDigits: 3 }) : "—"}
+                  <td colSpan={3} className="sar-ticket-item-cell">
+                    <div className="sar-ticket-item-line1">
+                      {codigoPrefijo}
+                      {line.producto_nombre}
+                    </div>
+                    <div className="sar-ticket-item-line2">
+                      <span className="sar-ticket-item-qty">
+                        {cantFmt(line.cantidad)} x {num2(pUnitMostrar)}
+                      </span>
+                      <span className="sar-ticket-item-desc">{num2(descMostrar)}</span>
+                      <span className="sar-ticket-item-total">
+                        {num2(impTotal)} {sufijo}
+                      </span>
+                    </div>
                   </td>
-                  <td>
-                    {line.producto_nombre}
-                    {line.lote ? <span className="perm-help"> · Lote {line.lote}</span> : null}
-                    {Number(line.acreditado) > 0 ? (
-                      <div className="perm-help">Acreditado: {cantidad(line.acreditado, line.unidad)}</div>
-                    ) : null}
-                  </td>
-                  <td className="money">{num2(pUnitMostrar)}</td>
-                  <td className="money">{esExenta ? num2(baseNeto) : "0.00"}</td>
-                  <td className="money">{num2(descMostrar)}</td>
-                  <td className="money">0.00</td>
-                  <td className="money">{!esExenta ? num2(baseNeto) : "0.00"}</td>
                 </tr>
               )
             })}
           </tbody>
         </table>
-      </div>
 
-      {/* Bloque inferior en 2 zonas */}
-      <div className="doc-bottom-grid">
-        <div className="doc-left-zone">
-          <div className="doc-amount-words">{numeroALetrasLempiras(Number(factura.total_documento))}</div>
+        <div className="sar-ticket-sep" />
 
-          {esFiscal ? (
-            <div className="doc-sar-boxes">
-              <div>
-                <strong>N° Correlativo Orden de Compra Exenta:</strong> ____________________________
-              </div>
-              <div>
-                <strong>N° Correlativo Constancia Registro de Exonerados:</strong> _______________________
-              </div>
-              <div>
-                <strong>N° Identificativo Registro SAG:</strong> ____________________________________
-              </div>
-            </div>
-          ) : null}
+        {/* 4. Totales SAR alineados a la derecha */}
+        <table className="sar-ticket-totals">
+          <tbody>
+            <tr>
+              <td>SUBTOTAL</td>
+              <td className="num">L {num2(subtotalBruto)}</td>
+            </tr>
+            <tr>
+              <td>IMPORTE EXENTO</td>
+              <td className="num">L {num2(importeExento)}</td>
+            </tr>
+            <tr>
+              <td>IMPORTE EXONERADO</td>
+              <td className="num">L {num2(importeExonerado)}</td>
+            </tr>
+            <tr>
+              <td>DESCUENTOS Y REBAJAS</td>
+              <td className="num">L {num2(descuentosCalculados)}</td>
+            </tr>
+            <tr>
+              <td>IMPORTE GRAVADO 15%</td>
+              <td className="num">L {num2(gravado15)}</td>
+            </tr>
+            <tr>
+              <td>IMPORTE GRAVADO 18%</td>
+              <td className="num">L {num2(gravado18)}</td>
+            </tr>
+            <tr>
+              <td>ISV 15%</td>
+              <td className="num">L {num2(isv15)}</td>
+            </tr>
+            <tr>
+              <td>ISV 18%</td>
+              <td className="num">L {num2(isv18)}</td>
+            </tr>
+            <tr className="sar-ticket-grand-total">
+              <td>TOTAL A PAGAR</td>
+              <td className="num">L {num2(factura.total_documento)}</td>
+            </tr>
+          </tbody>
+        </table>
 
-          <div className="doc-signature-line">Recibido Conforme Cliente</div>
-
-          {esFiscal ? (
-            <div style={{ fontSize: "0.78rem", color: "#334155" }}>
-              <div>
-                <strong>Original:</strong> Cliente · <strong>Copia:</strong> Obligado Tributario Emisor
-              </div>
-              <div style={{ fontWeight: 800, marginTop: "0.15rem" }}>
-                LA FACTURA ES EN BENEFICIO DE TODOS EXÍJALA
-              </div>
-            </div>
-          ) : null}
+        <div className="sar-ticket-son">
+          <strong>SON:</strong> {numeroALetrasLempiras(Number(factura.total_documento))}
         </div>
 
-        <div>
-          <table className="doc-totals-table">
-            <tbody>
-              <tr>
-                <td>Sub Total Exento</td>
-                <td className="money">{lempiras(factura.exenta)}</td>
-              </tr>
-              <tr>
-                <td>Sub Total 15%</td>
-                <td className="money">{lempiras(factura.gravada_15)}</td>
-              </tr>
-              <tr>
-                <td>Sub Total 18%</td>
-                <td className="money">{lempiras(factura.gravada_18)}</td>
-              </tr>
-              <tr>
-                <td>Descuento</td>
-                <td className="money">
-                  {lempiras(
-                    Math.max(
-                      Number(factura.descuento || 0),
-                      factura.lineas.reduce((acc, line) => {
-                        const cantNum = Number(line.cantidad)
-                        const precioNum = Number(line.precio)
-                        const precioBaseNum = line.precio_base !== undefined ? Number(line.precio_base) : precioNum
-                        const descExplicit = Number(line.descuento ?? 0)
-                        const descRebaja =
-                          precioBaseNum > precioNum
-                            ? Math.round((precioBaseNum - precioNum) * cantNum * 100) / 100
-                            : 0
-                        return Math.round((acc + descExplicit + descRebaja) * 100) / 100
-                      }, 0),
-                    ),
-                  )}
-                </td>
-              </tr>
-              <tr>
-                <td>Rebajas</td>
-                <td className="money">{lempiras(0)}</td>
-              </tr>
-              <tr>
-                <td>Tasa 0%</td>
-                <td className="money">{lempiras(0)}</td>
-              </tr>
-              <tr>
-                <td>I.S.V. Tasa 15%</td>
-                <td className="money">{lempiras(factura.isv_15)}</td>
-              </tr>
-              <tr>
-                <td>I.S.V. Tasa 18%</td>
-                <td className="money">{lempiras(factura.isv_18)}</td>
-              </tr>
-              <tr className="doc-grand-total">
-                <td>{esFiscal ? "Total Factura" : "Total Comprobante"}</td>
-                <td className="money">{lempiras(factura.total_documento)}</td>
-              </tr>
-            </tbody>
-          </table>
-
-          <div style={{ marginTop: "0.55rem", fontSize: "0.84rem" }}>
-            {(factura.pagos ?? []).map((pago) => (
-              <div key={pago.id}>
-                {FORMAS[pago.forma] ?? pago.forma}: <strong>{lempiras(pago.monto)}</strong>
-                {pago.referencia ? ` · ${pago.referencia}` : ""} ({fecha(pago.creado_en)})
-              </div>
-            ))}
-            <div style={{ marginTop: "0.25rem", fontWeight: 700 }}>
-              Cobrado: {lempiras(factura.pagado)} · Saldo: {lempiras(factura.saldo)}
-            </div>
+        <div className="sar-ticket-pago">
+          <div>
+            <strong>FORMA DE PAGO:</strong> {formaPagoTexto}
           </div>
+          {(factura.pagos ?? []).map((pago) => (
+            <div key={pago.id}>
+              {FORMAS[pago.forma] ?? pago.forma.toUpperCase()}: L {num2(pago.monto)}
+              {pago.referencia ? ` (${pago.referencia})` : ""}
+            </div>
+          ))}
         </div>
+
+        <div className="sar-ticket-sep" />
+
+        {/* 5. Pie legal SAR */}
+        <footer className="sar-ticket-footer">
+          <div>No Constancia Exonerada: {factura.no_constancia_exonerada || "________________"}</div>
+          <div>Nro Orden Exenta: {factura.nro_orden_exenta || "_______________________"}</div>
+          <div>Registro del SAG: {factura.registro_sag || "_______________________"}</div>
+
+          {esFiscal ? (
+            <>
+              <div className="sar-ticket-legal-spacer" />
+              <div>
+                <strong>FECHA LÍMITE DE EMISIÓN:</strong> {fecha(factura.fecha_limite)}
+              </div>
+              <div>
+                <strong>RANGO AUTORIZADO:</strong>
+                <div className="sar-ticket-mono">
+                  Desde: {factura.rango_desde || "—"}
+                </div>
+                <div className="sar-ticket-mono">
+                  Hasta: {factura.rango_hasta || "—"}
+                </div>
+              </div>
+              <div className="sar-ticket-cai">
+                <strong>CAI:</strong> {factura.cai}
+              </div>
+            </>
+          ) : (
+            <div className="sar-ticket-legal-spacer">Documento operativo interno (sin CAI)</div>
+          )}
+
+          <div className="sar-ticket-sep" />
+
+          <div className="sar-ticket-center">ORIGINAL: CLIENTE &nbsp; COPIA: EMISOR</div>
+          <div>EQUIPO: {equipoNombre}</div>
+          <div>IMPRESIÓN: {impresoEn}</div>
+          <div className="sar-ticket-closing">Factura es Beneficio de todos. Exíjala.</div>
+        </footer>
       </div>
 
-      {(factura.notas ?? []).map((nota) => (
-        <p key={nota.id} className="perm-help" style={{ marginTop: "0.45rem" }}>
-          Nota de crédito {nota.codigo} · {fecha(nota.fecha)} · {nota.motivo} · {lempiras(nota.total)}
-        </p>
-      ))}
+      {/* Información operativa adicional fuera del ticket (oculta en impresión) */}
+      <div className="no-print" style={{ marginTop: "0.75rem" }}>
+        {(factura.notas ?? []).map((nota) => (
+          <p key={nota.id} className="perm-help" style={{ marginTop: "0.35rem" }}>
+            Nota de crédito {nota.codigo} · {fecha(nota.fecha)} · {nota.motivo} · {lempiras(nota.total)}
+          </p>
+        ))}
 
-      {factura.estado === "anulada" ? (
-        <p className="notice" style={{ marginTop: "0.6rem" }}>
-          Anulada {fecha(factura.anulado_en)}. {factura.motivo_anulacion}
-        </p>
-      ) : null}
+        {factura.estado === "anulada" ? (
+          <p className="notice" style={{ marginTop: "0.5rem" }}>
+            Anulada {fecha(factura.anulado_en)}. {factura.motivo_anulacion}
+          </p>
+        ) : null}
 
-      {abierta && saldo > 0 ? (
-        <form className="invoice-actions" onSubmit={abonar}>
-          <h3>Abono</h3>
-          <label>
-            Forma
-            <select value={forma} onChange={(event) => setForma(event.target.value)}>
-              <option value="efectivo">Efectivo</option>
-              <option value="transferencia">Transferencia</option>
-            </select>
-          </label>
-          <label>
-            Monto
-            <input className="count-input" inputMode="decimal" value={monto} onChange={(event) => setMonto(event.target.value)} />
-          </label>
-          <label>
-            Referencia
-            <input value={referencia} onChange={(event) => setReferencia(event.target.value)} />
-          </label>
-          <button type="submit" className="button">
-            Abonar
-          </button>
-        </form>
-      ) : null}
-
-      {abierta && saldo > 0 ? (
-        <form className="invoice-actions" onSubmit={acreditar}>
-          <h3>Nota de crédito</h3>
-          <p className="perm-help">Devuelve cantidad a lo pendiente y baja el saldo. No puede dejar el documento por debajo de lo cobrado.</p>
-          {(factura.lineas ?? []).map((line) => (
-            <label key={line.id}>
-              {line.producto_nombre}
+        {abierta && saldo > 0 ? (
+          <form className="invoice-actions" onSubmit={abonar}>
+            <h3>Abono (Saldo: {lempiras(factura.saldo)})</h3>
+            <label>
+              Forma
+              <select value={forma} onChange={(event) => setForma(event.target.value)}>
+                <option value="efectivo">Efectivo</option>
+                <option value="transferencia">Transferencia</option>
+              </select>
+            </label>
+            <label>
+              Monto
               <input
                 className="count-input"
                 inputMode="decimal"
-                aria-label={`Acreditar ${line.producto_nombre}`}
-                value={notaQtys[String(line.id)] ?? ""}
-                onChange={(event) => setNotaQtys((current) => ({ ...current, [String(line.id)]: event.target.value }))}
+                value={monto}
+                onChange={(event) => setMonto(event.target.value)}
               />
             </label>
-          ))}
-          <label>
-            Motivo
-            <input value={notaMotivo} onChange={(event) => setNotaMotivo(event.target.value)} />
-          </label>
-          <button type="submit" className="button button-quiet">
-            Emitir nota
-          </button>
-        </form>
-      ) : null}
+            <label>
+              Referencia
+              <input value={referencia} onChange={(event) => setReferencia(event.target.value)} />
+            </label>
+            <button type="submit" className="button">
+              Abonar
+            </button>
+          </form>
+        ) : null}
 
-      {canAnular ? (
-        <div className="invoice-actions">
-          <h3>Anulación y Compensación (Gerencia / Contabilidad)</h3>
-          <button
-            type="button"
-            className="button button-danger"
-            onClick={() => setShowAnularModal(true)}
-          >
-            Anular / Compensar factura
-          </button>
-        </div>
-      ) : null}
+        {abierta && saldo > 0 ? (
+          <form className="invoice-actions" onSubmit={acreditar}>
+            <h3>Nota de crédito</h3>
+            <p className="perm-help">
+              Devuelve cantidad a lo pendiente y baja el saldo. No puede dejar el documento por debajo de lo cobrado.
+            </p>
+            {(factura.lineas ?? []).map((line) => (
+              <label key={line.id}>
+                {line.producto_nombre}
+                <input
+                  className="count-input"
+                  inputMode="decimal"
+                  aria-label={`Acreditar ${line.producto_nombre}`}
+                  value={notaQtys[String(line.id)] ?? ""}
+                  onChange={(event) =>
+                    setNotaQtys((current) => ({ ...current, [String(line.id)]: event.target.value }))
+                  }
+                />
+              </label>
+            ))}
+            <label>
+              Motivo
+              <input value={notaMotivo} onChange={(event) => setNotaMotivo(event.target.value)} />
+            </label>
+            <button type="submit" className="button button-quiet">
+              Emitir nota
+            </button>
+          </form>
+        ) : null}
+      </div>
 
       <AnularCompensarModal
         open={showAnularModal}

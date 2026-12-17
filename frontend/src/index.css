@@ -2896,8 +2896,18 @@ select {
 
 @media print {
   @page {
-    size: letter;
-    margin: 10mm;
+    size: 80mm auto;
+    margin: 0;
+  }
+
+  body.printing-invoice {
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  body.printing-invoice * {
+    visibility: hidden;
   }
 
   body.printing-invoice .sidebar,
@@ -2906,6 +2916,8 @@ select {
   body.printing-invoice .account-tabs,
   body.printing-invoice .invoice-print,
   body.printing-invoice .invoice-actions,
+  body.printing-invoice .invoice-modal-header,
+  body.printing-invoice .no-print,
   body.printing-invoice .button {
     display: none !important;
   }
@@ -2914,23 +2926,57 @@ select {
     display: block !important;
   }
 
-  body.printing-invoice .invoice-sheet.is-printing {
+  body.printing-invoice .invoice-modal-backdrop,
+  body.printing-invoice .invoice-modal-card,
+  body.printing-invoice .invoice-modal-body {
     position: static !important;
-    width: 100% !important;
+    inset: auto !important;
+    display: block !important;
+    width: auto !important;
+    max-width: none !important;
+    max-height: none !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: transparent !important;
+  }
+
+  body.printing-invoice .invoice-sheet.is-printing,
+  body.printing-invoice .invoice-sheet.is-printing .sar-ticket-80mm,
+  body.printing-invoice .invoice-sheet.is-printing .sar-ticket-80mm * {
+    visibility: visible !important;
+  }
+
+  body.printing-invoice .invoice-sheet.is-printing {
+    position: absolute !important;
+    top: 0 !important;
+    left: 0 !important;
+    width: 80mm !important;
+    max-width: 80mm !important;
     padding: 0 !important;
     margin: 0 !important;
     border: 0 !important;
+    border-radius: 0 !important;
     box-shadow: none !important;
-    font-size: 11px !important;
+    background: #ffffff !important;
+    color: #000000 !important;
   }
 
-  body.printing-invoice .doc-sheet-header,
-  body.printing-invoice .doc-meta-box,
-  body.printing-invoice .doc-sar-strip,
-  body.printing-invoice .doc-amount-words,
-  body.printing-invoice .doc-totals-table {
-    -webkit-print-color-adjust: exact;
-    print-color-adjust: exact;
+  body.printing-invoice .invoice-sheet.is-printing .sar-ticket-80mm {
+    width: 80mm !important;
+    max-width: 80mm !important;
+    margin: 0 !important;
+    padding: 3mm 3.5mm !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-size: 10.5px !important;
+    line-height: 1.25 !important;
   }
 }
 
@@ -4625,4 +4671,292 @@ select {
   max-height: 14rem;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* ==========================================================================
+   Modal Flotante de Factura + Ticket Térmico Oficial SAR (80 mm)
+   ========================================================================== */
+.invoice-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgba(15, 23, 42, 0.68);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  overflow-y: auto;
+}
+
+.invoice-modal-card {
+  position: relative;
+  width: min(460px, 100%);
+  max-height: 92vh;
+  background: #f8fafc;
+  border-radius: 14px;
+  border: 1px solid #cbd5e1;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.42);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: modalPop 0.16s ease-out;
+}
+
+.invoice-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.85rem 1rem;
+  background: #ffffff;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.invoice-modal-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 1rem;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.invoice-modal-close:hover {
+  background: #e2e8f0;
+  color: #0f172a;
+}
+
+.invoice-modal-body {
+  padding: 1rem;
+  overflow-y: auto;
+  flex: 1 1 auto;
+}
+
+.invoice-sheet.ticket-sheet {
+  margin-top: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+
+.invoice-sheet.ticket-sheet .invoice-print {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0 0 0.85rem;
+}
+
+.sar-ticket-80mm {
+  width: 80mm;
+  max-width: 100%;
+  margin: 0 auto;
+  padding: 14px 12px;
+  background: #ffffff;
+  color: #000000;
+  border: 1px dashed #94a3b8;
+  border-radius: 4px;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+  font-family: "Courier New", Courier, ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  line-height: 1.32;
+  box-sizing: border-box;
+}
+
+.sar-ticket-header {
+  text-align: center;
+}
+
+.sar-ticket-emisor-main {
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.sar-ticket-emisor-sub {
+  font-size: 13px;
+  font-weight: 700;
+  margin-top: 1px;
+  text-transform: uppercase;
+}
+
+.sar-ticket-line {
+  font-size: 10.5px;
+  word-break: break-word;
+}
+
+.sar-ticket-sep {
+  border-top: 1px dashed #000000;
+  margin: 6px 0;
+}
+
+.sar-ticket-title {
+  text-align: center;
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  margin: 4px 0 6px;
+}
+
+.sar-ticket-void-banner {
+  text-align: center;
+  font-weight: 800;
+  color: #b91c1c;
+  margin-bottom: 5px;
+}
+
+.sar-ticket-meta {
+  font-size: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 1.5px;
+  word-break: break-word;
+}
+
+.sar-ticket-items {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 10.5px;
+}
+
+.sar-ticket-items thead th {
+  border-bottom: 1px dashed #000000;
+  padding: 2px 0 4px;
+  font-weight: 800;
+  font-size: 10.5px;
+  color: #000000;
+  background: transparent;
+}
+
+.sar-ticket-items thead th.col-prod {
+  text-align: left;
+}
+
+.sar-ticket-items thead th.col-desc {
+  text-align: right;
+  width: 24%;
+}
+
+.sar-ticket-items thead th.col-tot {
+  text-align: right;
+  width: 30%;
+}
+
+.sar-ticket-item-cell {
+  padding: 3.5px 0;
+  border-bottom: 1px dotted #cbd5e1;
+  color: #000000;
+}
+
+.sar-ticket-item-line1 {
+  font-weight: 700;
+  word-break: break-word;
+}
+
+.sar-ticket-item-line2 {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px;
+  font-size: 10.5px;
+}
+
+.sar-ticket-item-qty {
+  flex: 1 1 auto;
+}
+
+.sar-ticket-item-desc {
+  width: 24%;
+  text-align: right;
+}
+
+.sar-ticket-item-total {
+  width: 32%;
+  text-align: right;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.sar-ticket-totals {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 10.8px;
+}
+
+.sar-ticket-totals td {
+  padding: 1.5px 0;
+  border: 0;
+  color: #000000;
+}
+
+.sar-ticket-totals td:first-child {
+  text-align: right;
+  padding-right: 8px;
+}
+
+.sar-ticket-totals td.num {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.sar-ticket-totals tr.sar-ticket-grand-total td {
+  font-weight: 800;
+  font-size: 12.5px;
+  padding-top: 4px;
+  border-top: 1px dashed #000000;
+}
+
+.sar-ticket-son {
+  margin-top: 6px;
+  font-size: 10.5px;
+  word-break: break-word;
+}
+
+.sar-ticket-pago {
+  margin-top: 5px;
+  font-size: 10.5px;
+}
+
+.sar-ticket-footer {
+  font-size: 10.2px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  word-break: break-word;
+}
+
+.sar-ticket-legal-spacer {
+  height: 4px;
+}
+
+.sar-ticket-mono {
+  font-family: "Courier New", Courier, monospace;
+}
+
+.sar-ticket-cai {
+  word-break: break-all;
+}
+
+.sar-ticket-center {
+  text-align: center;
+  font-weight: 700;
+}
+
+.sar-ticket-closing {
+  text-align: center;
+  font-weight: 800;
+  margin-top: 6px;
+  font-size: 11px;
 }

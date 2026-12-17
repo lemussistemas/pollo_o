@@ -2,7 +2,20 @@ import { useCallback, useEffect, useState } from "react"
 import type { FormEvent } from "react"
 import { Navigate } from "react-router-dom"
 
-import { ApiError, api, resolveError } from "../api.ts"
+import {
+  ApiError,
+  DEFAULT_EMISOR_FISCAL_SAR,
+  api,
+  fetchConfiguracionFiscalSAR,
+  resolveError,
+  savePuntoRangoSAR,
+  updateEmisorFiscalSAR,
+} from "../api.ts"
+import type {
+  AlertaRangoSAR,
+  EmisorFiscalSAR,
+  PuntoVentaFiscalSAR,
+} from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { ErrorAlert } from "../components/ErrorAlert.tsx"
 import type { ErrorAlertValue } from "../components/ErrorAlert.tsx"
@@ -68,7 +81,15 @@ type FlotaVehiculo = {
 type VendedorOpt = { id: number; full_name: string }
 type TipoVehiculoOpt = { code: string; name: string }
 
-type SettingsTab = "puntos" | "rutas_zonas" | "proveedores" | "flota"
+type SettingsTab = "puntos" | "rutas_zonas" | "proveedores" | "flota" | "fiscal_sar"
+
+type RangoDraft = {
+  cai: string
+  rango_desde: string
+  rango_hasta: string
+  correlativo_actual: string
+  fecha_limite_emision: string
+}
 
 type AppVersionConfig = {
   min_version_code: number
@@ -184,9 +205,47 @@ export function QuickSettingsPage() {
   const [checkingGithub, setCheckingGithub] = useState(false)
   const [githubError, setGithubError] = useState("")
 
+  // Fiscal / SAR (Emisor + Rangos por Punto de Venta y Rutas)
+  const [emisorForm, setEmisorForm] = useState<EmisorFiscalSAR>(DEFAULT_EMISOR_FISCAL_SAR)
+  const [fiscalPuntos, setFiscalPuntos] = useState<PuntoVentaFiscalSAR[]>([])
+  const [fiscalAlertas, setFiscalAlertas] = useState<AlertaRangoSAR[]>([])
+  const [rangoDrafts, setRangoDrafts] = useState<Record<number, RangoDraft>>({})
+  const [savingEmisor, setSavingEmisor] = useState(false)
+  const [savingPuntoId, setSavingPuntoId] = useState<number | null>(null)
+  const [emisorError, setEmisorError] = useState("")
+  const [puntoErrors, setPuntoErrors] = useState<Record<number, string>>({})
+  const [puntoSuccess, setPuntoSuccess] = useState<Record<number, string>>({})
+
+  const syncFiscalState = useCallback(
+    (fiscalRes: {
+      emisor: EmisorFiscalSAR
+      puntos: PuntoVentaFiscalSAR[]
+      alertas: AlertaRangoSAR[]
+    }) => {
+      setEmisorForm({
+        ...DEFAULT_EMISOR_FISCAL_SAR,
+        ...fiscalRes.emisor,
+      })
+      setFiscalPuntos(fiscalRes.puntos || [])
+      setFiscalAlertas(fiscalRes.alertas || [])
+      const drafts: Record<number, RangoDraft> = {}
+      for (const p of fiscalRes.puntos || []) {
+        drafts[p.id] = {
+          cai: p.rango?.cai || "",
+          rango_desde: p.rango?.rango_desde || "",
+          rango_hasta: p.rango?.rango_hasta || "",
+          correlativo_actual: p.rango?.correlativo_actual_formateado || (p.rango ? String(p.rango.correlativo_actual) : ""),
+          fecha_limite_emision: p.rango?.fecha_limite_emision || p.rango?.fecha_limite || "",
+        }
+      }
+      setRangoDrafts(drafts)
+    },
+    []
+  )
+
   const loadAll = useCallback(async () => {
     if (!isGerencia) return
-    const [pRes, rRes, zRes, provRes, flotaRes, vehRes, appVerRes] = await Promise.all([
+    const [pRes, rRes, zRes, provRes, flotaRes, vehRes, appVerRes, fiscalRes] = await Promise.all([
       api<{ puntos: PuntoAdmin[] }>("/api/clientes/puntos/"),
       api<RutaAdmin[]>("/api/distribucion/rutas/?incluir_inactivas=1"),
       api<{ zonas: ZonaAdmin[] }>("/api/clientes/zonas/"),
@@ -194,6 +253,7 @@ export function QuickSettingsPage() {
       api<{ flota: FlotaVehiculo[] }>("/api/distribucion/chequeos/"),
       api<{ vendedores?: VendedorOpt[]; tipos_vehiculo?: TipoVehiculoOpt[] }>("/api/distribucion/vehiculos/"),
       api<AppVersionConfig>("/api/app-version/"),
+      fetchConfiguracionFiscalSAR(),
     ])
     setPuntos(pRes.puntos)
     setRutas(rRes)
@@ -216,7 +276,8 @@ export function QuickSettingsPage() {
     )
     setForceUpdate(Boolean(appVerRes.force_update))
     setPublishedAppVersion(appVerRes)
-  }, [isGerencia])
+    syncFiscalState(fiscalRes)
+  }, [isGerencia, syncFiscalState])
 
   const checkGithubLatest = useCallback(async () => {
     if (!isGerencia) return
@@ -690,6 +751,86 @@ export function QuickSettingsPage() {
     }
   }
 
+  // --- Fiscal / SAR ---
+  async function onSaveEmisor(e: FormEvent) {
+    e.preventDefault()
+    setSavingEmisor(true)
+    setEmisorError("")
+    setError(null)
+    setSuccess("")
+    try {
+      const updated = await updateEmisorFiscalSAR({
+        nombre_emisor: emisorForm.nombre_emisor.trim(),
+        nombre_comercial: emisorForm.nombre_comercial.trim(),
+        propietario: emisorForm.propietario.trim(),
+        direccion: emisorForm.direccion.trim(),
+        telefono: emisorForm.telefono.trim(),
+        rtn: emisorForm.rtn.trim(),
+        correo: emisorForm.correo.trim(),
+      })
+      syncFiscalState(updated)
+      setSuccess("Datos del emisor fiscal SAR actualizados correctamente.")
+    } catch (err: unknown) {
+      const msg = err instanceof ApiError ? err.message : "No se pudo actualizar el emisor fiscal."
+      setEmisorError(msg)
+      setError(resolveError(err, "No se pudo actualizar el emisor fiscal."))
+    } finally {
+      setSavingEmisor(false)
+    }
+  }
+
+  function updateRangoDraft(puntoId: number, field: keyof RangoDraft, value: string) {
+    setRangoDrafts((prev) => ({
+      ...prev,
+      [puntoId]: {
+        cai: prev[puntoId]?.cai ?? "",
+        rango_desde: prev[puntoId]?.rango_desde ?? "",
+        rango_hasta: prev[puntoId]?.rango_hasta ?? "",
+        correlativo_actual: prev[puntoId]?.correlativo_actual ?? "",
+        fecha_limite_emision: prev[puntoId]?.fecha_limite_emision ?? "",
+        [field]: value,
+      },
+    }))
+    setPuntoErrors((prev) => (prev[puntoId] ? { ...prev, [puntoId]: "" } : prev))
+    setPuntoSuccess((prev) => (prev[puntoId] ? { ...prev, [puntoId]: "" } : prev))
+  }
+
+  async function onSavePuntoRango(e: FormEvent, punto: PuntoVentaFiscalSAR) {
+    e.preventDefault()
+    const draft = rangoDrafts[punto.id]
+    if (!draft) return
+    setSavingPuntoId(punto.id)
+    setPuntoErrors((prev) => ({ ...prev, [punto.id]: "" }))
+    setPuntoSuccess((prev) => ({ ...prev, [punto.id]: "" }))
+    setError(null)
+    setSuccess("")
+    try {
+      await savePuntoRangoSAR(punto.id, {
+        tipo: "FACTURA",
+        cai: draft.cai.trim(),
+        rango_desde: draft.rango_desde.trim(),
+        rango_hasta: draft.rango_hasta.trim(),
+        correlativo_actual: draft.correlativo_actual.trim(),
+        fecha_limite_emision: draft.fecha_limite_emision.trim(),
+      })
+      const refreshed = await fetchConfiguracionFiscalSAR()
+      syncFiscalState(refreshed)
+      setPuntoSuccess((prev) => ({
+        ...prev,
+        [punto.id]: `Rango SAR guardado para ${punto.name}.`,
+      }))
+      setSuccess(`Rango fiscal SAR actualizado para "${punto.name}".`)
+    } catch (err: unknown) {
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : "Error al guardar el rango SAR. Verifica el formato y que no haya solapamiento."
+      setPuntoErrors((prev) => ({ ...prev, [punto.id]: msg }))
+    } finally {
+      setSavingPuntoId(null)
+    }
+  }
+
   return (
     <div className="page">
       <header className="page-header">
@@ -730,6 +871,22 @@ export function QuickSettingsPage() {
           onClick={() => setTab("flota")}
         >
           Flota ({flota.length})
+        </button>
+        <button
+          type="button"
+          className={tab === "fiscal_sar" ? "tab-btn tab-active" : "tab-btn"}
+          onClick={() => setTab("fiscal_sar")}
+          style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem" }}
+        >
+          <span>Fiscal / SAR ({fiscalPuntos.length})</span>
+          {fiscalAlertas.length > 0 ? (
+            <span
+              className="badge-pill badge-danger"
+              style={{ fontSize: "0.72rem", padding: "0.08rem 0.45rem" }}
+            >
+              {fiscalAlertas.length}
+            </span>
+          ) : null}
         </button>
       </div>
 
@@ -1365,6 +1522,351 @@ export function QuickSettingsPage() {
             ) : null}
           </Modal>
         </section>
+      ) : null}
+
+      {tab === "fiscal_sar" ? (
+        <div className="stack">
+          {fiscalAlertas.length > 0 ? (
+            <div
+              role="alert"
+              style={{
+                border: "1px solid #dc2626",
+                background: "#fef2f2",
+                color: "#991b1b",
+                borderRadius: "10px",
+                padding: "0.85rem 1rem",
+              }}
+            >
+              <strong style={{ display: "block", marginBottom: "0.35rem" }}>
+                Avisos fiscales SAR activos ({fiscalAlertas.length})
+              </strong>
+              <ul style={{ margin: 0, paddingLeft: "1.2rem", fontSize: "0.9rem" }}>
+                {fiscalAlertas.map((al, idx) => (
+                  <li key={`${al.punto_id ?? "g"}-${al.codigo}-${idx}`}>{al.mensaje}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
+          <section className="panel stack">
+            <div>
+              <h2>Emisor Fiscal (SAR)</h2>
+              <p className="perm-help">
+                Datos oficiales impresos en el encabezado del ticket térmico 80 mm para todas las facturas fiscales.
+              </p>
+            </div>
+
+            {emisorError ? (
+              <div
+                role="alert"
+                style={{
+                  border: "1px solid #dc2626",
+                  background: "#fef2f2",
+                  color: "#991b1b",
+                  borderRadius: "8px",
+                  padding: "0.65rem 0.85rem",
+                  fontSize: "0.9rem",
+                  fontWeight: 600,
+                }}
+              >
+                {emisorError}
+              </div>
+            ) : null}
+
+            <form onSubmit={onSaveEmisor} className="stack" style={{ gap: "0.8rem" }}>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+                  gap: "0.75rem",
+                }}
+              >
+                <label style={{ margin: 0 }}>
+                  Nombre del Emisor (Razón / Depósito)
+                  <input
+                    value={emisorForm.nombre_emisor}
+                    onChange={(e) => setEmisorForm((f) => ({ ...f, nombre_emisor: e.target.value }))}
+                    placeholder="DEPOSITO OLANCHITO"
+                    required
+                  />
+                </label>
+                <label style={{ margin: 0 }}>
+                  Nombre Comercial
+                  <input
+                    value={emisorForm.nombre_comercial}
+                    onChange={(e) => setEmisorForm((f) => ({ ...f, nombre_comercial: e.target.value }))}
+                    placeholder="POLLO REY"
+                  />
+                </label>
+                <label style={{ margin: 0 }}>
+                  Propietario
+                  <input
+                    value={emisorForm.propietario}
+                    onChange={(e) => setEmisorForm((f) => ({ ...f, propietario: e.target.value }))}
+                    placeholder="PROP. ELICEO CASTRO Y FAMILIA"
+                  />
+                </label>
+                <label style={{ margin: 0 }}>
+                  RTN Emisor
+                  <input
+                    value={emisorForm.rtn}
+                    onChange={(e) => setEmisorForm((f) => ({ ...f, rtn: e.target.value }))}
+                    placeholder="07051954000776"
+                    required
+                  />
+                </label>
+                <label style={{ margin: 0 }}>
+                  Teléfono
+                  <input
+                    value={emisorForm.telefono}
+                    onChange={(e) => setEmisorForm((f) => ({ ...f, telefono: e.target.value }))}
+                    placeholder="2446-2493"
+                  />
+                </label>
+                <label style={{ margin: 0 }}>
+                  Correo electrónico
+                  <input
+                    type="email"
+                    value={emisorForm.correo}
+                    onChange={(e) => setEmisorForm((f) => ({ ...f, correo: e.target.value }))}
+                    placeholder="tamar_1963@yahoo.es"
+                  />
+                </label>
+              </div>
+              <label style={{ margin: 0 }}>
+                Dirección fiscal completa
+                <textarea
+                  rows={2}
+                  value={emisorForm.direccion}
+                  onChange={(e) => setEmisorForm((f) => ({ ...f, direccion: e.target.value }))}
+                  placeholder="BO. EL CENTRO, CALLE PRINCIPAL, LOCAL DE ESQUINA..."
+                />
+              </label>
+              <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                <button type="submit" className="button" disabled={savingEmisor}>
+                  {savingEmisor ? "Guardando emisor…" : "Guardar datos del emisor"}
+                </button>
+              </div>
+            </form>
+          </section>
+
+          <section className="panel stack">
+            <div>
+              <h2>Rangos SAR por Punto de Venta y Rutas ({fiscalPuntos.length})</h2>
+              <p className="perm-help">
+                Configura el CAI, rango autorizado (formato <code>XXX-XXX-XX-XXXXXXXX</code>), correlativo actual y fecha límite de emisión para cada local fijo y ruta de vendedores Android. El sistema bloquea automáticamente solapamientos entre puntos.
+              </p>
+            </div>
+
+            {fiscalPuntos.length === 0 ? (
+              <p className="perm-help">No hay puntos de venta activos registrados.</p>
+            ) : (
+              <div className="stack" style={{ gap: "0.9rem" }}>
+                {fiscalPuntos.map((punto) => {
+                  const rango = punto.rango
+                  const draft = rangoDrafts[punto.id] || {
+                    cai: "",
+                    rango_desde: "",
+                    rango_hasta: "",
+                    correlativo_actual: "",
+                    fecha_limite_emision: "",
+                  }
+                  const pError = puntoErrors[punto.id] || ""
+                  const pOk = puntoSuccess[punto.id] || ""
+                  const isBusy = savingPuntoId === punto.id
+                  const isRuta =
+                    punto.code.toLowerCase().includes("ruta") ||
+                    punto.name.toLowerCase().includes("ruta") ||
+                    punto.code.toLowerCase().includes("movil")
+
+                  return (
+                    <form
+                      key={punto.id}
+                      onSubmit={(e) => void onSavePuntoRango(e, punto)}
+                      style={{
+                        border:
+                          pError || rango?.alerta_vencido || rango?.alerta_agotado
+                            ? "1.5px solid #dc2626"
+                            : rango?.alerta_pocas_facturas
+                              ? "1.5px solid #d97706"
+                              : "1px solid var(--line, #cbd5e1)",
+                        borderRadius: "10px",
+                        padding: "0.95rem 1rem",
+                        background: "#ffffff",
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: "0.6rem",
+                          flexWrap: "wrap",
+                          marginBottom: "0.75rem",
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+                          <strong style={{ fontSize: "1rem", color: "#0f172a" }}>{punto.name}</strong>
+                          <span className="code-mono" style={{ fontSize: "0.78rem", color: "#64748b" }}>
+                            ({punto.code})
+                          </span>
+                          <span className={isRuta ? "badge-pill badge-info" : "badge-pill badge-muted"}>
+                            {isRuta ? "Ruta / App Android" : "Punto Fijo"}
+                          </span>
+                        </div>
+
+                        <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
+                          {!rango ? (
+                            <span className="badge-pill badge-muted">Sin rango SAR asignado</span>
+                          ) : (
+                            <>
+                              {rango.alerta_vencido ? (
+                                <span className="badge-pill badge-danger">CAI Vencido</span>
+                              ) : null}
+                              {rango.alerta_agotado ? (
+                                <span className="badge-pill badge-danger">Rango Agotado (0 disp.)</span>
+                              ) : null}
+                              {!rango.alerta_agotado && rango.alerta_pocas_facturas ? (
+                                <span
+                                  className="badge-pill"
+                                  style={{
+                                    background: "#fef3c7",
+                                    color: "#92400e",
+                                    border: "1px solid #f59e0b",
+                                  }}
+                                >
+                                  Pocas facturas ({rango.facturas_restantes} disp.)
+                                </span>
+                              ) : null}
+                              {!rango.alerta_vencido && !rango.alerta_agotado && !rango.alerta_pocas_facturas ? (
+                                <span className="badge-pill badge-ok">
+                                  Vigente · {rango.facturas_restantes.toLocaleString("es-HN")} disp.
+                                </span>
+                              ) : null}
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      {pError ? (
+                        <div
+                          role="alert"
+                          style={{
+                            border: "1px solid #dc2626",
+                            background: "#fef2f2",
+                            color: "#991b1b",
+                            borderRadius: "8px",
+                            padding: "0.65rem 0.85rem",
+                            marginBottom: "0.75rem",
+                            fontSize: "0.88rem",
+                            fontWeight: 600,
+                          }}
+                        >
+                          {pError}
+                        </div>
+                      ) : null}
+
+                      {pOk ? (
+                        <div
+                          style={{
+                            border: "1px solid #16a34a",
+                            background: "#f0fdf4",
+                            color: "#166534",
+                            borderRadius: "8px",
+                            padding: "0.55rem 0.8rem",
+                            marginBottom: "0.75rem",
+                            fontSize: "0.86rem",
+                            fontWeight: 600,
+                          }}
+                        >
+                          {pOk}
+                        </div>
+                      ) : null}
+
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
+                          gap: "0.65rem",
+                        }}
+                      >
+                        <label style={{ margin: 0, gridColumn: "span 2" }}>
+                          CAI Autorizado
+                          <input
+                            value={draft.cai}
+                            onChange={(e) => updateRangoDraft(punto.id, "cai", e.target.value)}
+                            placeholder="47A6DD-53A082-4563E0-63BE03-090935-5B"
+                            className="code-mono"
+                            required
+                          />
+                        </label>
+                        <label style={{ margin: 0 }}>
+                          Fecha límite de emisión
+                          <input
+                            type="date"
+                            value={draft.fecha_limite_emision}
+                            onChange={(e) => updateRangoDraft(punto.id, "fecha_limite_emision", e.target.value)}
+                            required
+                          />
+                        </label>
+                        <label style={{ margin: 0 }}>
+                          Rango desde (SAR)
+                          <input
+                            value={draft.rango_desde}
+                            onChange={(e) => updateRangoDraft(punto.id, "rango_desde", e.target.value)}
+                            placeholder="000-001-01-00337851"
+                            className="code-mono"
+                            required
+                          />
+                        </label>
+                        <label style={{ margin: 0 }}>
+                          Rango hasta (SAR)
+                          <input
+                            value={draft.rango_hasta}
+                            onChange={(e) => updateRangoDraft(punto.id, "rango_hasta", e.target.value)}
+                            placeholder="000-001-01-00387850"
+                            className="code-mono"
+                            required
+                          />
+                        </label>
+                        <label style={{ margin: 0 }}>
+                          Correlativo actual (siguiente)
+                          <input
+                            value={draft.correlativo_actual}
+                            onChange={(e) => updateRangoDraft(punto.id, "correlativo_actual", e.target.value)}
+                            placeholder="000-001-01-00337851"
+                            className="code-mono"
+                            required
+                          />
+                        </label>
+                      </div>
+
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: "0.75rem",
+                          flexWrap: "wrap",
+                          marginTop: "0.75rem",
+                        }}
+                      >
+                        <span className="perm-help" style={{ margin: 0 }}>
+                          {rango
+                            ? `Siguiente factura: ${rango.correlativo_actual_formateado} · Límite: ${rango.fecha_limite_emision || rango.fecha_limite || "—"}`
+                            : "Aún sin numeración SAR configurada para este punto."}
+                        </span>
+                        <button type="submit" className="button" disabled={isBusy}>
+                          {isBusy ? "Guardando…" : "Guardar rango SAR"}
+                        </button>
+                      </div>
+                    </form>
+                  )
+                })}
+              </div>
+            )}
+          </section>
+        </div>
       ) : null}
 
       <section className="panel stack" style={{ marginTop: "1rem" }}>

@@ -2,7 +2,13 @@ import { useCallback, useEffect, useState } from "react"
 import type { FormEvent } from "react"
 import { Link, Navigate } from "react-router-dom"
 
-import { ApiError, api } from "../api.ts"
+import {
+  ApiError,
+  DEFAULT_EMISOR_FISCAL_SAR,
+  api,
+  fetchConfiguracionFiscalSAR,
+  type EmisorFiscalSAR,
+} from "../api.ts"
 import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
 import { useAuth } from "../auth/useAuth.ts"
 import { SearchableSelect } from "../components/SearchableSelect.tsx"
@@ -181,6 +187,7 @@ export function InvoicesPage() {
   const [histHasta, setHistHasta] = useState("")
   const [histOrden, setHistOrden] = useState<"fecha_desc" | "fecha_asc">("fecha_desc")
   const [selectedDoc, setSelectedDoc] = useState<Documento | null>(null)
+  const [emisorFiscal, setEmisorFiscal] = useState<EmisorFiscalSAR>(DEFAULT_EMISOR_FISCAL_SAR)
   const [histAnularTarget, setHistAnularTarget] = useState<(Documento & { canal?: string }) | null>(null)
   const [histAnularBusy, setHistAnularBusy] = useState(false)
   const [barcodeScan, setBarcodeScan] = useState("")
@@ -226,6 +233,34 @@ export function InvoicesPage() {
   const [error, setError] = useState("")
   const [success, setSuccess] = useState("")
   const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    void fetchConfiguracionFiscalSAR()
+      .then((res) => {
+        if (active && res?.emisor) {
+          setEmisorFiscal({ ...DEFAULT_EMISOR_FISCAL_SAR, ...res.emisor })
+        }
+      })
+      .catch(() => {
+        // Mantiene valores oficiales por defecto del emisor
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!selectedDoc) return
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault()
+        setSelectedDoc(null)
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown)
+    return () => window.removeEventListener("keydown", handleKeyDown)
+  }, [selectedDoc])
 
   const loadHistorico = useCallback(async () => {
     const params = new URLSearchParams()
@@ -726,25 +761,6 @@ export function InvoicesPage() {
 
       {tab === "historico" ? (
         <div className="stack">
-          {selectedDoc ? (
-            <section className="panel">
-              <div className="page-head" style={{ marginBottom: "0.75rem" }}>
-                <h2>Detalle de documento: {selectedDoc.codigo}</h2>
-                <button type="button" className="button button-quiet" onClick={() => setSelectedDoc(null)}>
-                  Cerrar detalle
-                </button>
-              </div>
-              <InvoiceSheet
-                factura={selectedDoc}
-                empresa={historico?.empresa || "Depósito Olanchito"}
-                canAct={canOperate}
-                onAnular={onAnular}
-                onAbono={onAbono}
-                onNota={onNota}
-              />
-            </section>
-          ) : null}
-
           <TableFullscreenContainer title="Facturas emitidas">
             <div className="stack">
               <section className="panel">
@@ -1603,6 +1619,57 @@ export function InvoicesPage() {
           }}
         />
       ) : null}
+      {selectedDoc ? (
+        <div
+          className="invoice-modal-backdrop fixed inset-0 z-50"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Detalle de factura ${selectedDoc.numero ? `${selectedDoc.serie}-${selectedDoc.numero}` : selectedDoc.codigo}`}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setSelectedDoc(null)
+          }}
+        >
+          <div className="invoice-modal-card">
+            <div className="invoice-modal-header no-print">
+              <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+                <h2 style={{ margin: 0, fontSize: "1.05rem", color: "#0f172a" }}>
+                  {selectedDoc.lleva_cai && selectedDoc.numero
+                    ? `Factura ${selectedDoc.serie}-${selectedDoc.numero}`
+                    : `Documento ${selectedDoc.codigo}`}
+                </h2>
+                <span
+                  className={
+                    selectedDoc.estado === "anulada" ? "badge-pill badge-danger" : "badge-pill badge-ok"
+                  }
+                >
+                  {selectedDoc.estado === "anulada" ? "Anulada" : "Vigente"}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="invoice-modal-close"
+                aria-label="Cerrar modal"
+                title="Cerrar (Esc)"
+                onClick={() => setSelectedDoc(null)}
+              >
+                ✕
+              </button>
+            </div>
+            <div className="invoice-modal-body">
+              <InvoiceSheet
+                factura={selectedDoc}
+                empresa={historico?.empresa || "Depósito Olanchito"}
+                emisor={emisorFiscal}
+                canAct={canOperate}
+                onAnular={onAnular}
+                onAbono={onAbono}
+                onNota={onNota}
+              />
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       <AnularCompensarModal
         open={Boolean(histAnularTarget)}
         facturaCodigo={

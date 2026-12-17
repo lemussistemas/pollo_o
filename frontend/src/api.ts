@@ -80,6 +80,17 @@ const FIELD_LABELS: Record<string, string> = {
   fecha_fin: "Fecha de fin",
   dias_tomados: "Días tomados",
   tope_cesantia_meses: "Tope de cesantía",
+  nombre_emisor: "Nombre del emisor",
+  nombre_comercial: "Nombre comercial",
+  propietario: "Propietario",
+  direccion: "Dirección",
+  correo: "Correo electrónico",
+  cai: "CAI",
+  serie: "Serie SAR",
+  rango_desde: "Rango desde",
+  rango_hasta: "Rango hasta",
+  correlativo_actual: "Correlativo actual",
+  fecha_limite_emision: "Fecha límite de emisión",
 }
 
 export interface ErrorUbicacion {
@@ -1089,5 +1100,112 @@ export function crearGastoDirectoRuta(payload: {
 export function eliminarGastoDirectoRuta(id: number) {
   return api<void>(`/distribucion/gastos-ruta/${id}/`, {
     method: "DELETE",
+  })
+}
+
+export type EmisorFiscalSAR = {
+  id?: number
+  nombre_emisor: string
+  nombre_comercial: string
+  propietario: string
+  direccion: string
+  telefono: string
+  rtn: string
+  correo: string
+  actualizado_en?: string | null
+}
+
+export type AlertaRangoSAR = {
+  codigo: string
+  severidad: "critica" | "advertencia" | string
+  mensaje: string
+  punto_id?: number
+  punto_nombre?: string
+}
+
+export type RangoFiscalSAR = {
+  id: number
+  punto_id: number
+  punto_codigo: string
+  punto_nombre: string
+  tipo: string
+  serie: string
+  cai: string
+  fecha_limite: string | null
+  fecha_limite_emision: string | null
+  desde: number
+  hasta: number
+  siguiente: number
+  rango_desde: string
+  rango_hasta: string
+  correlativo_actual: number
+  correlativo_actual_formateado: string
+  activo: boolean
+  facturas_restantes: number
+  alerta_vencido: boolean
+  alerta_pocas_facturas: boolean
+  alerta_agotado: boolean
+  alertas: AlertaRangoSAR[]
+}
+
+export type PuntoVentaFiscalSAR = {
+  id: number
+  code: string
+  name: string
+  rango: RangoFiscalSAR | null
+}
+
+export type ConfiguracionFiscalSARResponse = {
+  emisor: EmisorFiscalSAR
+  puntos: PuntoVentaFiscalSAR[]
+  rangos: RangoFiscalSAR[]
+  alertas: AlertaRangoSAR[]
+}
+
+export type GuardarRangoSARPayload = {
+  tipo?: string
+  cai: string
+  rango_desde: string
+  rango_hasta: string
+  correlativo_actual: string | number
+  fecha_limite_emision: string
+}
+
+export type GuardarRangoSARResponse = {
+  punto_id: number
+  punto_codigo: string
+  punto_nombre: string
+  rango: RangoFiscalSAR | null
+}
+
+export const DEFAULT_EMISOR_FISCAL_SAR: EmisorFiscalSAR = {
+  nombre_emisor: "DEPOSITO OLANCHITO",
+  nombre_comercial: "POLLO REY",
+  propietario: "PROP. ELICEO CASTRO Y FAMILIA",
+  direccion: "BO. EL CENTRO, CALLE PRINCIPAL, LOCAL DE ESQUINA, 1 CUADRA AL NORTE DE LA COTOL, OLANCHITO, YORO",
+  telefono: "2446-2493",
+  rtn: "07051954000776",
+  correo: "tamar_1963@yahoo.es",
+}
+
+export function fetchConfiguracionFiscalSAR() {
+  return api<ConfiguracionFiscalSARResponse>("/api/facturacion/configuracion-fiscal/")
+}
+
+export function updateEmisorFiscalSAR(payload: Partial<EmisorFiscalSAR>) {
+  return api<ConfiguracionFiscalSARResponse>("/api/facturacion/configuracion-fiscal/", {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  })
+}
+
+export function fetchPuntoRangoSAR(puntoId: number) {
+  return api<GuardarRangoSARResponse>(`/api/facturacion/configuracion-fiscal/puntos/${puntoId}/`)
+}
+
+export function savePuntoRangoSAR(puntoId: number, payload: GuardarRangoSARPayload) {
+  return api<GuardarRangoSARResponse>(`/api/facturacion/configuracion-fiscal/puntos/${puntoId}/`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
   })
 }
