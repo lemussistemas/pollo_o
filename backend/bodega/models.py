@@ -595,6 +595,7 @@ class StockBodega(models.Model):
         on_delete=models.CASCADE,
     )
     stock_minimo = models.DecimalField("stock mínimo", max_digits=14, decimal_places=3, default=0)
+    stock_maximo = models.DecimalField("stock máximo", max_digits=14, decimal_places=3, null=True, blank=True)
     actualizado_en = models.DateTimeField("actualizado en", auto_now=True)
 
     class Meta:

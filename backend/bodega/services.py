@@ -79,25 +79,51 @@ def es_cliente_pollolandia(cliente) -> bool:
     return "pollolandia" in nombre
 
 
+def _fmt_qty(val: Decimal) -> str:
+    d = Decimal(val or 0).quantize(Decimal("0.001"))
+    if d == d.to_integral_value():
+        return str(int(d))
+    return format(d.normalize(), "f")
+
+
 def verificar_stock_minimo(producto, ubicacion, *, origen="", referencia="", usuario=None):
-    """Evalúa existencia <= stock_minimo por producto y bodega; genera o resuelve alerta a Gerencia."""
+    """Evalúa existencia < stock_minimo por producto y bodega; genera o resuelve alerta a Bodega y Gerencia."""
     if producto is None or ubicacion is None:
         return None
+    from accounts.models import AlertaSistema, CategoriaAlerta, SeveridadAlerta
+
     sb = StockBodega.objects.filter(producto=producto, ubicacion=ubicacion).first()
-    stock_min = sb.stock_minimo if sb is not None else (producto.minima or Decimal("0.000"))
+    if sb is not None and sb.stock_minimo is not None and sb.stock_minimo > Decimal("0"):
+        stock_min = sb.stock_minimo
+    elif producto.stock_minimo is not None and producto.stock_minimo > Decimal("0"):
+        stock_min = producto.stock_minimo
+    else:
+        stock_min = producto.minima or Decimal("0.000")
+
+    abierta = AlertaStockMinimo.objects.filter(producto=producto, ubicacion=ubicacion, resuelta=False).first()
+    now = timezone.now()
+
     if stock_min <= Decimal("0"):
+        if abierta is not None:
+            abierta.resuelta = True
+            abierta.resuelta_en = now
+            abierta.save(update_fields=["resuelta", "resuelta_en"])
+            AlertaSistema.objects.filter(clave_unica=f"stock_min:{abierta.id}", resuelta=False).update(
+                resuelta=True,
+                resuelta_en=now,
+                nota_resolucion="Resuelta automáticamente al desactivar el stock mínimo.",
+            )
         return None
 
     existencia_actual = (
         Existencia.objects.filter(producto=producto, ubicacion=ubicacion).aggregate(t=Sum("cantidad"))["t"]
         or Decimal("0.000")
     )
-    abierta = AlertaStockMinimo.objects.filter(producto=producto, ubicacion=ubicacion, resuelta=False).first()
 
-    if existencia_actual <= stock_min:
+    if existencia_actual < stock_min:
         mensaje = (
-            f"Stock crítico en {ubicacion.nombre}: {producto.nombre} "
-            f"(existencia {existencia_actual:.3f} <= mínimo {stock_min:.3f})."
+            f"Stock bajo: {producto.nombre} "
+            f"(Actual: {_fmt_qty(existencia_actual)} / Mínimo: {_fmt_qty(stock_min)}) — requiere abastecimiento"
         )[:255]
         if abierta is not None:
             abierta.existencia_actual = existencia_actual
@@ -125,13 +151,61 @@ def verificar_stock_minimo(producto, ubicacion, *, origen="", referencia="", usu
                 referencia=referencia or (producto.codigo or f"PROD-{producto.id}"),
                 origen="WEB",
             )
+
+        sev = SeveridadAlerta.CRITICA if existencia_actual <= Decimal("0") else SeveridadAlerta.ADVERTENCIA
+        clave_unica = f"stock_min:{alerta.id}"
+        metadata = {
+            "producto_id": producto.id,
+            "ubicacion_id": ubicacion.id,
+            "ubicacion": ubicacion.nombre,
+            "existencia": str(existencia_actual),
+            "stock_minimo": str(stock_min),
+            "roles_destino": ["inventario", "bodega", "gerencia", "admin"],
+        }
+        alerta_sys = AlertaSistema.objects.filter(clave_unica=clave_unica).first()
+        titulo = f"Stock bajo: {producto.nombre}"[:160]
+        if alerta_sys is None:
+            AlertaSistema.objects.create(
+                clave_unica=clave_unica,
+                categoria=CategoriaAlerta.INVENTARIO,
+                severidad=sev,
+                titulo=titulo,
+                mensaje=mensaje,
+                referencia_tipo="AlertaStockMinimo",
+                referencia_id=alerta.id,
+                enlace="/bodega",
+                metadata=metadata,
+            )
+        else:
+            alerta_sys.categoria = CategoriaAlerta.INVENTARIO
+            alerta_sys.severidad = sev
+            alerta_sys.titulo = titulo
+            alerta_sys.mensaje = mensaje
+            alerta_sys.referencia_tipo = "AlertaStockMinimo"
+            alerta_sys.referencia_id = alerta.id
+            alerta_sys.enlace = "/bodega"
+            alerta_sys.metadata = metadata
+            if alerta_sys.resuelta:
+                alerta_sys.resuelta = False
+                alerta_sys.resuelta_por = None
+                alerta_sys.resuelta_en = None
+                alerta_sys.nota_resolucion = ""
+                alerta_sys.leida = False
+                alerta_sys.leida_por = None
+                alerta_sys.leida_en = None
+            alerta_sys.save()
         return alerta
 
     if abierta is not None:
         abierta.existencia_actual = existencia_actual
         abierta.resuelta = True
-        abierta.resuelta_en = timezone.now()
+        abierta.resuelta_en = now
         abierta.save(update_fields=["existencia_actual", "resuelta", "resuelta_en"])
+        AlertaSistema.objects.filter(clave_unica=f"stock_min:{abierta.id}", resuelta=False).update(
+            resuelta=True,
+            resuelta_en=now,
+            nota_resolucion="Resuelta automáticamente al reabastecer por encima del mínimo.",
+        )
     return None
 
 

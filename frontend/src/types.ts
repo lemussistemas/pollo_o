@@ -305,6 +305,8 @@ export type Producto = {
   descuento_maximo_porcentaje?: string
   precios_niveles?: PrecioNivelProtegido[]
   minima: string
+  stock_minimo?: string
+  stock_maximo?: string | null
   controla_lote: boolean
   usa_decimales: boolean
   es_servicio: boolean
@@ -334,6 +336,8 @@ export type Existencia = {
   cantidad: string
   stock_minimo?: string
   bajo_stock_minimo?: boolean
+  stock_maximo?: string | null
+  sobre_stock_maximo?: boolean
 }
 
 export type MovimientoBodega = {

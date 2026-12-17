@@ -189,13 +189,14 @@ export function WarehousePage() {
   const [showAddModal, setShowAddModal] = useState(false)
   const [tab, setTab] = useState<"existencias" | "conteo" | "manifiestos" | "recepciones" | "mermas" | "movimientos">("existencias")
 
-  // Stock mínimo modal
+  // Stock mínimo/máximo modal
   const [stockMinTarget, setStockMinTarget] = useState<{
     productoId: number
     productoNombre: string
     ubicacionId: number
     ubicacionNombre: string
     stockMinimo: string
+    stockMaximo: string
   } | null>(null)
   const [savingStockMin, setSavingStockMin] = useState(false)
 
@@ -336,6 +337,7 @@ export function WarehousePage() {
       setCodigoBarra("")
       setNota("")
       setShowAddModal(false)
+      window.dispatchEvent(new Event("pollo:alertas-changed"))
       await loadAll()
     } catch (cause: unknown) {
       setError(cause instanceof ApiError ? cause.message : "No se pudo registrar el movimiento.")
@@ -374,6 +376,7 @@ export function WarehousePage() {
       })
       setSuccess(`Registro de ${editing.producto_nombre} actualizado correctamente.`)
       setEditing(null)
+      window.dispatchEvent(new Event("pollo:alertas-changed"))
       await loadAll()
     } catch (cause: unknown) {
       setError(cause instanceof ApiError ? cause.message : "No se pudo guardar la corrección.")
@@ -483,6 +486,8 @@ export function WarehousePage() {
         ubicacion_tipo: string
         stock_minimo: string
         bajo_stock_minimo: boolean
+        stock_maximo: string | null
+        sobre_stock_maximo: boolean
         cantidadTotal: number
         items: Existencia[]
       }
@@ -506,6 +511,8 @@ export function WarehousePage() {
           ubicacion_tipo: ex.ubicacion_tipo || "bodega_principal",
           stock_minimo: ex.stock_minimo || "0.000",
           bajo_stock_minimo: Boolean(ex.bajo_stock_minimo),
+          stock_maximo: ex.stock_maximo ?? null,
+          sobre_stock_maximo: Boolean(ex.sobre_stock_maximo),
           cantidadTotal: qtyNum,
           items: [ex],
         })
@@ -515,6 +522,7 @@ export function WarehousePage() {
           current.codigo_barra = ex.codigo_barra
         }
         if (ex.bajo_stock_minimo) current.bajo_stock_minimo = true
+        if (ex.sobre_stock_maximo) current.sobre_stock_maximo = true
         current.items.push(ex)
       }
     }
@@ -536,6 +544,12 @@ export function WarehousePage() {
   async function onSaveStockMinimo(event: FormEvent) {
     event.preventDefault()
     if (!stockMinTarget) return
+    const minVal = stockMinTarget.stockMinimo.trim() === "" ? "0" : stockMinTarget.stockMinimo.trim()
+    const maxVal = stockMinTarget.stockMaximo.trim()
+    if (maxVal !== "" && Number(maxVal) < Number(minVal)) {
+      setError("El stock máximo debe ser mayor o igual al stock mínimo.")
+      return
+    }
     setSavingStockMin(true)
     setError("")
     setSuccess("")
@@ -545,14 +559,16 @@ export function WarehousePage() {
         body: JSON.stringify({
           producto_id: stockMinTarget.productoId,
           ubicacion_id: stockMinTarget.ubicacionId,
-          stock_minimo: stockMinTarget.stockMinimo || "0",
+          stock_minimo: minVal,
+          stock_maximo: maxVal === "" ? null : maxVal,
         }),
       })
-      setSuccess(`Stock mínimo actualizado para ${stockMinTarget.productoNombre} en ${stockMinTarget.ubicacionNombre}.`)
+      setSuccess(`Stock mínimo/máximo actualizado para ${stockMinTarget.productoNombre} en ${stockMinTarget.ubicacionNombre}.`)
       setStockMinTarget(null)
+      window.dispatchEvent(new Event("pollo:alertas-changed"))
       await loadAll()
     } catch (cause: unknown) {
-      setError(cause instanceof ApiError ? cause.message : "No se pudo guardar el stock mínimo.")
+      setError(cause instanceof ApiError ? cause.message : "No se pudo guardar el stock mínimo/máximo.")
     } finally {
       setSavingStockMin(false)
     }
@@ -1351,8 +1367,8 @@ export function WarehousePage() {
           <div className="modal-window-blocking" style={{ maxWidth: 460 }}>
             <div className="modal-header-blocking">
               <div>
-                <p className="eyebrow">Alerta de inventario</p>
-                <h2>Stock mínimo · {stockMinTarget.ubicacionNombre}</h2>
+                <p className="eyebrow">Control de inventario</p>
+                <h2>Stock mínimo / máximo · {stockMinTarget.ubicacionNombre}</h2>
               </div>
               <button type="button" className="button button-quiet" onClick={() => setStockMinTarget(null)}>
                 Cancelar
@@ -1376,12 +1392,25 @@ export function WarehousePage() {
                     required
                   />
                 </label>
+                <label>
+                  Stock máximo (opcional)
+                  <input
+                    type="number"
+                    step="0.001"
+                    min="0"
+                    value={stockMinTarget.stockMaximo}
+                    onChange={(e) =>
+                      setStockMinTarget((prev) => (prev ? { ...prev, stockMaximo: e.target.value } : null))
+                    }
+                    placeholder="Opcional"
+                  />
+                </label>
                 <div className="actions" style={{ justifyContent: "flex-end" }}>
                   <button type="button" className="button button-quiet" onClick={() => setStockMinTarget(null)}>
                     Cancelar
                   </button>
                   <button type="submit" className="button" disabled={savingStockMin}>
-                    {savingStockMin ? "Guardando…" : "Guardar stock mínimo"}
+                    {savingStockMin ? "Guardando…" : "Guardar límites"}
                   </button>
                 </div>
               </form>
@@ -1538,6 +1567,17 @@ export function WarehousePage() {
             </label>
           </div>
         </div>
+        {groupedStock.some((g) => g.bajo_stock_minimo) ? (
+          <div className="notice notice-error" style={{ marginBottom: "0.75rem", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
+            <span>
+              <strong>Abastecimiento requerido:</strong>{" "}
+              {groupedStock.filter((g) => g.bajo_stock_minimo).length} producto(s) por debajo del stock mínimo.
+            </span>
+            <a href="/alertas" className="button button-quiet" style={{ padding: "0.25rem 0.65rem", fontSize: "0.82rem" }}>
+              Ver alertas
+            </a>
+          </div>
+        ) : null}
         <div className="table-scroll">
           <table>
             <thead>
@@ -1549,7 +1589,7 @@ export function WarehousePage() {
                 <th>Lote</th>
                 <th>Vence</th>
                 <th className="num">Disponible</th>
-                <th className="num">Stock mín.</th>
+                <th className="num">Mín. / Máx.</th>
                 {canOperate ? <th>Acción</th> : null}
               </tr>
             </thead>
@@ -1594,7 +1634,20 @@ export function WarehousePage() {
                                 fontSize: "0.7rem",
                               }}
                             >
-                              Stock crítico
+                              Stock bajo
+                            </span>
+                          ) : group.sobre_stock_maximo ? (
+                            <span
+                              className="badge-pill"
+                              title="Supera el stock máximo sugerido (solo informativo)"
+                              style={{
+                                marginLeft: "0.4rem",
+                                background: "rgba(37, 99, 235, 0.1)",
+                                color: "#1d4ed8",
+                                fontSize: "0.7rem",
+                              }}
+                            >
+                              Sobre máx.
                             </span>
                           ) : null}
                         </td>
@@ -1628,9 +1681,16 @@ export function WarehousePage() {
                           </strong>
                         </td>
                         <td className="num">
-                          {Number(group.stock_minimo) > 0
-                            ? `${Number(group.stock_minimo).toLocaleString("es-HN", { maximumFractionDigits: 3 })} ${unitLabel}`
-                            : "—"}
+                          <div>
+                            {Number(group.stock_minimo) > 0
+                              ? `${Number(group.stock_minimo).toLocaleString("es-HN", { maximumFractionDigits: 3 })} ${unitLabel}`
+                              : "—"}
+                          </div>
+                          {group.stock_maximo !== null && Number(group.stock_maximo) > 0 ? (
+                            <div className="perm-help">
+                              máx. {Number(group.stock_maximo).toLocaleString("es-HN", { maximumFractionDigits: 3 })} {unitLabel}
+                            </div>
+                          ) : null}
                         </td>
                         {canOperate ? (
                           <td style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }}>
@@ -1668,10 +1728,11 @@ export function WarehousePage() {
                                     ubicacionId: group.ubicacion_id as number,
                                     ubicacionNombre: group.ubicacion_nombre,
                                     stockMinimo: group.stock_minimo || "0",
+                                    stockMaximo: group.stock_maximo ?? "",
                                   })
                                 }
                               >
-                                Mínimo
+                                Límites
                               </button>
                             ) : null}
                           </td>

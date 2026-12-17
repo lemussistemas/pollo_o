@@ -164,6 +164,8 @@ class ProductoSerializer(serializers.ModelSerializer):
             "descuento_maximo_porcentaje",
             "precios_niveles",
             "minima",
+            "stock_minimo",
+            "stock_maximo",
             "controla_lote",
             "usa_decimales",
             "es_servicio",
@@ -237,6 +239,8 @@ class ProductoWriteSerializer(serializers.ModelSerializer):
             "precio_minimo",
             "precio_minimo_ganancia",
             "minima",
+            "stock_minimo",
+            "stock_maximo",
             "controla_lote",
             "usa_decimales",
             "es_servicio",
@@ -326,11 +330,41 @@ class ProductoWriteSerializer(serializers.ModelSerializer):
                         )
                     }
                 )
+        # Sincronizar stock_minimo y minima
+        if "stock_minimo" in attrs and "minima" not in attrs:
+            attrs["minima"] = attrs["stock_minimo"]
+        elif "minima" in attrs and "stock_minimo" not in attrs:
+            attrs["stock_minimo"] = attrs["minima"]
+
+        stock_min = attrs.get(
+            "stock_minimo",
+            self.instance.stock_minimo if self.instance else Decimal("0.00"),
+        )
+        if stock_min is None:
+            stock_min = Decimal("0.00")
+        stock_max = attrs.get(
+            "stock_maximo",
+            self.instance.stock_maximo if self.instance else None,
+        )
+        if stock_max is not None and stock_max < stock_min:
+            raise serializers.ValidationError(
+                {"stock_maximo": "El stock máximo debe ser mayor o igual al stock mínimo."}
+            )
         return attrs
 
     def validate_minima(self, value):
         if value < 0:
             raise serializers.ValidationError("La cantidad mínima no puede ser negativa.")
+        return value
+
+    def validate_stock_minimo(self, value):
+        if value is not None and value < 0:
+            raise serializers.ValidationError("El stock mínimo no puede ser negativo.")
+        return value
+
+    def validate_stock_maximo(self, value):
+        if value is not None and value < 0:
+            raise serializers.ValidationError("El stock máximo no puede ser negativo.")
         return value
 
     def update(self, instance, validated_data):

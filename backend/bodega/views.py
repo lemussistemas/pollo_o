@@ -124,9 +124,16 @@ class ExistenciaListView(generics.ListAPIView):
         from django.db.models import Sum
 
         ctx = super().get_serializer_context()
+        stocks_bodega = list(StockBodega.objects.all())
         ctx["stock_minimo_map"] = {
             (sb.producto_id, sb.ubicacion_id): sb.stock_minimo
-            for sb in StockBodega.objects.all()
+            for sb in stocks_bodega
+            if sb.stock_minimo is not None and sb.stock_minimo > 0
+        }
+        ctx["stock_maximo_map"] = {
+            (sb.producto_id, sb.ubicacion_id): sb.stock_maximo
+            for sb in stocks_bodega
+            if sb.stock_maximo is not None
         }
         ctx["total_ubicacion_map"] = {
             (row["producto_id"], row["ubicacion_id"]): row["total"]
@@ -674,6 +681,7 @@ class StockMinimoListUpsertView(APIView):
         producto_id = request.data.get("producto_id") or request.data.get("producto")
         ubicacion_id = request.data.get("ubicacion_id") or request.data.get("ubicacion")
         raw_min = request.data.get("stock_minimo")
+        raw_max = request.data.get("stock_maximo")
         if not producto_id or not ubicacion_id:
             raise ValidationError({"detail": "Debes indicar producto_id y ubicacion_id."})
         try:
@@ -683,13 +691,29 @@ class StockMinimoListUpsertView(APIView):
         if stock_min < 0:
             raise ValidationError({"stock_minimo": "El stock mínimo no puede ser negativo."})
 
+        stock_max = None
+        if raw_max is not None and str(raw_max).strip() != "":
+            try:
+                stock_max = Decimal(str(raw_max))
+            except (InvalidOperation, TypeError) as exc:
+                raise ValidationError({"stock_maximo": "Indica un stock máximo válido."}) from exc
+            if stock_max < 0:
+                raise ValidationError({"stock_maximo": "El stock máximo no puede ser negativo."})
+            if stock_max < stock_min:
+                raise ValidationError({"stock_maximo": "El stock máximo debe ser mayor o igual al stock mínimo."})
+
         producto = get_object_or_404(Producto, pk=producto_id)
         ubicacion = get_object_or_404(Ubicacion, pk=ubicacion_id)
         sb, _ = StockBodega.objects.update_or_create(
             producto=producto,
             ubicacion=ubicacion,
-            defaults={"stock_minimo": stock_min},
+            defaults={"stock_minimo": stock_min, "stock_maximo": stock_max},
         )
+        if producto.bodega_asignada_id in (None, ubicacion.id):
+            producto.stock_minimo = stock_min
+            producto.minima = stock_min
+            producto.stock_maximo = stock_max
+            producto.save(update_fields=["stock_minimo", "minima", "stock_maximo", "actualizado_en"])
         verificar_stock_minimo(
             producto,
             ubicacion,

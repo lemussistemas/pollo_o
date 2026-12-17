@@ -1,6 +1,7 @@
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
 
@@ -96,6 +97,8 @@ class Producto(models.Model):
         related_name="productos_asignados",
     )
     minima = models.DecimalField("cantidad mínima", max_digits=12, decimal_places=2, default=0)
+    stock_minimo = models.DecimalField("stock mínimo", max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    stock_maximo = models.DecimalField("stock máximo", max_digits=12, decimal_places=2, null=True, blank=True)
     controla_lote = models.BooleanField("lleva lote y vencimiento", default=False)
     usa_decimales = models.BooleanField("usa decimales", default=True)
     es_servicio = models.BooleanField("es servicio", default=False)
@@ -312,6 +315,17 @@ class Producto(models.Model):
                 }
             )
         return resultado
+
+    def clean(self):
+        super().clean()
+        if self.stock_minimo is not None and self.stock_minimo < 0:
+            raise ValidationError({"stock_minimo": "El stock mínimo no puede ser negativo."})
+        if self.stock_maximo is not None:
+            if self.stock_maximo < 0:
+                raise ValidationError({"stock_maximo": "El stock máximo no puede ser negativo."})
+            minimo = self.stock_minimo if self.stock_minimo is not None else Decimal("0.00")
+            if self.stock_maximo < minimo:
+                raise ValidationError({"stock_maximo": "El stock máximo debe ser mayor o igual al stock mínimo."})
 
     def save(self, *args, **kwargs):
         if self.codigo is None:

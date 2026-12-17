@@ -147,6 +147,7 @@ def evaluar_alertas_sistema(hoy=None, now=None) -> dict[str, int]:
                     "ubicacion": a.ubicacion.nombre,
                     "existencia": str(a.existencia_actual),
                     "stock_minimo": str(a.stock_minimo),
+                    "roles_destino": ["inventario", "bodega", "gerencia", "admin"],
                 },
             )
 

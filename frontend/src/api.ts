@@ -32,6 +32,8 @@ const FIELD_LABELS: Record<string, string> = {
   monto_solicitado: "Monto solicitado",
   monto_aprobado: "Monto aprobado",
   minima: "Cantidad mínima",
+  stock_minimo: "Stock mínimo",
+  stock_maximo: "Stock máximo",
   limite_credito: "Límite de crédito",
   punto_id: "Punto de venta",
   vendedor_id: "Vendedor",

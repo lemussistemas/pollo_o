@@ -82,6 +82,8 @@ const EMPTY_FORM = {
   precio_minimo_ganancia: "",
   bodega_asignada_id: "",
   minima: "0.00",
+  stock_minimo: "0.00",
+  stock_maximo: "",
   departamento: "",
   marca: "",
   controla_lote: false,
@@ -230,6 +232,8 @@ export function ProductsPage() {
       precio_minimo_ganancia: prod.precio_minimo_ganancia ?? "",
       bodega_asignada_id: prod.bodega_asignada_id ? String(prod.bodega_asignada_id) : "",
       minima: prod.minima || "0.00",
+      stock_minimo: prod.stock_minimo ?? prod.minima ?? "0.00",
+      stock_maximo: prod.stock_maximo ?? "",
       departamento: prod.departamento || "",
       marca: prod.marca || "",
       controla_lote: prod.controla_lote,
@@ -248,6 +252,12 @@ export function ProductsPage() {
 
   async function onSaveProduct(event: FormEvent) {
     event.preventDefault()
+    const stockMinVal = form.stock_minimo.trim() === "" ? "0.00" : form.stock_minimo.trim()
+    const stockMaxVal = form.stock_maximo.trim()
+    if (stockMaxVal !== "" && Number(stockMaxVal) < Number(stockMinVal)) {
+      setError("El stock máximo debe ser mayor o igual al stock mínimo.")
+      return
+    }
     setSaving(true)
     setError("")
     setSuccess("")
@@ -256,6 +266,9 @@ export function ProductsPage() {
         ...form,
         categoria_id: form.categoria_id ? Number(form.categoria_id) : null,
         bodega_asignada_id: form.bodega_asignada_id ? Number(form.bodega_asignada_id) : null,
+        minima: stockMinVal,
+        stock_minimo: stockMinVal,
+        stock_maximo: stockMaxVal === "" ? null : stockMaxVal,
         costo_ultimo: form.costo_ultimo.trim() === "" ? "0.00" : form.costo_ultimo.trim(),
         margen_minimo_porcentaje:
           form.margen_minimo_porcentaje.trim() === "" ? "5.00" : form.margen_minimo_porcentaje.trim(),
@@ -290,6 +303,7 @@ export function ProductsPage() {
       }
       setShowForm(false)
       setEditing(null)
+      window.dispatchEvent(new Event("pollo:alertas-changed"))
       await Promise.all([loadProducts(), loadOpciones()])
     } catch (cause: unknown) {
       setError(cause instanceof ApiError ? cause.message : "No se pudo guardar el producto.")
@@ -733,13 +747,24 @@ export function ProductsPage() {
                   </select>
                 </label>
                 <label>
-                  Cantidad mínima
+                  Stock mínimo
                   <input
                     type="number"
                     step="0.01"
                     min="0"
-                    value={form.minima}
-                    onChange={(e) => setForm({ ...form, minima: e.target.value })}
+                    value={form.stock_minimo}
+                    onChange={(e) => setForm({ ...form, stock_minimo: e.target.value, minima: e.target.value })}
+                  />
+                </label>
+                <label>
+                  Stock máximo (opcional)
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={form.stock_maximo}
+                    onChange={(e) => setForm({ ...form, stock_maximo: e.target.value })}
+                    placeholder="Opcional"
                   />
                 </label>
                 <label>
@@ -1322,7 +1347,12 @@ export function ProductsPage() {
                           </span>
                         )}
                       </td>
-                      <td className="num">{Number(prod.minima || 0).toLocaleString("es-HN")}</td>
+                      <td className="num">
+                        <div>{Number(prod.stock_minimo ?? prod.minima ?? 0).toLocaleString("es-HN")}</div>
+                        {prod.stock_maximo !== null && prod.stock_maximo !== undefined && prod.stock_maximo !== "" ? (
+                          <div className="perm-help">máx. {Number(prod.stock_maximo).toLocaleString("es-HN")}</div>
+                        ) : null}
+                      </td>
                       <td>
                         <span className={prod.activo ? "badge-pill badge-ok" : "badge-pill badge-muted"}>
                           {prod.activo ? "Activo" : "Inactivo"}

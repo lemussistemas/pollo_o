@@ -351,10 +351,40 @@ class ProductoDetailView(generics.RetrieveUpdateAPIView):
         costo_anterior = product.costo_referencia
         margen_anterior = product.margen_minimo_porcentaje
         impuesto_anterior = product.tipo_impuesto
+        stock_min_anterior = product.stock_minimo
+        minima_anterior = product.minima
         write = ProductoWriteSerializer(product, data=request.data, partial=True)
         write.is_valid(raise_exception=True)
         write.save()
         product = productos_queryset().get(pk=product.pk)
+        if product.stock_minimo != stock_min_anterior or product.minima != minima_anterior:
+            from bodega.models import Existencia, TipoUbicacion
+            from bodega.services import ubicacion_default, verificar_stock_minimo
+
+            ubicaciones_ids = set(
+                Existencia.objects.filter(
+                    producto=product,
+                    ubicacion__tipo__in=[
+                        TipoUbicacion.BODEGA_PRINCIPAL,
+                        TipoUbicacion.CUARTO_FRIO,
+                        TipoUbicacion.BODEGA_SECA,
+                    ],
+                ).values_list("ubicacion_id", flat=True)
+            )
+            if product.bodega_asignada_id:
+                ubicaciones_ids.add(product.bodega_asignada_id)
+            if not ubicaciones_ids:
+                ubicaciones_ids.add(ubicacion_default().id)
+            from bodega.models import Ubicacion
+
+            for ub in Ubicacion.objects.filter(id__in=ubicaciones_ids):
+                verificar_stock_minimo(
+                    product,
+                    ub,
+                    origen="producto_edit",
+                    referencia=product.codigo or f"PROD-{product.id}",
+                    usuario=request.user,
+                )
         ref = product.codigo or f"PROD-{product.id}"
         if product.precio_base != precio_anterior:
             registrar_trazabilidad(

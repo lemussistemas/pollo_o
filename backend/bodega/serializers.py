@@ -27,6 +27,8 @@ class ExistenciaSerializer(serializers.ModelSerializer):
     ubicacion_tipo = serializers.CharField(source="ubicacion.tipo", read_only=True, default="bodega_principal")
     stock_minimo = serializers.SerializerMethodField()
     bajo_stock_minimo = serializers.SerializerMethodField()
+    stock_maximo = serializers.SerializerMethodField()
+    sobre_stock_maximo = serializers.SerializerMethodField()
 
     class Meta:
         model = Existencia
@@ -46,19 +48,37 @@ class ExistenciaSerializer(serializers.ModelSerializer):
             "cantidad",
             "stock_minimo",
             "bajo_stock_minimo",
+            "stock_maximo",
+            "sobre_stock_maximo",
         ]
 
     def _stock_minimo_val(self, obj):
         stock_map = self.context.get("stock_minimo_map")
         if stock_map is not None:
             val = stock_map.get((obj.producto_id, obj.ubicacion_id))
+            if val is not None and val > Decimal("0"):
+                return val
+        else:
+            sb = StockBodega.objects.filter(producto_id=obj.producto_id, ubicacion_id=obj.ubicacion_id).first()
+            if sb is not None and sb.stock_minimo > Decimal("0"):
+                return sb.stock_minimo
+        if obj.producto.stock_minimo and obj.producto.stock_minimo > Decimal("0"):
+            return obj.producto.stock_minimo
+        if obj.producto.minima and obj.producto.minima > Decimal("0"):
+            return obj.producto.minima
+        return Decimal("0.000")
+
+    def _stock_maximo_val(self, obj):
+        max_map = self.context.get("stock_maximo_map")
+        if max_map is not None:
+            val = max_map.get((obj.producto_id, obj.ubicacion_id))
             if val is not None:
                 return val
         else:
             sb = StockBodega.objects.filter(producto_id=obj.producto_id, ubicacion_id=obj.ubicacion_id).first()
-            if sb is not None:
-                return sb.stock_minimo
-        return obj.producto.minima or Decimal("0.000")
+            if sb is not None and sb.stock_maximo is not None:
+                return sb.stock_maximo
+        return obj.producto.stock_maximo
 
     def get_stock_minimo(self, obj):
         return f"{self._stock_minimo_val(obj):.3f}"
@@ -72,7 +92,22 @@ class ExistenciaSerializer(serializers.ModelSerializer):
             total = total_map.get((obj.producto_id, obj.ubicacion_id), obj.cantidad)
         else:
             total = obj.cantidad
-        return total <= minimo
+        return total < minimo
+
+    def get_stock_maximo(self, obj):
+        val = self._stock_maximo_val(obj)
+        return f"{val:.3f}" if val is not None else None
+
+    def get_sobre_stock_maximo(self, obj):
+        maximo = self._stock_maximo_val(obj)
+        if maximo is None or maximo <= Decimal("0"):
+            return False
+        total_map = self.context.get("total_ubicacion_map")
+        if total_map is not None:
+            total = total_map.get((obj.producto_id, obj.ubicacion_id), obj.cantidad)
+        else:
+            total = obj.cantidad
+        return total > maximo
 
 
 class MovimientoSerializer(serializers.ModelSerializer):
@@ -184,6 +219,7 @@ class StockBodegaSerializer(serializers.ModelSerializer):
             "ubicacion_nombre",
             "ubicacion_tipo",
             "stock_minimo",
+            "stock_maximo",
             "actualizado_en",
         ]
 

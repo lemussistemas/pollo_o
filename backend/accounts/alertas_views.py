@@ -12,8 +12,25 @@ from .audit import registrar_auditoria
 from .models import AlertaSistema, CategoriaAlerta, RoleCode, SeveridadAlerta
 
 
-def _resumen_alertas() -> dict:
-    activas = AlertaSistema.objects.filter(resuelta=False)
+def _puede_ver_alertas_abastecimiento(user) -> bool:
+    if not user or not user.is_authenticated:
+        return False
+    if user.is_superuser:
+        return True
+    role_code = getattr(getattr(user, "role", None), "code", "")
+    if role_code in (RoleCode.ADMIN, RoleCode.GERENCIA, RoleCode.INVENTARIO, RoleCode.CHEQUEO):
+        return True
+    return user.has_access("inventario.ingreso")
+
+
+def _filtrar_alertas_por_usuario(qs, user):
+    if _puede_ver_alertas_abastecimiento(user):
+        return qs
+    return qs.exclude(clave_unica__startswith="stock_min:")
+
+
+def _resumen_alertas(user=None) -> dict:
+    activas = _filtrar_alertas_por_usuario(AlertaSistema.objects.filter(resuelta=False), user)
     agg = activas.aggregate(
         total_activas=Count("id"),
         no_leidas=Count("id", filter=Q(leida=False)),
@@ -68,11 +85,11 @@ class CentroAlertasView(APIView):
             evaluar_alertas_sistema()
 
         if params.get("solo_conteo") == "1":
-            resumen = _resumen_alertas()
+            resumen = _resumen_alertas(request.user)
             resumen.pop("por_categoria", None)
             return Response(resumen)
 
-        qs = AlertaSistema.objects.all()
+        qs = _filtrar_alertas_por_usuario(AlertaSistema.objects.all(), request.user)
         estado = (params.get("estado") or "activas").strip().lower()
         if estado == "activas":
             qs = qs.filter(resuelta=False)
@@ -101,7 +118,7 @@ class CentroAlertasView(APIView):
 
         return Response(
             {
-                "resumen": _resumen_alertas(),
+                "resumen": _resumen_alertas(request.user),
                 "alertas": [_serializar_alerta(a) for a in qs[:200]],
             }
         )
@@ -112,7 +129,7 @@ class CentroAlertasEvaluarView(APIView):
 
     def post(self, request):
         resultado = evaluar_alertas_sistema()
-        return Response({"resultado": resultado, "resumen": _resumen_alertas()})
+        return Response({"resultado": resultado, "resumen": _resumen_alertas(request.user)})
 
 
 class CentroAlertaLeerView(APIView):
@@ -125,7 +142,7 @@ class CentroAlertaLeerView(APIView):
             alerta.leida_por = request.user
             alerta.leida_en = timezone.now()
             alerta.save(update_fields=["leida", "leida_por", "leida_en", "actualizada_en"])
-        return Response({"alerta": _serializar_alerta(alerta), "resumen": _resumen_alertas()})
+        return Response({"alerta": _serializar_alerta(alerta), "resumen": _resumen_alertas(request.user)})
 
 
 class CentroAlertaLeerTodasView(APIView):
@@ -133,12 +150,15 @@ class CentroAlertaLeerTodasView(APIView):
 
     def post(self, request):
         now = timezone.now()
-        updated = AlertaSistema.objects.filter(resuelta=False, leida=False).update(
+        updated = _filtrar_alertas_por_usuario(
+            AlertaSistema.objects.filter(resuelta=False, leida=False),
+            request.user,
+        ).update(
             leida=True,
             leida_por=request.user,
             leida_en=now,
         )
-        return Response({"marcadas": updated, "resumen": _resumen_alertas()})
+        return Response({"marcadas": updated, "resumen": _resumen_alertas(request.user)})
 
 
 class CentroAlertaResolverView(APIView):
@@ -185,6 +205,6 @@ class CentroAlertaResolverView(APIView):
             origen="WEB",
         )
         return Response(
-            {"alerta": _serializar_alerta(alerta), "resumen": _resumen_alertas()},
+            {"alerta": _serializar_alerta(alerta), "resumen": _resumen_alertas(request.user)},
             status=status.HTTP_200_OK,
         )
