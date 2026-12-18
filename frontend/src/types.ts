@@ -388,9 +388,24 @@ export type MovimientoBodega = {
   fecha_vencimiento: string | null
   codigo_barra?: string
   cantidad: string
+  peso_etiqueta?: string | null
+  peso_real?: string | null
+  diferencia_peso?: string | null
+  estado_temperatura?: "CONGELADO" | "DESCONGELADO" | "FRESCO" | null
+  estado_temperatura_label?: string
   nota: string
   creado_por_nombre: string
   creado_en: string
+}
+
+export type EstadoTemperatura = "CONGELADO" | "DESCONGELADO" | "FRESCO"
+
+export type IngresoRapidoLoteResponse = {
+  cajas_registradas: number
+  total_peso_etiqueta: string
+  total_peso_real: string
+  diferencia_total: string
+  ids: number[]
 }
 
 export type Vehiculo = {

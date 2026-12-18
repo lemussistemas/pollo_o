@@ -6,6 +6,7 @@ import { api, resolveError } from "../api.ts"
 import { ConteoFisicoPanel } from "../components/ConteoFisicoPanel.tsx"
 import { ErrorAlert } from "../components/ErrorAlert.tsx"
 import type { ErrorAlertValue } from "../components/ErrorAlert.tsx"
+import { IngresoRapidoCajasPanel } from "../components/IngresoRapidoCajasPanel.tsx"
 import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
 import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
 import { TableFullscreenContainer } from "../components/TableFullscreenContainer.tsx"
@@ -191,6 +192,7 @@ export function WarehousePage() {
   const [codigoBarra, setCodigoBarra] = useState("")
   const [nota, setNota] = useState("")
   const [showAddModal, setShowAddModal] = useState(false)
+  const [addMode, setAddMode] = useState<"individual" | "rapido">("individual")
   const [tab, setTab] = useState<"existencias" | "conteo" | "manifiestos" | "recepciones" | "mermas" | "movimientos">("existencias")
 
   // Stock mínimo/máximo modal
@@ -820,7 +822,7 @@ export function WarehousePage() {
 
       {showAddModal && canOperate ? (
         <div className="modal-backdrop-blocking" role="dialog" aria-modal="true">
-          <div className="modal-window-blocking" style={{ maxWidth: 720 }}>
+          <div className="modal-window-blocking" style={{ maxWidth: addMode === "rapido" ? 860 : 720 }}>
             <div className="modal-header-blocking">
               <div>
                 <p className="eyebrow">Bodega · Nuevo movimiento</p>
@@ -831,7 +833,38 @@ export function WarehousePage() {
               </button>
             </div>
             <div className="modal-body-blocking">
-              <form className="stack" onSubmit={onSubmitMovement}>
+              <div className="tab-strip" style={{ marginBottom: "1rem" }}>
+                <button
+                  type="button"
+                  className={addMode === "individual" ? "tab-pill active" : "tab-pill"}
+                  onClick={() => setAddMode("individual")}
+                >
+                  Ingreso individual
+                </button>
+                <button
+                  type="button"
+                  className={addMode === "rapido" ? "tab-pill active" : "tab-pill"}
+                  onClick={() => setAddMode("rapido")}
+                >
+                  Escaneo rápido (cajas)
+                </button>
+              </div>
+              {addMode === "rapido" ? (
+                <IngresoRapidoCajasPanel
+                  ubicaciones={ubicaciones}
+                  productos={productos}
+                  initialUbicacionId={movUbicacionId}
+                  initialProductoId={productoId}
+                  onCancel={() => setShowAddModal(false)}
+                  onSuccess={async (summaryMessage) => {
+                    setSuccess(summaryMessage)
+                    setShowAddModal(false)
+                    window.dispatchEvent(new Event("pollo:alertas-changed"))
+                    await loadAll()
+                  }}
+                />
+              ) : (
+                <form className="stack" onSubmit={onSubmitMovement}>
                 <div className="filter-grid">
                   <label>
                     Tipo de movimiento
@@ -950,6 +983,7 @@ export function WarehousePage() {
                   </button>
                 </div>
               </form>
+              )}
             </div>
           </div>
         </div>
