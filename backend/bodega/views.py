@@ -1,3 +1,4 @@
+from decimal import Decimal
 import uuid
 
 from django.db import IntegrityError, transaction
@@ -30,6 +31,7 @@ from .models import (
 )
 from .serializers import (
     ExistenciaSerializer,
+    IngresoRapidoLoteSerializer,
     ManifiestoBodegaSecaSerializer,
     MovimientoSerializer,
     MovimientoWriteSerializer,
@@ -418,6 +420,103 @@ class MovimientoListCreateView(generics.ListCreateAPIView):
             raise ValidationError({"detail": "Conflicto de integridad al registrar el movimiento."}) from exc
         movimiento = Movimiento.objects.select_related("producto", "creado_por").get(pk=movimiento.pk)
         return Response(MovimientoSerializer(movimiento).data, status=status.HTTP_201_CREATED)
+
+
+class IngresoRapidoLoteView(APIView):
+    permission_classes = [IsAuthenticated, require_access("inventario.ingreso")]
+
+    @transaction.atomic
+    def post(self, request):
+        if not request.user.has_access("inventario.ingreso", "operate"):
+            raise PermissionDenied("No tienes permiso para esta acción.")
+
+        serializer = IngresoRapidoLoteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        from accounts.permissions import validar_acceso_ubicacion
+        from libros.accounting import PeriodoCerradoError, verificar_periodo_abierto
+
+        ubic_obj = data.get("ubicacion") or ubicacion_default()
+        validar_acceso_ubicacion(request.user, ubic_obj.id, operar=True)
+
+        try:
+            exigir_bodega_abierta("registrar ingresos en bodega")
+        except StockError as exc:
+            raise ValidationError({"detail": exc.message}) from exc
+
+        tipo = data["tipo_movimiento"]
+        try:
+            verificar_periodo_abierto(timezone.localdate(), request.user, "bodega", tipo, "movimiento_bodega")
+        except PeriodoCerradoError as exc:
+            raise ValidationError({"detail": exc.message}) from exc
+
+        producto = data["producto"]
+        lote = data["lote"]
+        fecha_vencimiento = data["fecha_vencimiento"]
+        nota = data["nota"]
+        estado_default = data["estado_temperatura"]
+
+        total_peso_etiqueta = Decimal("0.000")
+        total_peso_real = Decimal("0.000")
+        diferencia_total = Decimal("0.000")
+        ids = []
+
+        for item in data["items"]:
+            peso_etiqueta = item.get("peso_etiqueta")
+            peso_real = item.get("peso_real")
+            estado_item = item.get("estado_temperatura") or estado_default
+            cantidad = item["cantidad"]
+
+            movimiento = Movimiento.objects.create(
+                ubicacion=ubic_obj,
+                tipo=tipo,
+                producto=producto,
+                lote=lote,
+                fecha_vencimiento=fecha_vencimiento,
+                codigo_barra=item["codigo_barra"],
+                cantidad=cantidad,
+                peso_etiqueta=peso_etiqueta,
+                peso_real=peso_real,
+                estado_temperatura=estado_item,
+                nota=nota,
+                creado_por=request.user,
+            )
+            try:
+                aplicar_movimiento(movimiento)
+            except StockError as exc:
+                raise ValidationError({"detail": exc.message}) from exc
+
+            ids.append(movimiento.id)
+            if peso_etiqueta is not None:
+                total_peso_etiqueta += peso_etiqueta
+            if peso_real is not None:
+                total_peso_real += peso_real
+            if movimiento.diferencia_peso is not None:
+                diferencia_total += movimiento.diferencia_peso
+
+        registrar_auditoria(
+            usuario=request.user,
+            modulo="BODEGA",
+            accion="INGRESO_RAPIDO_LOTE",
+            detalle=(
+                f"Ingreso rápido de {len(ids)} cajas de {producto.nombre} en {ubic_obj.nombre} "
+                f"(peso real total: {total_peso_real:.3f}, peso etiqueta total: {total_peso_etiqueta:.3f})"
+            ),
+            referencia=f"LOTE-{ids[0]:05d}" if ids else "",
+            origen="WEB",
+        )
+
+        return Response(
+            {
+                "cajas_registradas": len(ids),
+                "total_peso_etiqueta": total_peso_etiqueta.quantize(Decimal("0.001")),
+                "total_peso_real": total_peso_real.quantize(Decimal("0.001")),
+                "diferencia_total": diferencia_total.quantize(Decimal("0.001")),
+                "ids": ids,
+            },
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class MermasDanadosView(APIView):

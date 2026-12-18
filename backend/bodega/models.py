@@ -54,6 +54,12 @@ class TipoMovimiento(models.TextChoices):
     TRASLADO = "traslado", "Traslado entre ubicaciones"
 
 
+class EstadoTemperatura(models.TextChoices):
+    CONGELADO = "CONGELADO", "Congelado"
+    DESCONGELADO = "DESCONGELADO", "Descongelado"
+    FRESCO = "FRESCO", "Fresco"
+
+
 def clave_de(lote, fecha, ubicacion_id=None):
     limpio = (lote or "").strip()
     dia = fecha.isoformat() if fecha else ""
@@ -112,6 +118,16 @@ class Movimiento(TransactionalModelMixin):
     fecha_vencimiento = models.DateField("vencimiento", null=True, blank=True)
     codigo_barra = models.CharField("código de barra", max_length=64, blank=True, default="")
     cantidad = models.DecimalField("cantidad", max_digits=14, decimal_places=3)
+    peso_etiqueta = models.DecimalField("peso en etiqueta", max_digits=14, decimal_places=3, null=True, blank=True)
+    peso_real = models.DecimalField("peso real", max_digits=14, decimal_places=3, null=True, blank=True)
+    estado_temperatura = models.CharField(
+        "estado térmico",
+        max_length=20,
+        choices=EstadoTemperatura.choices,
+        null=True,
+        blank=True,
+        default=None,
+    )
     costo_unitario = models.DecimalField("costo unitario", max_digits=12, decimal_places=4, default=0)
     costo_total = models.DecimalField("costo total", max_digits=14, decimal_places=2, default=0)
     nota = models.CharField("nota", max_length=200, blank=True)
@@ -131,6 +147,12 @@ class Movimiento(TransactionalModelMixin):
 
     def __str__(self):
         return f"{self.get_tipo_display()} {self.producto}"
+
+    @property
+    def diferencia_peso(self):
+        if self.peso_real is not None and self.peso_etiqueta is not None:
+            return self.peso_real - self.peso_etiqueta
+        return None
 
     def save(self, *args, **kwargs):
         self.lote = (self.lote or "").strip()
