@@ -217,22 +217,22 @@ export function Shell() {
     return () => window.removeEventListener("keydown", onKeyDown)
   }, [menuOpen])
 
+  const roleCode = user?.role?.code || ""
+  const isAdmin = Boolean(user?.is_admin || roleCode === "admin")
+  const isGerencia = roleCode === "gerencia" || isAdmin
   const seesUsers = can("usuarios.ver") || can("usuarios.gestionar")
   const seesClients = can("clientes.ver")
   const seesEquipment = seesClients || can("inventario.ingreso")
   const seesBooks = can("contabilidad.libros")
-  const seesReports = can("reportes.operacion") || can("reportes.finanzas") || seesBooks
+  const seesReports = can("reportes.operacion") || can("reportes.finanzas") || seesBooks || isGerencia
   const seesProducts = can("productos.ver")
-  const seesWarehouse = can("inventario.ingreso")
+  const seesWarehouse = can("inventario.ingreso") || isGerencia
   const seesLoads = can("distribucion.carga")
   const seesDispatch = can("distribucion.despacho")
-  const seesReturn = can("distribucion.retorno")
-  const seesInvoices = can("facturacion.pdv")
+  const seesReturn = can("distribucion.retorno") || isGerencia
+  const seesInvoices = can("facturacion.pdv") || isGerencia
   const seesRoute = can("facturacion.ruta")
-  const seesCompras = can("compras.ver")
-  const roleCode = user?.role?.code || ""
-  const isAdmin = Boolean(user?.is_admin || roleCode === "admin")
-  const isGerencia = roleCode === "gerencia" || isAdmin
+  const seesCompras = can("compras.ver") || isGerencia
   const seesCaja = can("caja.ver") || isGerencia || roleCode === "facturacion" || roleCode === "contador"
   const seesLiveOps = isGerencia || roleCode === "chequeo"
   const seesDailySummary = isGerencia || roleCode === "contador" || roleCode === "chequeo"
@@ -418,7 +418,7 @@ export function Shell() {
                   <span className="nav-text">Contabilidad y Libros</span>
                 </NavLink>
               ) : null}
-              {seesBooks || isGerencia ? (
+              {isGerencia ? (
                 <NavLink to="/activos-fijos" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
                   <NavIcon>{ICONS.equipment}</NavIcon>
                   <span className="nav-text">Activos Fijos</span>
@@ -448,7 +448,7 @@ export function Shell() {
                   <span className="nav-text">Análisis de Rutas</span>
                 </NavLink>
               ) : null}
-              {isGerencia || seesReports ? (
+              {isGerencia ? (
                 <NavLink to="/mantenimiento-flota" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
                   <NavIcon>{ICONS.equipment}</NavIcon>
                   <span className="nav-text">Mantenimiento de Flota</span>

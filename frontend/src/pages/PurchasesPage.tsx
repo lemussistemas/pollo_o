@@ -154,9 +154,10 @@ function fmtDate(val: string | null | undefined) {
 
 export function PurchasesPage() {
   const { user, can } = useAuth()
-  const canViewCompras = can("compras.ver")
-  const canManageCompras = can("compras.gestionar", "operate")
-  const isGerencia = user?.role?.code === "admin" || user?.role?.code === "gerencia"
+  const isAdmin = Boolean(user?.is_admin || user?.role?.code === "admin")
+  const isGerencia = isAdmin || user?.role?.code === "gerencia"
+  const canViewCompras = can("compras.ver") || isGerencia
+  const canManageCompras = can("compras.gestionar", "operate") || isGerencia
   const [tab, setTab] = useState<"compras" | "cxp" | "programacion" | "proveedores">("compras")
   const [data, setData] = useState<ComprasPayload | null>(null)
   const [cxp, setCxp] = useState<CxPPayload | null>(null)
