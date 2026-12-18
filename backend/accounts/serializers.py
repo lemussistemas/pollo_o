@@ -140,12 +140,14 @@ class UserSerializer(serializers.ModelSerializer):
                 ]
             return []
         custom_map = {cp.permission.code: cp.level for cp in user.user_permissions_custom.all()}
-        is_admin = user.is_admin_role()
+        is_full_access = user.is_admin_role() or (
+            user.is_active and user.role.code == RoleCode.GERENCIA
+        )
         grants = sorted(user.role.grants.all(), key=lambda grant: grant.permission.sort_order)
         result = []
         for grant in grants:
             code = grant.permission.code
-            if is_admin:
+            if is_full_access:
                 effective_level = AccessLevel.FULL
                 overridden = False
             elif code in custom_map:
