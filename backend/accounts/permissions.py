@@ -13,11 +13,14 @@ def validar_no_auto_aprobacion(
 ):
     """
     Impide que un usuario apruebe o autorice una solicitud o diferencia creada por él mismo.
-    Solo permite excepción explícita de superusuario en modo emergencia con motivo documentado (>= 10 caracteres).
+    Gerencia y Administración (o superusuario) pueden aprobar sus propias solicitudes.
     """
     if not solicitante_id or not aprobador or not getattr(aprobador, "id", None):
         return
     if int(solicitante_id) != int(aprobador.id):
+        return
+    role_code = getattr(getattr(aprobador, "role", None), "code", "")
+    if getattr(aprobador, "is_superuser", False) or role_code in ("admin", "gerencia"):
         return
 
     motivo_limpio = (motivo_emergencia or "").strip()

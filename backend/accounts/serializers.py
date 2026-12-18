@@ -122,6 +122,22 @@ class UserSerializer(serializers.ModelSerializer):
 
     def get_permissions(self, user):
         if not user.role_id:
+            if user.is_superuser:
+                return [
+                    {
+                        "code": perm.code,
+                        "module": perm.module,
+                        "module_label": MODULE_LABELS.get(perm.module, perm.module),
+                        "name": perm.name,
+                        "description": perm.description,
+                        "level": AccessLevel.FULL,
+                        "level_label": AccessLevel.FULL.label,
+                        "role_level": AccessLevel.FULL,
+                        "overridden": False,
+                        "sort_order": perm.sort_order,
+                    }
+                    for perm in Permission.objects.order_by("sort_order")
+                ]
             return []
         custom_map = {cp.permission.code: cp.level for cp in user.user_permissions_custom.all()}
         is_admin = user.is_admin_role()

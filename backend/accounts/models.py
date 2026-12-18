@@ -147,7 +147,7 @@ class User(AbstractUser):
             raise ValueError(f"Nivel desconocido: {minimum}")
         if not self.is_active:
             return False
-        if self.is_superuser or (self.role_id and self.role.code == RoleCode.ADMIN):
+        if self.is_superuser or (self.role_id and self.role.code in (RoleCode.ADMIN, RoleCode.GERENCIA)):
             return True
         current = self.access_map().get(code, AccessLevel.NONE)
         return LEVEL_RANK[current] >= LEVEL_RANK[minimum]

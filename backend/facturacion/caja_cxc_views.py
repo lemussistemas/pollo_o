@@ -119,11 +119,29 @@ def _es_gerencia_o_contabilidad(user):
     return bool(user.is_superuser or role_code in ("admin", "gerencia", "contador"))
 
 
+def _puede_ver_caja(user):
+    if user.has_access("caja.ver"):
+        return True
+    role_code = getattr(getattr(user, "role", None), "code", "")
+    if user.is_superuser or role_code in ("admin", "gerencia", "contador"):
+        return True
+    return role_code == "facturacion" and "caja.ver" not in user.access_map()
+
+
+def _puede_operar_caja(user):
+    if user.has_access("caja.operar", "operate"):
+        return True
+    role_code = getattr(getattr(user, "role", None), "code", "")
+    if user.is_superuser or role_code in ("admin", "gerencia"):
+        return True
+    return role_code == "facturacion" and "caja.operar" not in user.access_map()
+
+
 class TurnoCajaListCreateView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        if not request.user.has_access("caja.ver"):
+        if not _puede_ver_caja(request.user):
             raise PermissionDenied("No tienes permiso para acceder a Caja y Cuentas por Cobrar.")
         from libros.cierre_automatico import asegurar_cierre_automatico_al_dia
 
@@ -150,7 +168,7 @@ class TurnoCajaListCreateView(APIView):
         )
 
     def post(self, request):
-        if not request.user.has_access("caja.operar", "operate"):
+        if not _puede_operar_caja(request.user):
             raise PermissionDenied("No tienes permiso para abrir caja.")
         punto = get_object_or_404(PuntoVenta, pk=request.data.get("punto_id"))
         from accounts.permissions import validar_acceso_punto_venta
@@ -216,7 +234,7 @@ class TurnoCajaEgresoView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, pk):
-        if not request.user.has_access("caja.operar", "operate"):
+        if not _puede_operar_caja(request.user):
             raise PermissionDenied("No tienes permiso para registrar egresos de caja.")
         raw_salida = request.data.get("desglose_salida")
         desglose_salida = normalizar_desglose(raw_salida) if tiene_desglose(raw_salida) else {}
@@ -280,7 +298,7 @@ class TurnoCajaCambioView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, pk):
-        if not request.user.has_access("caja.operar", "operate"):
+        if not _puede_operar_caja(request.user):
             raise PermissionDenied("No tienes permiso para ajustar billetes en caja.")
         raw_ent = request.data.get("desglose_entrada")
         raw_sal = request.data.get("desglose_salida")
@@ -324,7 +342,7 @@ class TurnoCajaCerrarView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, pk):
-        if not request.user.has_access("caja.operar", "operate"):
+        if not _puede_operar_caja(request.user):
             raise PermissionDenied("No tienes permiso para cerrar caja.")
         raw_cierre = request.data.get("desglose_cierre")
         desglose_cierre = normalizar_desglose(raw_cierre) if tiene_desglose(raw_cierre) else None
@@ -404,7 +422,7 @@ class TurnoCajaMantenerAbiertoView(APIView):
     def post(self, request, pk):
         if not (
             _es_gerencia_o_contabilidad(request.user)
-            or request.user.has_access("caja.operar", "operate")
+            or _puede_operar_caja(request.user)
         ):
             raise PermissionDenied("No tienes permiso para configurar esta excepción en caja.")
         turno = get_object_or_404(TurnoCaja, pk=pk)
@@ -436,7 +454,7 @@ class TurnoCajaConciliarView(APIView):
     def post(self, request, pk):
         if not (
             _es_gerencia_o_contabilidad(request.user)
-            or request.user.has_access("caja.operar", "operate")
+            or _puede_operar_caja(request.user)
         ):
             raise PermissionDenied("No tienes permiso para conciliar cajas.")
         raw_cierre = request.data.get("desglose_cierre")
@@ -582,7 +600,7 @@ class CajaAlertasView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        if not request.user.has_access("caja.ver"):
+        if not _puede_ver_caja(request.user):
             return Response({"alertas": []})
         return Response({"alertas": alertas_sencillo_globales()})
 
@@ -591,7 +609,7 @@ class CxCListView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        if not request.user.has_access("caja.ver"):
+        if not _puede_ver_caja(request.user):
             raise PermissionDenied("No tienes permiso para consultar cuentas por cobrar.")
         facturas = (
             Factura.objects.filter(estado=EstadoFactura.VIGENTE)
@@ -645,7 +663,7 @@ class VouchersClientesView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        if not request.user.has_access("caja.ver"):
+        if not _puede_ver_caja(request.user):
             raise PermissionDenied("No tienes permiso para ver vouchers y transferencias de clientes.")
         qs = Pago.objects.select_related("factura", "factura__cliente", "creado_por").filter(
             forma__in=["transferencia", "voucher", "deposito"]
@@ -681,7 +699,7 @@ class VouchersClientesView(APIView):
         return Response({"items": items})
 
     def patch(self, request, pago_id):
-        if not (request.user.has_access("caja.operar", "operate") or request.user.has_access("contabilidad.libros", "operate")):
+        if not (_puede_operar_caja(request.user) or request.user.has_access("contabilidad.libros", "operate")):
             raise PermissionDenied("No tienes permiso para conciliar o adjuntar comprobantes.")
         pago = get_object_or_404(Pago, pk=pago_id)
         estado = request.data.get("estado_conciliacion")
