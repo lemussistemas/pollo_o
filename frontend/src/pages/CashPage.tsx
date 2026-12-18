@@ -111,9 +111,10 @@ function fmtDateTime(val: string | null | undefined) {
 export function CashPage() {
   const { user, can } = useAuth()
   const roleCode = user?.role?.code || ""
-  const canViewCaja = can("caja.ver")
-  const canOperateCaja = can("caja.operar", "operate")
-  const isGerenciaOrContabilidad = roleCode === "admin" || roleCode === "gerencia" || roleCode === "contador"
+  const isAdminOrGerencia = Boolean(user?.is_admin || roleCode === "admin" || roleCode === "gerencia")
+  const canViewCaja = can("caja.ver") || isAdminOrGerencia || roleCode === "facturacion" || roleCode === "contador"
+  const canOperateCaja = can("caja.operar", "operate") || isAdminOrGerencia || roleCode === "facturacion"
+  const isGerenciaOrContabilidad = isAdminOrGerencia || roleCode === "contador"
 
   const [tab, setTab] = useState<"caja" | "cxc" | "caja_chica" | "conciliacion">("caja")
   const [caja, setCaja] = useState<CajaPayload | null>(null)

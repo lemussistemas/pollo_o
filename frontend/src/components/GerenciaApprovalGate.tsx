@@ -70,7 +70,7 @@ const TIPO_LABEL: Record<PendingItem["tipo"], string> = {
 
 export function GerenciaApprovalGate() {
   const { user } = useAuth()
-  const isGerencia = user?.role?.code === "admin" || user?.role?.code === "gerencia"
+  const isGerencia = Boolean(user?.is_admin || user?.role?.code === "admin" || user?.role?.code === "gerencia")
 
   const [items, setItems] = useState<PendingItem[]>([])
   const [saving, setSaving] = useState(false)
@@ -539,7 +539,7 @@ export function GerenciaApprovalGate() {
 
           {error ? <p className="notice" role="alert">{error}</p> : null}
 
-          {current.es_propia ? (
+          {current.es_propia && !isGerencia ? (
             <p className="notice" role="status">
               Segregación de funciones: esta solicitud fue creada por tu usuario; otro gerente autorizado debe aprobarla.
             </p>
@@ -552,7 +552,7 @@ export function GerenciaApprovalGate() {
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 200px), 1fr))", gap: "0.85rem", marginTop: "0.25rem" }}>
             <button
               type="button"
-              disabled={saving || Boolean(current.es_propia)}
+              disabled={saving || (Boolean(current.es_propia) && !isGerencia)}
               onClick={() => void resolver("aprobar")}
               style={{
                 padding: "0.95rem 1.2rem",
@@ -560,9 +560,9 @@ export function GerenciaApprovalGate() {
                 fontWeight: 800,
                 borderRadius: "0.5rem",
                 border: 0,
-                background: current.es_propia ? "#94a3b8" : "#15803d",
+                background: current.es_propia && !isGerencia ? "#94a3b8" : "#15803d",
                 color: "#ffffff",
-                cursor: current.es_propia ? "not-allowed" : "pointer",
+                cursor: current.es_propia && !isGerencia ? "not-allowed" : "pointer",
               }}
             >
               {saving

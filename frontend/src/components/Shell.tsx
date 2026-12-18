@@ -230,10 +230,10 @@ export function Shell() {
   const seesInvoices = can("facturacion.pdv")
   const seesRoute = can("facturacion.ruta")
   const seesCompras = can("compras.ver")
-  const seesCaja = can("caja.ver")
   const roleCode = user?.role?.code || ""
   const isAdmin = Boolean(user?.is_admin || roleCode === "admin")
   const isGerencia = roleCode === "gerencia" || isAdmin
+  const seesCaja = can("caja.ver") || isGerencia || roleCode === "facturacion" || roleCode === "contador"
   const seesLiveOps = isGerencia || roleCode === "chequeo"
   const seesDailySummary = isGerencia || roleCode === "contador" || roleCode === "chequeo"
 
