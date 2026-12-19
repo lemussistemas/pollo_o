@@ -142,9 +142,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  useOfflinePreload(Boolean(user))
-  useOfflineSync(Boolean(user))
-
   const can = useCallback(
     (code: string, minimum: AccessLevel = "view") => {
       const grant = user?.permissions.find((item) => item.code === code)
@@ -152,6 +149,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     },
     [user],
   )
+
+  useOfflinePreload(Boolean(user), can("clientes.ver"))
+  useOfflineSync(Boolean(user))
 
   useEffect(() => {
     if (!user) {

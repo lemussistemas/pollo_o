@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react"
 import { ApiError, api } from "../api.ts"
 
 export type SnapshotInicioDia = {
@@ -456,9 +456,8 @@ export function BitacoraGananciasBrutas() {
                   const badge = margenBadgeStyle(margen)
                   const isExpanded = expandedId === c.id
                   return (
-                    <>
+                    <Fragment key={c.id}>
                       <tr
-                        key={c.id}
                         onClick={() => setExpandedId(isExpanded ? null : c.id)}
                         style={{ cursor: "pointer" }}
                         title="Haz clic para ver descuentos e inicio del día"
@@ -531,7 +530,7 @@ export function BitacoraGananciasBrutas() {
                           </td>
                         </tr>
                       )}
-                    </>
+                    </Fragment>
                   )
                 })}
               </tbody>

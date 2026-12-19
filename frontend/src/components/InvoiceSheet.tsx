@@ -431,7 +431,7 @@ export function InvoiceSheet({
         </table>
 
         <div className="sar-ticket-son">
-          <strong>SON:</strong> {numeroALetrasLempiras(Number(factura.total_documento))}
+          <strong>SON:</strong> {numeroALetrasLempiras(Number(factura.total_documento)).replace(/^SON:\s*/i, "")}
         </div>
 
         <div className="sar-ticket-pago">

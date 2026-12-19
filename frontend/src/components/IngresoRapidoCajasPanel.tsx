@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react"
-import type { FormEvent, KeyboardEvent } from "react"
+import type { KeyboardEvent } from "react"
 
 import { api, resolveError } from "../api.ts"
 import { ErrorAlert } from "./ErrorAlert.tsx"
@@ -84,6 +84,7 @@ export function IngresoRapidoCajasPanel({
   function handleScanKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (event.key !== "Enter") return
     event.preventDefault()
+    event.stopPropagation()
 
     const codigo = scanCode.trim()
     if (!codigo) return
@@ -148,13 +149,33 @@ export function IngresoRapidoCajasPanel({
 
   const metaNum = metaCajas.trim() !== "" ? Number(metaCajas) : 0
 
-  async function handleSubmit(event: FormEvent) {
-    event.preventDefault()
-    if (items.length === 0) return
-
-    setSaving(true)
+  async function handleSubmit() {
     setError(null)
     setScanWarning("")
+
+    if (items.length === 0) {
+      setError("Escanea al menos una caja antes de registrar el lote.")
+      return
+    }
+    if (!productoId) {
+      setError("Selecciona un producto antes de guardar el lote.")
+      return
+    }
+    if (selectedProd?.controla_lote && !lote.trim()) {
+      setError("Ingresa el número de lote para este producto.")
+      return
+    }
+    if (selectedProd?.controla_lote && !vence) {
+      setError("Selecciona la fecha de vencimiento para este producto.")
+      return
+    }
+    const invalidBox = items.find((item) => toNum(item.peso_real) <= 0 && toNum(item.peso_etiqueta) <= 0)
+    if (invalidBox) {
+      setError(`La caja ${invalidBox.codigo_barra} debe tener un peso mayor a cero.`)
+      return
+    }
+
+    setSaving(true)
     try {
       const payload = {
         bodega_id: bodegaId ? Number(bodegaId) : null,
@@ -188,7 +209,7 @@ export function IngresoRapidoCajasPanel({
   }
 
   return (
-    <form className="stack" onSubmit={handleSubmit}>
+    <div className="stack">
       <ErrorAlert error={error} onDismiss={() => setError(null)} />
 
       {/* Plantilla fija */}
@@ -439,12 +460,12 @@ export function IngresoRapidoCajasPanel({
         <button type="button" className="button button-quiet" onClick={onCancel}>
           Cancelar
         </button>
-        <button type="submit" className="button" disabled={saving || items.length === 0}>
+        <button type="button" className="button" disabled={saving || items.length === 0} onClick={() => void handleSubmit()}>
           {saving
             ? "Registrando…"
             : `Registrar ${items.length} cajas (${totals.totalReal.toFixed(2)} lbs reales)`}
         </button>
       </div>
-    </form>
+    </div>
   )
 }

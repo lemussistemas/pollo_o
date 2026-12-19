@@ -319,9 +319,28 @@ export function WarehousePage() {
 
   async function onSubmitMovement(event: FormEvent) {
     event.preventDefault()
-    setSaving(true)
     setError(null)
     setSuccess("")
+
+    if (!productoId) {
+      setError("Selecciona un producto para registrar el movimiento.")
+      return
+    }
+    const qtyNum = Number(cantidad)
+    if (!cantidad.trim() || !Number.isFinite(qtyNum) || qtyNum <= 0) {
+      setError("Ingresa una cantidad mayor a cero.")
+      return
+    }
+    if (selectedProd?.controla_lote && !lote.trim()) {
+      setError("Ingresa el número de lote para este producto.")
+      return
+    }
+    if (selectedProd?.controla_lote && !vence) {
+      setError("Selecciona la fecha de vencimiento para este producto.")
+      return
+    }
+
+    setSaving(true)
     try {
       await api<MovimientoBodega>("/api/bodega/movimientos/", {
         method: "POST",
@@ -864,7 +883,7 @@ export function WarehousePage() {
                   }}
                 />
               ) : (
-                <form className="stack" onSubmit={onSubmitMovement}>
+                <form className="stack" noValidate onSubmit={onSubmitMovement}>
                 <div className="filter-grid">
                   <label>
                     Tipo de movimiento

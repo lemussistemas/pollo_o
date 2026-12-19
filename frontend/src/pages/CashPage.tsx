@@ -1143,7 +1143,9 @@ export function CashPage() {
 
       {/* Modal bloqueante: Cobrar abono CxC */}
       <VouchersBancosPanel mode="clientes" title="Recepción de Vouchers y Transferencias de Clientes" />
-      <VouchersBancosPanel mode="proveedores" title="Vouchers y Transferencias de Pagos a Proveedores" />
+      {can("compras.ver") || isAdminOrGerencia ? (
+        <VouchersBancosPanel mode="proveedores" title="Vouchers y Transferencias de Pagos a Proveedores" />
+      ) : null}
 
       {abonoTarget ? (
         <div className="modal-backdrop-blocking" role="dialog" aria-modal="true">

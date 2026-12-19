@@ -9,7 +9,7 @@ import { EquipmentBoard } from "./EquipmentPage.tsx"
 
 export function ReportsPage() {
   const { can } = useAuth()
-  const allowed = can("reportes.finanzas") || can("reportes.operacion") || can("contabilidad.libros")
+  const allowed = can("reportes.finanzas") || can("reportes.operacion", "own") || can("contabilidad.libros")
   const [anio, setAnio] = useState("")
   const [reporte, setReporte] = useState<Reporte | null>(null)
   const [error, setError] = useState("")

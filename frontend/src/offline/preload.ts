@@ -29,12 +29,12 @@ async function fetchSilent<T>(endpoint: string): Promise<T[] | null> {
  * Precarga silenciosa en segundo plano de catálogo de productos,
  * clientes, precios especiales y configuración fiscal/CAI.
  */
-export async function preloadOfflineData(): Promise<void> {
+export async function preloadOfflineData(canClientes = true): Promise<void> {
   if (typeof navigator !== "undefined" && !navigator.onLine) return
 
   const [productos, clientes, preciosEspeciales, configFiscal] = await Promise.all([
     fetchSilent<OfflineProducto>("/api/productos/"),
-    fetchSilent<OfflineCliente>("/api/clientes/"),
+    canClientes ? fetchSilent<OfflineCliente>("/api/clientes/") : Promise.resolve(null),
     fetchSilent<OfflinePrecioEspecial>("/api/precios-especiales/"),
     fetchSilent<OfflineConfigFiscalCai>("/api/config-fiscal-cai/"),
   ])
@@ -68,23 +68,23 @@ export async function preloadOfflineData(): Promise<void> {
   }
 }
 
-export function useOfflinePreload(enabled: boolean, intervalMs = 5 * 60 * 1000): void {
+export function useOfflinePreload(enabled: boolean, canClientes = true, intervalMs = 5 * 60 * 1000): void {
   useEffect(() => {
     if (!enabled) return
 
-    void preloadOfflineData()
+    void preloadOfflineData(canClientes)
 
     const onOnline = () => {
-      void preloadOfflineData()
+      void preloadOfflineData(canClientes)
     }
     window.addEventListener("online", onOnline)
     const timer = window.setInterval(() => {
-      void preloadOfflineData()
+      void preloadOfflineData(canClientes)
     }, intervalMs)
 
     return () => {
       window.removeEventListener("online", onOnline)
       window.clearInterval(timer)
     }
-  }, [enabled, intervalMs])
+  }, [enabled, canClientes, intervalMs])
 }

@@ -224,7 +224,8 @@ export function Shell() {
   const seesClients = can("clientes.ver")
   const seesEquipment = seesClients || can("inventario.ingreso")
   const seesBooks = can("contabilidad.libros")
-  const seesReports = can("reportes.operacion") || can("reportes.finanzas") || seesBooks || isGerencia
+  const seesReports = can("reportes.operacion", "own") || can("reportes.finanzas") || seesBooks || isGerencia
+  const seesRentabilidad = isGerencia || roleCode === "contador" || can("reportes.finanzas") || seesBooks
   const seesProducts = can("productos.ver")
   const seesWarehouse = can("inventario.ingreso") || isGerencia
   const seesLoads = can("distribucion.carga")
@@ -436,7 +437,7 @@ export function Shell() {
                   <span className="nav-text">Reportes</span>
                 </NavLink>
               ) : null}
-              {isGerencia || seesBooks || seesReports ? (
+              {seesRentabilidad ? (
                 <NavLink to="/rentabilidad" className={({ isActive }) => (isActive ? "nav-link active" : "nav-link")}>
                   <NavIcon>{ICONS.reports}</NavIcon>
                   <span className="nav-text">Rentabilidad y Costos</span>
