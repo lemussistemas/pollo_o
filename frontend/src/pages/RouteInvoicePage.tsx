@@ -1,9 +1,9 @@
 import type { AnularCompensarPayload } from "../components/AnularCompensarModal.tsx"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import type { FormEvent } from "react"
 import { Navigate } from "react-router-dom"
 
-import { api, resolveError } from "../api.ts"
+import { ApiError, api, resolveError } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { ErrorAlert } from "../components/ErrorAlert.tsx"
 import type { ErrorAlertValue } from "../components/ErrorAlert.tsx"
@@ -109,6 +109,9 @@ export function RouteInvoicePage() {
   const [error, setError] = useState<ErrorAlertValue>(null)
   const [notice, setNotice] = useState("")
   const [revision, setRevision] = useState(0)
+  const [saving, setSaving] = useState(false)
+  const submittingRef = useRef(false)
+  const draftClientUuidRef = useRef<string>(crypto.randomUUID())
 
   useEffect(() => {
     if (!can("facturacion.ruta")) return
@@ -179,8 +182,25 @@ export function RouteInvoicePage() {
     ? Math.round((Number(cliente.limite_credito ?? "0") - Number(cliente.credito_usado ?? "0")) * 100) / 100
     : 0
 
+  async function sendRouteInvoice(payloadBody: Record<string, unknown>) {
+    const saved = await api<Dia>("/api/facturacion/ruta/", {
+      method: "POST",
+      body: JSON.stringify(payloadBody),
+    })
+    setDia(saved)
+    setAmounts({})
+    draftClientUuidRef.current = crypto.randomUUID()
+    setEfectivo("")
+    setTransferencia("")
+    setLlevaCai(false)
+    const issued = saved.facturas.find((item) => item.id === saved.factura_id)
+    setNotice(issued ? `Quedó ${issued.codigo} por ${lempiras(issued.total)}.` : "La factura quedó registrada.")
+    setRevision((current) => current + 1)
+  }
+
   async function save(event: FormEvent) {
     event.preventDefault()
+    if (submittingRef.current) return
     setError(null)
     setNotice("")
     const elegidas = lineas
@@ -193,27 +213,44 @@ export function RouteInvoicePage() {
     const pagos = []
     if (Number(efectivo) > 0) pagos.push({ forma: "efectivo", monto: efectivo })
     if (Number(transferencia) > 0) pagos.push({ forma: "transferencia", monto: transferencia })
+    submittingRef.current = true
+    setSaving(true)
+    const payloadBody: Record<string, unknown> = {
+      client_uuid: draftClientUuidRef.current,
+      cliente_id: Number(clienteId),
+      fecha: day || dia?.carga?.fecha || hoy(),
+      lleva_cai: llevaCai,
+      lineas: elegidas,
+      pagos,
+    }
     try {
-      const saved = await api<Dia>("/api/facturacion/ruta/", {
-        method: "POST",
-        body: JSON.stringify({
-          cliente_id: Number(clienteId),
-          fecha: day || dia?.carga?.fecha || hoy(),
-          lleva_cai: llevaCai,
-          lineas: elegidas,
-          pagos,
-        }),
-      })
-      setDia(saved)
-      setAmounts({})
-      setEfectivo("")
-      setTransferencia("")
-      setLlevaCai(false)
-      const issued = saved.facturas.find((item) => item.id === saved.factura_id)
-      setNotice(issued ? `Quedó ${issued.codigo} por ${lempiras(issued.total)}.` : "La factura quedó registrada.")
-      setRevision((current) => current + 1)
+      await sendRouteInvoice(payloadBody)
     } catch (cause) {
+      if (
+        cause instanceof ApiError &&
+        cause.status === 409 &&
+        typeof cause.payload === "object" &&
+        cause.payload !== null &&
+        (cause.payload as { code?: unknown }).code === "POSIBLE_DUPLICADO"
+      ) {
+        const msg =
+          (cause.payload as { detail?: string }).detail ||
+          "Ya existe una factura reciente por el mismo monto para este cliente. ¿Deseas emitirla de todos modos?"
+        if (window.confirm(msg)) {
+          try {
+            await sendRouteInvoice({ ...payloadBody, confirmar_duplicado: true })
+            return
+          } catch (retryCause) {
+            setError(resolveError(retryCause, "No se pudo facturar."))
+            return
+          }
+        }
+        return
+      }
       setError(resolveError(cause, "No se pudo facturar."))
+    } finally {
+      submittingRef.current = false
+      setSaving(false)
     }
   }
 
@@ -522,8 +559,8 @@ export function RouteInvoicePage() {
                 placeholder="0.00"
               />
             </label>
-            <button type="submit" className="button" disabled={!clienteId || total <= 0}>
-              Facturar
+            <button type="submit" className="button" disabled={saving || !clienteId || total <= 0}>
+              {saving ? "Facturando..." : "Facturar"}
             </button>
           </form>
         ) : null}

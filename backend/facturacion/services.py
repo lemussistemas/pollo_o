@@ -54,6 +54,31 @@ class FacturaError(Exception):
         super().__init__(message)
 
 
+class PosibleDuplicadoError(Exception):
+    def __init__(
+        self,
+        message="Ya existe una factura reciente por el mismo monto para este cliente. ¿Deseas emitirla de todos modos?",
+    ):
+        self.message = message
+        super().__init__(message)
+
+
+def _verificar_posible_duplicado(cliente, total, client_uuid=None, exclude_factura_id=None):
+    hace_3_min = timezone.now() - timedelta(minutes=3)
+    qs = Factura.objects.filter(
+        cliente=cliente,
+        estado=EstadoFactura.VIGENTE,
+        creado_en__gte=hace_3_min,
+        total_documento=total,
+    )
+    if exclude_factura_id is not None:
+        qs = qs.exclude(pk=exclude_factura_id)
+    if client_uuid is not None:
+        qs = qs.exclude(client_uuid=client_uuid)
+    if qs.exists():
+        raise PosibleDuplicadoError()
+
+
 def dinero(value):
     return Decimal(value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
@@ -634,6 +659,7 @@ def facturar(
     nro_orden_exenta="",
     registro_sag="",
     fecha_vencimiento=None,
+    confirmar_duplicado=False,
 ):
     try:
         verificar_periodo_abierto(fecha, usuario, "facturacion", punto.name, "emitir_factura")
@@ -657,6 +683,7 @@ def facturar(
         nro_orden_exenta=nro_orden_exenta,
         registro_sag=registro_sag,
         fecha_vencimiento=fecha_vencimiento,
+        confirmar_duplicado=bool(confirmar_duplicado),
     )
 
 
@@ -678,6 +705,7 @@ def _facturar_atomic(
     nro_orden_exenta="",
     registro_sag="",
     fecha_vencimiento=None,
+    confirmar_duplicado=False,
 ):
     cliente_bloqueado = cliente.__class__.objects.select_for_update().get(pk=cliente.pk)
     if not cliente_bloqueado.activo:
@@ -826,6 +854,13 @@ def _facturar_atomic(
     )
     if lleva_cai:
         asignar_rango(factura, exigir_rango=True)
+    if not confirmar_duplicado:
+        _verificar_posible_duplicado(
+            cliente_bloqueado,
+            total,
+            client_uuid=client_uuid,
+            exclude_factura_id=factura.pk,
+        )
     if diferencias_offline:
         from bodega.models import AlertaStockOffline
 
@@ -1324,6 +1359,8 @@ def facturar_ruta(
     nro_orden_exenta="",
     registro_sag="",
     fecha_vencimiento=None,
+    client_uuid=None,
+    confirmar_duplicado=False,
 ):
     return run_with_sqlite_retry(
         _facturar_ruta_atomic,
@@ -1337,6 +1374,8 @@ def facturar_ruta(
         nro_orden_exenta=nro_orden_exenta,
         registro_sag=registro_sag,
         fecha_vencimiento=fecha_vencimiento,
+        client_uuid=client_uuid,
+        confirmar_duplicado=bool(confirmar_duplicado),
     )
 
 
@@ -1352,6 +1391,8 @@ def _facturar_ruta_atomic(
     nro_orden_exenta="",
     registro_sag="",
     fecha_vencimiento=None,
+    client_uuid=None,
+    confirmar_duplicado=False,
 ):
     try:
         verificar_periodo_abierto(fecha, usuario, "facturacion", "Ruta", "emitir_factura_ruta")
@@ -1441,6 +1482,7 @@ def _facturar_ruta_atomic(
             f"No hay una caja abierta en {punto.name}. Abre un turno de caja en 'Caja y CxC' antes de facturar en efectivo."
         )
     factura = Factura.objects.create(
+        client_uuid=client_uuid,
         punto=punto,
         cliente=cliente_bloqueado,
         canal=CanalFactura.RUTA,
@@ -1458,6 +1500,13 @@ def _facturar_ruta_atomic(
     )
     if lleva_cai:
         asignar_rango(factura, exigir_rango=True)
+    if not confirmar_duplicado:
+        _verificar_posible_duplicado(
+            cliente_bloqueado,
+            total,
+            client_uuid=client_uuid,
+            exclude_factura_id=factura.pk,
+        )
     doc_ref = f"{factura.serie}-{factura.numero}" if factura.numero else factura.codigo
     ub_veh = ubicacion_de_vehiculo(carga.vehiculo)
     lineas_ruta = []

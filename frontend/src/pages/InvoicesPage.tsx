@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import type { FormEvent } from "react"
 import { Link, Navigate } from "react-router-dom"
 
@@ -233,6 +233,8 @@ export function InvoicesPage() {
   const [error, setError] = useState("")
   const [success, setSuccess] = useState("")
   const [saving, setSaving] = useState(false)
+  const submittingRef = useRef(false)
+  const draftClientUuidRef = useRef<string>(crypto.randomUUID())
 
   useEffect(() => {
     let active = true
@@ -490,8 +492,36 @@ export function InvoicesPage() {
 
   const reabSelectedCount = Object.values(reabQtys).filter((q) => Number(q) > 0).length
 
+  async function sendInvoiceRequest(payloadBody: Record<string, unknown>) {
+    const res = await api<DiaPayload & { factura_id: number }>("/api/facturacion/facturas/", {
+      method: "POST",
+      body: JSON.stringify(payloadBody),
+    })
+    setDia(res)
+    setQtys({})
+    draftClientUuidRef.current = crypto.randomUUID()
+    setCondicionVenta("contado")
+    setEfectivo("")
+    setTransferencia("")
+    setRefTransferencia("")
+    setLlevaCai(false)
+    setDesgloseEntrada(emptyDesglose())
+    setDesgloseSalida(emptyDesglose())
+    setShowCheckout(false)
+    setSuccess(
+      llevaCai
+        ? "Factura fiscal con CAI emitida correctamente."
+        : "Comprobante interno (sin CAI) emitido correctamente.",
+    )
+    const createdDoc = res.facturas.find((f) => f.id === res.factura_id) || null
+    if (createdDoc) setSelectedDoc(createdDoc)
+    await loadHistorico()
+    setTab("historico")
+  }
+
   async function onEmitInvoice(event: FormEvent) {
     event.preventDefault()
+    if (submittingRef.current) return
     if (!puntoId || !clienteId) {
       setError("Selecciona primero el punto de venta y el cliente.")
       return
@@ -538,50 +568,52 @@ export function InvoicesPage() {
       }
     }
 
+    submittingRef.current = true
     setSaving(true)
     setError("")
     setSuccess("")
+    const payloadBody: Record<string, unknown> = {
+      client_uuid: draftClientUuidRef.current,
+      punto_id: Number(puntoId),
+      cliente_id: Number(clienteId),
+      fecha,
+      lleva_cai: llevaCai,
+      lineas,
+      pagos,
+    }
+    if (efectivoAplicado > 0 && hasAnyDesglose(desgloseEntrada)) {
+      payloadBody.desglose_entrada = desgloseEntrada
+    }
+    if (efectivoAplicado > 0 && hasAnyDesglose(desgloseSalida)) {
+      payloadBody.desglose_salida = desgloseSalida
+    }
     try {
-      const payloadBody: Record<string, unknown> = {
-        punto_id: Number(puntoId),
-        cliente_id: Number(clienteId),
-        fecha,
-        lleva_cai: llevaCai,
-        lineas,
-        pagos,
-      }
-      if (efectivoAplicado > 0 && hasAnyDesglose(desgloseEntrada)) {
-        payloadBody.desglose_entrada = desgloseEntrada
-      }
-      if (efectivoAplicado > 0 && hasAnyDesglose(desgloseSalida)) {
-        payloadBody.desglose_salida = desgloseSalida
-      }
-      const res = await api<DiaPayload & { factura_id: number }>("/api/facturacion/facturas/", {
-        method: "POST",
-        body: JSON.stringify(payloadBody),
-      })
-      setDia(res)
-      setQtys({})
-      setCondicionVenta("contado")
-      setEfectivo("")
-      setTransferencia("")
-      setRefTransferencia("")
-      setLlevaCai(false)
-      setDesgloseEntrada(emptyDesglose())
-      setDesgloseSalida(emptyDesglose())
-      setShowCheckout(false)
-      setSuccess(
-        llevaCai
-          ? "Factura fiscal con CAI emitida correctamente."
-          : "Comprobante interno (sin CAI) emitido correctamente.",
-      )
-      const createdDoc = res.facturas.find((f) => f.id === res.factura_id) || null
-      if (createdDoc) setSelectedDoc(createdDoc)
-      await loadHistorico()
-      setTab("historico")
+      await sendInvoiceRequest(payloadBody)
     } catch (cause: unknown) {
+      if (
+        cause instanceof ApiError &&
+        cause.status === 409 &&
+        typeof cause.payload === "object" &&
+        cause.payload !== null &&
+        (cause.payload as { code?: unknown }).code === "POSIBLE_DUPLICADO"
+      ) {
+        const msg =
+          (cause.payload as { detail?: string }).detail ||
+          "Ya existe una factura reciente por el mismo monto para este cliente. ¿Deseas emitirla de todos modos?"
+        if (window.confirm(msg)) {
+          try {
+            await sendInvoiceRequest({ ...payloadBody, confirmar_duplicado: true })
+            return
+          } catch (retryCause: unknown) {
+            setError(retryCause instanceof ApiError ? retryCause.message : "No se pudo emitir la factura.")
+            return
+          }
+        }
+        return
+      }
       setError(cause instanceof ApiError ? cause.message : "No se pudo emitir la factura.")
     } finally {
+      submittingRef.current = false
       setSaving(false)
     }
   }
@@ -980,6 +1012,7 @@ export function InvoicesPage() {
                     setClienteId("")
                     setCondicionVenta("contado")
                     setQtys({})
+                    draftClientUuidRef.current = crypto.randomUUID()
                     setProdSearch("")
                   }}
                 >

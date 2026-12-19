@@ -197,6 +197,7 @@ class FacturaTests(TestCase):
                 "cliente_id": cliente.data["id"],
                 "lineas": [{"despacho_linea_id": linea_id, "cantidad": "2"}],
                 "pagos": [{"forma": "transferencia", "monto": "30.00"}],
+                "confirmar_duplicado": True,
             },
             format="json",
         )

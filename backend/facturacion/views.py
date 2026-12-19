@@ -35,6 +35,7 @@ from .models import (
 )
 from .services import (
     FacturaError,
+    PosibleDuplicadoError,
     _facturado,
     abrir_rango,
     abonar,
@@ -490,14 +491,9 @@ class FacturaListCreateView(APIView):
     def post(self, request):
         if not request.user.has_access("facturacion.pdv", "operate"):
             raise PermissionDenied("No tienes permiso para esta acción.")
-        raw_client_uuid = request.data.get("client_uuid")
-        client_uuid = None
-        if raw_client_uuid not in (None, ""):
-            try:
-                client_uuid = uuid.UUID(str(raw_client_uuid))
-            except (ValueError, TypeError, AttributeError) as exc:
-                raise ValidationError({"client_uuid": "UUID de cliente inválido."}) from exc
+        client_uuid = _parse_client_uuid(request.data.get("client_uuid"))
         is_offline_sync = bool(request.data.get("is_offline_sync", False))
+        confirmar_duplicado = bool(request.data.get("confirmar_duplicado", False))
         punto = get_object_or_404(PuntoVenta, pk=request.data.get("punto_id"))
         from accounts.permissions import validar_acceso_punto_venta
 
@@ -573,6 +569,7 @@ class FacturaListCreateView(APIView):
                 nro_orden_exenta=request.data.get("nro_orden_exenta") or "",
                 registro_sag=request.data.get("registro_sag") or "",
                 fecha_vencimiento=_fecha_opcional(request.data.get("fecha_vencimiento"), "fecha_vencimiento"),
+                confirmar_duplicado=confirmar_duplicado,
             )
         except IntegrityError as exc:
             if client_uuid is not None:
@@ -583,6 +580,8 @@ class FacturaListCreateView(APIView):
                         status=status.HTTP_200_OK,
                     )
             raise ValidationError({"detail": "Conflicto de integridad al registrar la factura."}) from exc
+        except PosibleDuplicadoError:
+            return _posible_duplicado_response()
         except FacturaError as exc:
             raise ValidationError({"detail": exc.message}) from exc
         return Response(_dia(punto.id, cliente.id) | {"factura_id": factura.id}, status=status.HTTP_201_CREATED)
@@ -898,6 +897,39 @@ def _ruta(user, vehiculo_id, fecha, cliente_id, zona=None, dias_ventana=None):
     return payload
 
 
+def _parse_client_uuid(raw_client_uuid):
+    if raw_client_uuid in (None, ""):
+        return None
+    try:
+        return uuid.UUID(str(raw_client_uuid))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ValidationError({"client_uuid": "UUID de cliente inválido."}) from exc
+
+
+def _posible_duplicado_response():
+    return Response(
+        {
+            "code": "POSIBLE_DUPLICADO",
+            "detail": "Ya existe una factura reciente por el mismo monto para este cliente. ¿Deseas emitirla de todos modos?",
+        },
+        status=status.HTTP_409_CONFLICT,
+    )
+
+
+def _ruta_idempotent_response(request, existing, cliente):
+    carga_ex = existing.lineas.select_related("carga_linea__carga").first()
+    veh_id = carga_ex.carga_linea.carga.vehiculo_id if carga_ex and carga_ex.carga_linea else existing.vehiculo_id
+    fecha_ex = (
+        carga_ex.carga_linea.carga.fecha.isoformat()
+        if carga_ex and carga_ex.carga_linea
+        else existing.fecha.isoformat()
+    )
+    return Response(
+        _ruta(request.user, veh_id, fecha_ex, cliente.id) | {"factura_id": existing.id, "idempotent": True},
+        status=status.HTTP_200_OK,
+    )
+
+
 class RutaFacturaView(APIView):
     permission_classes = [IsAuthenticated, require_access("facturacion.ruta")]
 
@@ -916,7 +948,13 @@ class RutaFacturaView(APIView):
     def post(self, request):
         if not request.user.has_access("facturacion.ruta", "own"):
             raise PermissionDenied("No tienes permiso para esta acción.")
+        client_uuid = _parse_client_uuid(request.data.get("client_uuid"))
+        confirmar_duplicado = bool(request.data.get("confirmar_duplicado", False))
         cliente = get_object_or_404(Cliente, pk=request.data.get("cliente_id"))
+        if client_uuid is not None:
+            existing = Factura.objects.select_related("vehiculo").filter(client_uuid=client_uuid).first()
+            if existing is not None:
+                return _ruta_idempotent_response(request, existing, cliente)
         crudas = request.data.get("lineas")
         pagos = request.data.get("pagos") or []
         if not isinstance(crudas, list) or not isinstance(pagos, list):
@@ -963,7 +1001,17 @@ class RutaFacturaView(APIView):
                 nro_orden_exenta=request.data.get("nro_orden_exenta") or "",
                 registro_sag=request.data.get("registro_sag") or "",
                 fecha_vencimiento=_fecha_opcional(request.data.get("fecha_vencimiento"), "fecha_vencimiento"),
+                client_uuid=client_uuid,
+                confirmar_duplicado=confirmar_duplicado,
             )
+        except IntegrityError as exc:
+            if client_uuid is not None:
+                existing = Factura.objects.select_related("vehiculo").filter(client_uuid=client_uuid).first()
+                if existing is not None:
+                    return _ruta_idempotent_response(request, existing, cliente)
+            raise ValidationError({"detail": "Conflicto de integridad al registrar la factura."}) from exc
+        except PosibleDuplicadoError:
+            return _posible_duplicado_response()
         except FacturaError as exc:
             raise ValidationError({"detail": exc.message}) from exc
         carga = factura.lineas.select_related("carga_linea__carga").first().carga_linea.carga
