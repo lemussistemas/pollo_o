@@ -44,6 +44,7 @@ from .services import (
     exigir_bodega_abierta,
     ubicacion_bodega_seca,
     ubicacion_default,
+    validar_regla_termica,
     verificar_stock_minimo,
 )
 
@@ -188,6 +189,16 @@ class ExistenciaDetailView(APIView):
                     raise ValidationError({"cantidad": "Indica una cantidad válida."}) from exc
                 if new_qty < 0:
                     raise ValidationError({"cantidad": "La cantidad no puede ser negativa."})
+                if new_qty != old_qty:
+                    if not request.user.has_access("inventario.ingreso", "full"):
+                        raise PermissionDenied(
+                            "Solo Gerencia o Administración puede modificar la cantidad directamente en bodega."
+                        )
+                    nota_motivo = (request.data.get("nota") or "").strip()
+                    if len(nota_motivo) < 5:
+                        raise ValidationError(
+                            {"nota": "Indica un motivo obligatorio (mínimo 5 caracteres) para modificar la cantidad."}
+                        )
                 existencia.cantidad = new_qty
 
             if "lote" in request.data:
@@ -199,9 +210,12 @@ class ExistenciaDetailView(APIView):
                     existencia.fecha_vencimiento = None
                 else:
                     try:
-                        existencia.fecha_vencimiento = date.fromisoformat(str(raw_fecha)[:10])
+                        parsed_fecha = date.fromisoformat(str(raw_fecha)[:10])
                     except ValueError as exc:
                         raise ValidationError({"fecha_vencimiento": "Fecha inválida."}) from exc
+                    if parsed_fecha < timezone.localdate():
+                        raise ValidationError({"fecha_vencimiento": "La fecha de vencimiento ya pasó."})
+                    existencia.fecha_vencimiento = parsed_fecha
 
             if "codigo_barra" in request.data:
                 existencia.codigo_barra = (request.data.get("codigo_barra") or "").strip()[:64]
@@ -376,42 +390,42 @@ class MovimientoListCreateView(generics.ListCreateAPIView):
                     raise ValidationError({"detail": exc.message}) from exc
 
                 movimiento = write.save(creado_por=request.user, client_uuid=client_uuid)
-            try:
-                existencia_res = aplicar_movimiento(movimiento)
-            except StockError as exc:
-                raise ValidationError({"cantidad": exc.message}) from exc
-            if tipo == TipoMovimiento.SALIDA_DANADO:
-                contabilizar_merma(movimiento, usuario=request.user)
-                registrar_trazabilidad(
+                try:
+                    existencia_res = aplicar_movimiento(movimiento)
+                except StockError as exc:
+                    raise ValidationError({"cantidad": exc.message}) from exc
+                if tipo == TipoMovimiento.SALIDA_DANADO:
+                    contabilizar_merma(movimiento, usuario=request.user)
+                    registrar_trazabilidad(
+                        usuario=request.user,
+                        modulo="bodega",
+                        accion="merma_autorizada",
+                        referencia=f"MERMA-{movimiento.id:05d}",
+                        detalle=(
+                            f"Merma autorizada de {movimiento.cantidad} {movimiento.producto.unidad_codigo} de "
+                            f"{movimiento.producto.nombre} en {movimiento.ubicacion.nombre} "
+                            f"(costo unit. L {movimiento.costo_unitario:.4f}, total L {movimiento.costo_total:.2f}). "
+                            f"{movimiento.nota}"
+                        ).strip()[:500],
+                        datos_anteriores={
+                            "cantidad": f"{(existencia_res.cantidad + movimiento.cantidad):.3f}",
+                        },
+                        datos_nuevos={
+                            "cantidad": f"{existencia_res.cantidad:.3f}",
+                            "merma": f"{movimiento.cantidad:.3f}",
+                            "costo_unitario": f"{movimiento.costo_unitario:.4f}",
+                            "costo_total": f"{movimiento.costo_total:.2f}",
+                        },
+                    )
+                registrar_auditoria(
                     usuario=request.user,
-                    modulo="bodega",
-                    accion="merma_autorizada",
-                    referencia=f"MERMA-{movimiento.id:05d}",
-                    detalle=(
-                        f"Merma autorizada de {movimiento.cantidad} {movimiento.producto.unidad_codigo} de "
-                        f"{movimiento.producto.nombre} en {movimiento.ubicacion.nombre} "
-                        f"(costo unit. L {movimiento.costo_unitario:.4f}, total L {movimiento.costo_total:.2f}). "
-                        f"{movimiento.nota}"
-                    ).strip()[:500],
-                    datos_anteriores={
-                        "cantidad": f"{(existencia_res.cantidad + movimiento.cantidad):.3f}",
-                    },
-                    datos_nuevos={
-                        "cantidad": f"{existencia_res.cantidad:.3f}",
-                        "merma": f"{movimiento.cantidad:.3f}",
-                        "costo_unitario": f"{movimiento.costo_unitario:.4f}",
-                        "costo_total": f"{movimiento.costo_total:.2f}",
-                    },
+                    modulo="BODEGA",
+                    accion=f"MOVIMIENTO_{tipo.upper()}",
+                    detalle=f"{movimiento.get_tipo_display()}: {movimiento.cantidad} {movimiento.producto.nombre}",
+                    referencia=f"MOV-{movimiento.id:05d}",
+                    monto=movimiento.costo_total,
+                    origen="WEB",
                 )
-            registrar_auditoria(
-                usuario=request.user,
-                modulo="BODEGA",
-                accion=f"MOVIMIENTO_{tipo.upper()}",
-                detalle=f"{movimiento.get_tipo_display()}: {movimiento.cantidad} {movimiento.producto.nombre}",
-                referencia=f"MOV-{movimiento.id:05d}",
-                monto=movimiento.costo_total,
-                origen="WEB",
-            )
         except IntegrityError as exc:
             if client_uuid is not None:
                 existing = Movimiento.objects.select_related("producto", "creado_por").filter(client_uuid=client_uuid).first()
@@ -629,7 +643,7 @@ class MermasDanadosView(APIView):
                 "ubicacion": a.existencia.ubicacion.nombre if a.existencia.ubicacion_id else "Bodega Principal",
                 "cantidad_actual": f"{a.cantidad_actual:.3f}",
                 "cantidad_propuesta": f"{a.cantidad_propuesta:.3f}",
-                "diferencia": f"{a.diferencia:.3f}",
+                "diferencia": f"{(a.cantidad_propuesta - a.cantidad_actual):.3f}",
                 "motivo": a.motivo,
                 "estado": a.estado,
                 "estado_label": a.get_estado_display(),
@@ -869,7 +883,8 @@ class ManifiestoBodegaSecaListCreateView(APIView):
         if not isinstance(raw_lineas, list) or len(raw_lineas) == 0:
             raise ValidationError({"lineas": "Agrega al menos un producto al manifiesto."})
 
-        productos_map = {p.id: p for p in Producto.objects.filter(activo=True)}
+        ub_seca = ubicacion_bodega_seca()
+        productos_map = {p.id: p for p in Producto.objects.filter(activo=True).select_related("bodega_asignada")}
         lineas_limpias = []
         for idx, item in enumerate(raw_lineas, start=1):
             pid = item.get("producto_id") or item.get("producto")
@@ -880,6 +895,10 @@ class ManifiestoBodegaSecaListCreateView(APIView):
             prod = productos_map.get(pid_int)
             if prod is None:
                 raise ValidationError({"lineas": f"Producto no encontrado en línea {idx}."})
+            try:
+                validar_regla_termica(prod, ub_seca)
+            except StockError as exc:
+                raise ValidationError({"lineas": f"Línea {idx}: {exc.message}"}) from exc
             try:
                 qty = Decimal(str(item.get("cantidad")))
             except (InvalidOperation, TypeError) as exc:
@@ -906,10 +925,11 @@ class ManifiestoBodegaSecaListCreateView(APIView):
                     vence = date.fromisoformat(str(raw_vence)[:10])
                 except ValueError as exc:
                     raise ValidationError({"lineas": f"Fecha de vencimiento inválida en línea {idx}."}) from exc
+                if vence < timezone.localdate():
+                    raise ValidationError({"lineas": f"La fecha de vencimiento en línea {idx} ya pasó."})
 
             lineas_limpias.append((prod, qty, cu, lote, vence))
 
-        ub_seca = ubicacion_bodega_seca()
         with transaction.atomic():
             from libros.accounting import registrar_trazabilidad
 

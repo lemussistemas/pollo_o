@@ -18,6 +18,7 @@ from .kardex import (
 from .models import (
     AlertaStockMinimo,
     EstadoJornadaBodega,
+    EstadoTemperatura,
     Existencia,
     JornadaBodega,
     Movimiento,
@@ -70,6 +71,24 @@ def ubicacion_bodega_seca():
 
 def asegurar_tres_bodegas():
     return [ubicacion_default(), ubicacion_cuarto_frio(), ubicacion_bodega_seca()]
+
+
+def validar_regla_termica(producto, ubicacion_destino, estado_temperatura=None):
+    """Bloquea ingresar o trasladar producto CONGELADO o asignado a Cuarto Frío hacia Bodega Seca."""
+    if ubicacion_destino is None or ubicacion_destino.tipo != TipoUbicacion.BODEGA_SECA:
+        return
+    es_congelado = (estado_temperatura or "").strip().upper() == EstadoTemperatura.CONGELADO
+    asignada_cuarto_frio = bool(
+        producto is not None
+        and getattr(producto, "bodega_asignada_id", None)
+        and getattr(producto.bodega_asignada, "tipo", None) == TipoUbicacion.CUARTO_FRIO
+    )
+    if es_congelado or asignada_cuarto_frio:
+        nombre_prod = getattr(producto, "nombre", "el producto")
+        raise StockError(
+            f"Regla térmica: no se permite ingresar ni trasladar '{nombre_prod}' "
+            f"(CONGELADO o asignado a Cuarto Frío) hacia Bodega Seca."
+        )
 
 
 def es_cliente_pollolandia(cliente) -> bool:
@@ -250,6 +269,13 @@ def aplicar_movimiento(
         if movimiento.pk:
             movimiento.save(update_fields=["ubicacion"])
 
+    if movimiento.tipo in (TipoMovimiento.INGRESO, TipoMovimiento.RETORNO):
+        validar_regla_termica(
+            movimiento.producto,
+            movimiento.ubicacion,
+            estado_temperatura=movimiento.estado_temperatura,
+        )
+
     prev_global_qty = (
         Existencia.objects.filter(producto=movimiento.producto).aggregate(t=Sum("cantidad"))["t"]
         or Decimal("0.000")
@@ -397,7 +423,12 @@ def trasladar_ubicacion(*, existencia_id, cantidad, ubicacion_destino, usuario, 
 def _trasladar_ubicacion_atomic(*, existencia_id, cantidad, ubicacion_destino, usuario, nota="", documento=""):
     if cantidad <= Decimal("0"):
         raise StockError("La cantidad a trasladar debe ser mayor que cero.")
-    origen = Existencia.objects.select_for_update().select_related("producto", "ubicacion").filter(pk=existencia_id).first()
+    origen = (
+        Existencia.objects.select_for_update()
+        .select_related("producto__bodega_asignada", "ubicacion")
+        .filter(pk=existencia_id)
+        .first()
+    )
     if origen is None:
         raise StockError("Existencia de origen no encontrada.")
     if origen.fecha_vencimiento and origen.fecha_vencimiento < timezone.localdate():
@@ -408,6 +439,18 @@ def _trasladar_ubicacion_atomic(*, existencia_id, cantidad, ubicacion_destino, u
     ub_origen = origen.ubicacion or ubicacion_default()
     if ub_origen.id == ubicacion_destino.id:
         raise StockError("La ubicación destino debe ser distinta a la de origen.")
+    ultimo_mov_temp = (
+        Movimiento.objects.filter(
+            producto=origen.producto,
+            ubicacion=ub_origen,
+            lote=origen.lote,
+            estado_temperatura__isnull=False,
+        )
+        .order_by("-creado_en", "-id")
+        .values_list("estado_temperatura", flat=True)
+        .first()
+    )
+    validar_regla_termica(origen.producto, ubicacion_destino, estado_temperatura=ultimo_mov_temp)
     if origen.cantidad < cantidad:
         raise StockError(
             f"No hay suficiente existencia en {ub_origen.nombre} "

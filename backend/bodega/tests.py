@@ -36,7 +36,7 @@ class BodegaTests(TestCase):
             format="json",
         )
         self.assertEqual(missing.status_code, 400)
-        self.assertIn("lote", missing.data)
+        self.assertIn("lote", missing.data.get("errores", missing.data))
 
         tomorrow = (timezone.localdate() + timedelta(days=5)).isoformat()
         created = inventario.post(
@@ -106,9 +106,28 @@ class BodegaTests(TestCase):
         self.assertEqual(with_lot.data["codigo_barra"], "7412345678901")
 
         stock = inventario.get("/api/bodega/existencias/").data[0]
-        edited = inventario.patch(
+        # Operador de bodega (operate) no puede cambiar cantidad directamente (requiere full)
+        denied_qty = inventario.patch(
             f"/api/bodega/existencias/{stock['id']}/",
-            {"cantidad": "6", "codigo_barra": "7412345678999", "nota": "Corrección"},
+            {"cantidad": "6", "codigo_barra": "7412345678999", "nota": "Corrección directa"},
+            format="json",
+        )
+        self.assertEqual(denied_qty.status_code, 403)
+
+        # Operador sí puede corregir código de barra sin alterar cantidad
+        edited_meta = inventario.patch(
+            f"/api/bodega/existencias/{stock['id']}/",
+            {"codigo_barra": "7412345678999", "nota": "Etiqueta actualizada"},
+            format="json",
+        )
+        self.assertEqual(edited_meta.status_code, 200, edited_meta.content)
+        self.assertEqual(edited_meta.data["codigo_barra"], "7412345678999")
+
+        # Gerencia / Admin (inventario.ingreso:full) puede modificar cantidad con motivo obligatorio
+        gerencia = self.login("gerencia")
+        edited = gerencia.patch(
+            f"/api/bodega/existencias/{stock['id']}/",
+            {"cantidad": "6", "codigo_barra": "7412345678999", "nota": "Corrección autorizada por conteo"},
             format="json",
         )
         self.assertEqual(edited.status_code, 200, edited.content)

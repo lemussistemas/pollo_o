@@ -279,7 +279,7 @@ class AlertasStockMinimoTests(TestCase):
             format="json",
         )
         self.assertEqual(res_bad_prod.status_code, 400)
-        self.assertIn("stock_maximo", res_bad_prod.data)
+        self.assertIn("stock_maximo", res_bad_prod.data.get("errores", res_bad_prod.data))
 
         res_bad_bodega = cli.post(
             "/api/bodega/stock-minimo/",
@@ -292,7 +292,7 @@ class AlertasStockMinimoTests(TestCase):
             format="json",
         )
         self.assertEqual(res_bad_bodega.status_code, 400)
-        self.assertIn("stock_maximo", res_bad_bodega.data)
+        self.assertIn("stock_maximo", res_bad_bodega.data.get("errores", res_bad_bodega.data))
 
         # 3) Superar stock_maximo NO bloquea entrada y activa indicador discreto sobre_stock_maximo
         aplicar_movimiento(

@@ -230,6 +230,19 @@ export function WarehousePage() {
   const [editBarcode, setEditBarcode] = useState("")
   const [editNota, setEditNota] = useState("")
 
+  // Quick action: Trasladar entre bodegas
+  const [transferTarget, setTransferTarget] = useState<Existencia | null>(null)
+  const [transferDestinoId, setTransferDestinoId] = useState("")
+  const [transferQty, setTransferQty] = useState("")
+  const [transferNota, setTransferNota] = useState("")
+  const [savingTransfer, setSavingTransfer] = useState(false)
+
+  // Quick action: Merma / Pérdida
+  const [mermaTarget, setMermaTarget] = useState<Existencia | null>(null)
+  const [mermaQty, setMermaQty] = useState("")
+  const [mermaNota, setMermaNota] = useState("")
+  const [savingMerma, setSavingMerma] = useState(false)
+
   const [error, setError] = useState<ErrorAlertValue>(null)
   const [success, setSuccess] = useState("")
   const [saving, setSaving] = useState(false)
@@ -260,7 +273,10 @@ export function WarehousePage() {
     try {
       await api(`/api/bodega/ajustes-solicitud/${ajusteId}/decidir/`, {
         method: "POST",
-        body: JSON.stringify({ aprobar, comentario: aprobar ? "Aprobado desde Bodega" : "Rechazado desde Bodega" }),
+        body: JSON.stringify({
+          decision: aprobar ? "aprobar" : "rechazar",
+          comentario: aprobar ? "Aprobado desde Bodega" : "Rechazado desde Bodega",
+        }),
       })
       setSuccess(aprobar ? "Ajuste de inventario aprobado." : "Ajuste de inventario rechazado.")
       await loadAll()
@@ -380,6 +396,112 @@ export function WarehousePage() {
     setEditNota("")
     setError(null)
     setSuccess("")
+  }
+
+  function openTransfer(item: Existencia) {
+    const destinos = ubicaciones.filter((u) => u.id !== item.ubicacion_id)
+    setTransferTarget(item)
+    setTransferDestinoId(destinos.length > 0 ? String(destinos[0].id) : "")
+    setTransferQty("")
+    setTransferNota("")
+    setError(null)
+    setSuccess("")
+  }
+
+  async function onSubmitTransfer(event: FormEvent) {
+    event.preventDefault()
+    if (!transferTarget) return
+    setError(null)
+    setSuccess("")
+    const qtyNum = Number(transferQty)
+    if (!transferDestinoId) {
+      setError("Selecciona una bodega destino distinta a la de origen.")
+      return
+    }
+    if (!transferQty.trim() || !Number.isFinite(qtyNum) || qtyNum <= 0) {
+      setError("Ingresa una cantidad a trasladar mayor que cero.")
+      return
+    }
+    if (qtyNum > Number(transferTarget.cantidad)) {
+      setError(`La cantidad excede lo disponible (${transferTarget.cantidad}).`)
+      return
+    }
+    setSavingTransfer(true)
+    try {
+      const res = await api<{ destino_ubicacion: string }>("/api/bodega/traslados/", {
+        method: "POST",
+        body: JSON.stringify({
+          existencia_id: transferTarget.id,
+          ubicacion_destino_id: Number(transferDestinoId),
+          cantidad: transferQty,
+          nota: transferNota.trim(),
+        }),
+      })
+      setSuccess(
+        `Traslado de ${transferQty} ${transferTarget.unidad === "libra" ? "LB" : "UN"} de ${transferTarget.producto_nombre} hacia ${res.destino_ubicacion} registrado correctamente.`,
+      )
+      setTransferTarget(null)
+      window.dispatchEvent(new Event("pollo:alertas-changed"))
+      await loadAll()
+    } catch (cause: unknown) {
+      setError(resolveError(cause, "No se pudo realizar el traslado."))
+    } finally {
+      setSavingTransfer(false)
+    }
+  }
+
+  function openMerma(item: Existencia) {
+    setMermaTarget(item)
+    setMermaQty("")
+    setMermaNota("")
+    setError(null)
+    setSuccess("")
+  }
+
+  async function onSubmitMerma(event: FormEvent) {
+    event.preventDefault()
+    if (!mermaTarget) return
+    setError(null)
+    setSuccess("")
+    const qtyNum = Number(mermaQty)
+    if (!mermaQty.trim() || !Number.isFinite(qtyNum) || qtyNum <= 0) {
+      setError("Ingresa una cantidad de merma mayor que cero.")
+      return
+    }
+    if (qtyNum > Number(mermaTarget.cantidad)) {
+      setError(`La cantidad de merma excede lo disponible (${mermaTarget.cantidad}).`)
+      return
+    }
+    if (mermaNota.trim().length < 5) {
+      setError("Indica un motivo obligatorio de al menos 5 caracteres (ej. vencido, daño físico, cadena de frío).")
+      return
+    }
+    setSavingMerma(true)
+    try {
+      await api<MovimientoBodega>("/api/bodega/movimientos/", {
+        method: "POST",
+        body: JSON.stringify({
+          tipo: "salida_danado",
+          ubicacion_id: mermaTarget.ubicacion_id ?? undefined,
+          producto_id: mermaTarget.producto,
+          lote: mermaTarget.lote || "",
+          fecha_vencimiento: mermaTarget.fecha_vencimiento || null,
+          codigo_barra: mermaTarget.codigo_barra || "",
+          cantidad: mermaQty,
+          nota: mermaNota.trim(),
+        }),
+      })
+      setSuccess(
+        `Merma / pérdida de ${mermaQty} ${mermaTarget.unidad === "libra" ? "LB" : "UN"} de ${mermaTarget.producto_nombre} registrada correctamente.`,
+      )
+      setMermaTarget(null)
+      window.dispatchEvent(new Event("pollo:alertas-changed"))
+      await loadAll()
+    } catch (cause: unknown) {
+      setError(resolveError(cause, "No se pudo registrar la merma / pérdida."))
+    } finally {
+      setSavingMerma(false)
+    }
   }
 
   async function onSaveEdit(event: FormEvent) {
@@ -1490,6 +1612,193 @@ export function WarehousePage() {
         </div>
       ) : null}
 
+      {transferTarget && canOperate ? (
+        <div className="modal-backdrop-blocking" role="dialog" aria-modal="true">
+          <div className="modal-window-blocking" style={{ maxWidth: 540 }}>
+            <div className="modal-header-blocking">
+              <div>
+                <p className="eyebrow">Traslado entre bodegas</p>
+                <h2>Trasladar: {transferTarget.producto_nombre}</h2>
+              </div>
+              <button type="button" className="button button-quiet" onClick={() => setTransferTarget(null)}>
+                Cancelar
+              </button>
+            </div>
+            <div className="modal-body-blocking">
+              <form className="stack" onSubmit={onSubmitTransfer}>
+                <div
+                  className="filter-grid"
+                  style={{
+                    padding: "0.75rem",
+                    borderRadius: 8,
+                    background: "#f8fafc",
+                    border: "1px solid var(--line)",
+                  }}
+                >
+                  <div>
+                    <p className="perm-help" style={{ margin: 0 }}>Bodega origen</p>
+                    <strong>{transferTarget.ubicacion_nombre || "Bodega Normal"}</strong>
+                  </div>
+                  <div>
+                    <p className="perm-help" style={{ margin: 0 }}>Lote / Vence</p>
+                    <strong>
+                      {transferTarget.lote || "Sin lote"} · {fmtDate(transferTarget.fecha_vencimiento)}
+                    </strong>
+                  </div>
+                  <div>
+                    <p className="perm-help" style={{ margin: 0 }}>Disponible</p>
+                    <strong>
+                      {Number(transferTarget.cantidad).toLocaleString("es-HN", { maximumFractionDigits: 3 })}{" "}
+                      {transferTarget.unidad === "libra" ? "LB" : "UN"}
+                    </strong>
+                  </div>
+                </div>
+                <label>
+                  Bodega destino *
+                  <select
+                    value={transferDestinoId}
+                    onChange={(e) => setTransferDestinoId(e.target.value)}
+                    required
+                  >
+                    <option value="">Selecciona bodega destino…</option>
+                    {ubicaciones
+                      .filter((u) => u.id !== transferTarget.ubicacion_id)
+                      .map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.nombre}
+                          {u.tipo === "bodega_seca" ? " (Solo Pollolandia)" : ""}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+                <label>
+                  Cantidad a trasladar ({transferTarget.unidad === "libra" ? "Libras" : "Unidades"}) *
+                  <input
+                    type="number"
+                    step="0.001"
+                    min="0.001"
+                    max={Number(transferTarget.cantidad)}
+                    value={transferQty}
+                    onChange={(e) => setTransferQty(e.target.value)}
+                    placeholder={`Máx. ${Number(transferTarget.cantidad)}`}
+                    required
+                  />
+                </label>
+                <label>
+                  Nota / Motivo (opcional)
+                  <input
+                    value={transferNota}
+                    onChange={(e) => setTransferNota(e.target.value)}
+                    placeholder="Ej. Reubicación a Cuarto Frío o reabastecimiento interno"
+                  />
+                </label>
+                <div className="actions" style={{ justifyContent: "flex-end" }}>
+                  <button type="button" className="button button-quiet" onClick={() => setTransferTarget(null)}>
+                    Cancelar
+                  </button>
+                  <button type="submit" className="button button-danger" disabled={savingTransfer}>
+                    {savingTransfer ? "Trasladando…" : "Confirmar traslado"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {mermaTarget && canDamage ? (
+        <div className="modal-backdrop-blocking" role="dialog" aria-modal="true">
+          <div className="modal-window-blocking" style={{ maxWidth: 540 }}>
+            <div className="modal-header-blocking">
+              <div>
+                <p className="eyebrow">Registro de merma / pérdida</p>
+                <h2>Merma: {mermaTarget.producto_nombre}</h2>
+              </div>
+              <button type="button" className="button button-quiet" onClick={() => setMermaTarget(null)}>
+                Cancelar
+              </button>
+            </div>
+            <div className="modal-body-blocking">
+              <div
+                role="alert"
+                style={{
+                  padding: "0.7rem 0.9rem",
+                  marginBottom: "0.9rem",
+                  borderRadius: 8,
+                  background: "#fef2f2",
+                  border: "1px solid #fca5a5",
+                  color: "#991b1b",
+                  fontSize: "0.88rem",
+                }}
+              >
+                <strong>Aviso importante:</strong> Esta salida descontará inmediatamente el stock vendible y se reflejará en el{" "}
+                <strong>Costo de Mermas</strong> en contabilidad y Kárdex.
+              </div>
+              <form className="stack" onSubmit={onSubmitMerma}>
+                <div
+                  className="filter-grid"
+                  style={{
+                    padding: "0.75rem",
+                    borderRadius: 8,
+                    background: "#f8fafc",
+                    border: "1px solid var(--line)",
+                  }}
+                >
+                  <div>
+                    <p className="perm-help" style={{ margin: 0 }}>Bodega</p>
+                    <strong>{mermaTarget.ubicacion_nombre || "Bodega Normal"}</strong>
+                  </div>
+                  <div>
+                    <p className="perm-help" style={{ margin: 0 }}>Lote / Vence</p>
+                    <strong>
+                      {mermaTarget.lote || "Sin lote"} · {fmtDate(mermaTarget.fecha_vencimiento)}
+                    </strong>
+                  </div>
+                  <div>
+                    <p className="perm-help" style={{ margin: 0 }}>Disponible</p>
+                    <strong>
+                      {Number(mermaTarget.cantidad).toLocaleString("es-HN", { maximumFractionDigits: 3 })}{" "}
+                      {mermaTarget.unidad === "libra" ? "LB" : "UN"}
+                    </strong>
+                  </div>
+                </div>
+                <label>
+                  Cantidad de merma / pérdida ({mermaTarget.unidad === "libra" ? "Libras" : "Unidades"}) *
+                  <input
+                    type="number"
+                    step="0.001"
+                    min="0.001"
+                    max={Number(mermaTarget.cantidad)}
+                    value={mermaQty}
+                    onChange={(e) => setMermaQty(e.target.value)}
+                    placeholder={`Máx. ${Number(mermaTarget.cantidad)}`}
+                    required
+                  />
+                </label>
+                <label>
+                  Motivo obligatorio (mín. 5 caracteres) *
+                  <input
+                    value={mermaNota}
+                    onChange={(e) => setMermaNota(e.target.value)}
+                    placeholder="Ej. Producto vencido, daño físico en empaque, ruptura de cadena de frío"
+                    minLength={5}
+                    required
+                  />
+                </label>
+                <div className="actions" style={{ justifyContent: "flex-end" }}>
+                  <button type="button" className="button button-quiet" onClick={() => setMermaTarget(null)}>
+                    Cancelar
+                  </button>
+                  <button type="submit" className="button button-danger" disabled={savingMerma}>
+                    {savingMerma ? "Registrando…" : "Registrar merma / pérdida"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       {tab === "recepciones" ? (
         <div className="stack">
           <section className="panel">
@@ -1662,13 +1971,13 @@ export function WarehousePage() {
                 <SortableTh label="Vence" sortKey="vence" sortConfig={stockSort} onSort={sortStock} />
                 <SortableTh label="Disponible" sortKey="cantidadTotal" sortConfig={stockSort} onSort={sortStock} align="right" />
                 <SortableTh label="Mín. / Máx." sortKey="stock_minimo" sortConfig={stockSort} onSort={sortStock} align="right" />
-                {canOperate ? <th>Acción</th> : null}
+                {canOperate || canDamage ? <th>Acción</th> : null}
               </tr>
             </thead>
             <tbody>
               {sortedGroupedStock.length === 0 ? (
                 <tr>
-                  <td colSpan={canOperate ? 9 : 8}>No hay existencias registradas en esta bodega.</td>
+                  <td colSpan={canOperate || canDamage ? 9 : 8}>No hay existencias registradas en esta bodega.</td>
                 </tr>
               ) : (
                 sortedGroupedStock.map((group, idx) => {
@@ -1764,49 +2073,105 @@ export function WarehousePage() {
                             </div>
                           ) : null}
                         </td>
-                        {canOperate ? (
-                          <td style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }}>
-                            {single ? (
-                              <button
-                                type="button"
-                                className="button button-quiet"
-                                disabled={jornadaEstado !== "ABIERTA"}
-                                title={
-                                  jornadaEstado !== "ABIERTA"
-                                    ? "Abre la jornada de Bodega para editar existencias"
-                                    : undefined
-                                }
-                                onClick={() => openEdit(single)}
-                              >
-                                Editar
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                className="button button-quiet"
-                                onClick={() => toggleExpandProduct(group.key)}
-                              >
-                                {isExpanded ? "Ocultar lotes" : `Ver lotes (${group.items.length})`}
-                              </button>
-                            )}
-                            {group.ubicacion_id ? (
-                              <button
-                                type="button"
-                                className="button button-quiet"
-                                onClick={() =>
-                                  setStockMinTarget({
-                                    productoId: group.producto,
-                                    productoNombre: group.producto_nombre,
-                                    ubicacionId: group.ubicacion_id as number,
-                                    ubicacionNombre: group.ubicacion_nombre,
-                                    stockMinimo: group.stock_minimo || "0",
-                                    stockMaximo: group.stock_maximo ?? "",
-                                  })
-                                }
-                              >
-                                Límites
-                              </button>
-                            ) : null}
+                        {canOperate || canDamage ? (
+                          <td>
+                            <div style={{ display: "flex", gap: "0.35rem", flexWrap: "nowrap", alignItems: "center" }}>
+                              {single ? (
+                                <>
+                                  {canOperate ? (
+                                    <button
+                                      type="button"
+                                      className="button button-quiet button-sm"
+                                      disabled={jornadaEstado !== "ABIERTA"}
+                                      title={
+                                        jornadaEstado !== "ABIERTA"
+                                          ? "Abre la jornada de Bodega para editar existencias"
+                                          : undefined
+                                      }
+                                      onClick={() => openEdit(single)}
+                                    >
+                                      Editar
+                                    </button>
+                                  ) : null}
+                                  {canOperate && group.ubicacion_id ? (
+                                    <button
+                                      type="button"
+                                      className="button button-quiet button-sm"
+                                      onClick={() =>
+                                        setStockMinTarget({
+                                          productoId: group.producto,
+                                          productoNombre: group.producto_nombre,
+                                          ubicacionId: group.ubicacion_id as number,
+                                          ubicacionNombre: group.ubicacion_nombre,
+                                          stockMinimo: group.stock_minimo || "0",
+                                          stockMaximo: group.stock_maximo ?? "",
+                                        })
+                                      }
+                                    >
+                                      Límites
+                                    </button>
+                                  ) : null}
+                                  {canOperate ? (
+                                    <button
+                                      type="button"
+                                      className="button button-danger button-sm"
+                                      disabled={jornadaEstado !== "ABIERTA"}
+                                      title={
+                                        jornadaEstado !== "ABIERTA"
+                                          ? "Abre la jornada de Bodega para trasladar mercadería"
+                                          : "Trasladar a otra bodega"
+                                      }
+                                      onClick={() => openTransfer(single)}
+                                    >
+                                      Trasladar
+                                    </button>
+                                  ) : null}
+                                  {canDamage ? (
+                                    <button
+                                      type="button"
+                                      className="button button-danger button-sm"
+                                      disabled={jornadaEstado !== "ABIERTA"}
+                                      title={
+                                        jornadaEstado !== "ABIERTA"
+                                          ? "Abre la jornada de Bodega para registrar merma"
+                                          : "Registrar merma o pérdida"
+                                      }
+                                      onClick={() => openMerma(single)}
+                                    >
+                                      Merma / Pérdida
+                                    </button>
+                                  ) : null}
+                                </>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="button button-quiet button-sm"
+                                    onClick={() => toggleExpandProduct(group.key)}
+                                  >
+                                    {isExpanded ? "Ocultar lotes" : `Ver lotes (${group.items.length})`}
+                                  </button>
+                                  {canOperate && group.ubicacion_id ? (
+                                    <button
+                                      type="button"
+                                      className="button button-quiet button-sm"
+                                      onClick={() =>
+                                        setStockMinTarget({
+                                          productoId: group.producto,
+                                          productoNombre: group.producto_nombre,
+                                          ubicacionId: group.ubicacion_id as number,
+                                          ubicacionNombre: group.ubicacion_nombre,
+                                          stockMinimo: group.stock_minimo || "0",
+                                          stockMaximo: group.stock_maximo ?? "",
+                                        })
+                                      }
+                                    >
+                                      Límites
+                                    </button>
+                                  ) : null}
+                                </>
+                              )}
+                            </div>
                           </td>
                         ) : null}
                       </tr>
@@ -1816,31 +2181,66 @@ export function WarehousePage() {
                               <td className="muted" style={{ paddingLeft: "1.5rem" }}>
                                 {idx + 1}.{subIdx + 1}
                               </td>
-                              <td className="code-mono muted">{ex.producto_codigo || "—"}</td>
                               <td className="muted">
-                                {ex.ubicacion_nombre || "Bodega Principal"}
+                                {ex.ubicacion_nombre || "Bodega Normal"}
                               </td>
+                              <td className="code-mono muted">{ex.producto_codigo || "—"}</td>
                               <td className="code-mono">{ex.codigo_barra || "—"}</td>
                               <td>{ex.lote || "—"}</td>
                               <td>{fmtDate(ex.fecha_vencimiento)}</td>
                               <td className="num">
                                 {Number(ex.cantidad).toLocaleString("es-HN", { maximumFractionDigits: 3 })} {unitLabel}
                               </td>
-                              {canOperate ? (
+                              <td className="num muted">—</td>
+                              {canOperate || canDamage ? (
                                 <td>
-                                  <button
-                                    type="button"
-                                    className="button button-quiet"
-                                    disabled={jornadaEstado !== "ABIERTA"}
-                                    title={
-                                      jornadaEstado !== "ABIERTA"
-                                        ? "Abre la jornada de Bodega para editar existencias"
-                                        : undefined
-                                    }
-                                    onClick={() => openEdit(ex)}
-                                  >
-                                    Editar
-                                  </button>
+                                  <div style={{ display: "flex", gap: "0.35rem", flexWrap: "nowrap", alignItems: "center" }}>
+                                    {canOperate ? (
+                                      <button
+                                        type="button"
+                                        className="button button-quiet button-sm"
+                                        disabled={jornadaEstado !== "ABIERTA"}
+                                        title={
+                                          jornadaEstado !== "ABIERTA"
+                                            ? "Abre la jornada de Bodega para editar existencias"
+                                            : undefined
+                                        }
+                                        onClick={() => openEdit(ex)}
+                                      >
+                                        Editar
+                                      </button>
+                                    ) : null}
+                                    {canOperate ? (
+                                      <button
+                                        type="button"
+                                        className="button button-danger button-sm"
+                                        disabled={jornadaEstado !== "ABIERTA"}
+                                        title={
+                                          jornadaEstado !== "ABIERTA"
+                                            ? "Abre la jornada de Bodega para trasladar mercadería"
+                                            : "Trasladar a otra bodega"
+                                        }
+                                        onClick={() => openTransfer(ex)}
+                                      >
+                                        Trasladar
+                                      </button>
+                                    ) : null}
+                                    {canDamage ? (
+                                      <button
+                                        type="button"
+                                        className="button button-danger button-sm"
+                                        disabled={jornadaEstado !== "ABIERTA"}
+                                        title={
+                                          jornadaEstado !== "ABIERTA"
+                                            ? "Abre la jornada de Bodega para registrar merma"
+                                            : "Registrar merma o pérdida"
+                                        }
+                                        onClick={() => openMerma(ex)}
+                                      >
+                                        Merma / Pérdida
+                                      </button>
+                                    ) : null}
+                                  </div>
                                 </td>
                               ) : null}
                             </tr>

@@ -418,6 +418,10 @@ class SolicitudAjusteInventario(models.Model):
         verbose_name = "solicitud de ajuste de inventario"
         verbose_name_plural = "solicitudes de ajuste de inventario"
 
+    @property
+    def diferencia(self):
+        return (self.cantidad_propuesta or Decimal("0")) - (self.cantidad_actual or Decimal("0"))
+
 
 class EstadoSolicitudReabastecimiento(models.TextChoices):
     PENDIENTE = "pendiente", "Pendiente de Gerencia"

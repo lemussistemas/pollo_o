@@ -14,7 +14,7 @@ from rest_framework.views import APIView
 
 from accounts.audit import registrar_auditoria, verificar_no_duplicado
 from accounts.models import RoleCode
-from accounts.permissions import require_access, validar_no_auto_aprobacion
+from accounts.permissions import require_access, validar_acceso_ubicacion, validar_no_auto_aprobacion
 from libros.accounting import PeriodoCerradoError, registrar_trazabilidad, verificar_periodo_abierto
 from libros.motor_contable import (
     contabilizar_ajuste_inventario,
@@ -281,15 +281,67 @@ class TrasladoUbicacionView(APIView):
         destino_id = request.data.get("ubicacion_destino_id")
         cantidad = _d3(request.data.get("cantidad"))
         nota = (request.data.get("nota") or "").strip()
+        existencia = get_object_or_404(
+            Existencia.objects.select_related("producto", "ubicacion"),
+            pk=existencia_id,
+        )
+        ub_origen = existencia.ubicacion or ubicacion_default()
         destino = get_object_or_404(Ubicacion, pk=destino_id, activa=True)
+        validar_acceso_ubicacion(request.user, ub_origen.id, operar=True)
+        validar_acceso_ubicacion(request.user, destino.id, operar=True)
         try:
-            origen, dest, _ms, _me = trasladar_ubicacion(
-                existencia_id=existencia_id,
-                cantidad=cantidad,
-                ubicacion_destino=destino,
-                usuario=request.user,
-                nota=nota,
+            verificar_periodo_abierto(
+                timezone.localdate(),
+                request.user,
+                "bodega",
+                f"EX-{existencia.id}",
+                "traslado_ubicacion",
             )
+        except PeriodoCerradoError as exc:
+            raise ValidationError({"detail": exc.message}) from exc
+        prev_origen_qty = existencia.cantidad
+        try:
+            with transaction.atomic():
+                origen, dest, mov_salida, _me = trasladar_ubicacion(
+                    existencia_id=existencia.id,
+                    cantidad=cantidad,
+                    ubicacion_destino=destino,
+                    usuario=request.user,
+                    nota=nota,
+                )
+                ref = f"TRS-{mov_salida.id:05d}"
+                detalle = (
+                    f"Traslado de {cantidad} {origen.producto.unidad} de {origen.producto.nombre} "
+                    f"({ub_origen.nombre} → {destino.nombre})"
+                )
+                if nota:
+                    detalle = f"{detalle}. {nota}"
+                registrar_auditoria(
+                    usuario=request.user,
+                    modulo="BODEGA",
+                    accion="TRASLADO_BODEGA",
+                    detalle=detalle[:255],
+                    referencia=ref,
+                    monto=mov_salida.costo_total,
+                    origen="WEB",
+                )
+                registrar_trazabilidad(
+                    usuario=request.user,
+                    modulo="bodega",
+                    accion="traslado_ubicacion",
+                    referencia=ref,
+                    detalle=detalle[:500],
+                    datos_anteriores={
+                        "ubicacion_origen": ub_origen.nombre,
+                        "cantidad_origen": f"{prev_origen_qty:.3f}",
+                    },
+                    datos_nuevos={
+                        "ubicacion_destino": destino.nombre,
+                        "cantidad_trasladada": f"{cantidad:.3f}",
+                        "cantidad_origen": f"{origen.cantidad:.3f}",
+                        "cantidad_destino": f"{dest.cantidad:.3f}",
+                    },
+                )
         except StockError as exc:
             raise ValidationError({"detail": exc.message}) from exc
         return Response(
@@ -645,6 +697,10 @@ class CompraListCreateView(APIView):
             tot = base + imp
             lote = (item.get("lote") or "").strip()[:40]
             vence = _fecha(item.get("fecha_vencimiento")) if item.get("fecha_vencimiento") else None
+            if vence is not None and vence < timezone.localdate():
+                raise ValidationError(
+                    {"lineas": f"Línea {idx + 1}: la fecha de vencimiento ({vence.isoformat()}) ya pasó."}
+                )
             subtotal_acc += base
             impuesto_acc += imp
             total_acc += tot
@@ -1469,6 +1525,10 @@ class BodegaConfirmarRecepcionView(APIView):
                     vence_rec = _fecha(raw_vence_rec) if raw_vence_rec else None
                 else:
                     vence_rec = linea.fecha_vencimiento
+                if vence_rec is not None and vence_rec < timezone.localdate():
+                    raise ValidationError(
+                        {"lineas": f"La fecha de vencimiento ({vence_rec.isoformat()}) de {prod.nombre} ya pasó."}
+                    )
 
                 disc_nota = (payload.get("discrepancia_nota") or "").strip()[:255]
 

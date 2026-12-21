@@ -1022,6 +1022,20 @@ select {
   border: 1px solid var(--line);
 }
 
+.button-danger {
+  background: #dc2626;
+  color: #ffffff;
+}
+
+.button-danger:hover:not(:disabled) {
+  background: #b91c1c;
+}
+
+.button-sm {
+  padding: 0.38rem 0.65rem;
+  font-size: 0.82rem;
+}
+
 .btn,
 .btn-primary,
 .btn-secondary {

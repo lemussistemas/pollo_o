@@ -16,6 +16,7 @@ from .models import (
     TipoMovimiento,
     Ubicacion,
 )
+from .services import StockError, validar_regla_termica
 
 
 class ExistenciaSerializer(serializers.ModelSerializer):
@@ -209,24 +210,45 @@ class MovimientoWriteSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         producto = attrs["producto"]
+        tipo = attrs.get("tipo")
         lote = (attrs.get("lote") or "").strip()
         fecha = attrs.get("fecha_vencimiento")
         codigo_barra = (attrs.get("codigo_barra") or "").strip()
+        nota = (attrs.get("nota") or "").strip()
+
+        if tipo == TipoMovimiento.SALIDA_DANADO and len(nota) < 5:
+            raise serializers.ValidationError(
+                {"nota": "Indica un motivo obligatorio (mínimo 5 caracteres) para registrar merma o pérdida."}
+            )
+
+        es_salida_danado = tipo == TipoMovimiento.SALIDA_DANADO
         if producto.controla_lote:
             errors = {}
             if not lote:
                 errors["lote"] = "Este producto lleva lote."
             if fecha is None:
                 errors["fecha_vencimiento"] = "Indica el vencimiento."
-            elif fecha < timezone.localdate():
+            elif not es_salida_danado and fecha < timezone.localdate():
                 errors["fecha_vencimiento"] = "El vencimiento ya pasó."
             if errors:
                 raise serializers.ValidationError(errors)
-        elif fecha is not None and fecha < timezone.localdate():
+        elif not es_salida_danado and fecha is not None and fecha < timezone.localdate():
             raise serializers.ValidationError({"fecha_vencimiento": "El vencimiento ya pasó."})
+
+        if tipo == TipoMovimiento.INGRESO:
+            try:
+                validar_regla_termica(
+                    producto,
+                    attrs.get("ubicacion"),
+                    estado_temperatura=attrs.get("estado_temperatura"),
+                )
+            except StockError as exc:
+                raise serializers.ValidationError({"ubicacion_id": exc.message}) from exc
+
         attrs["lote"] = lote
         attrs["fecha_vencimiento"] = fecha
         attrs["codigo_barra"] = codigo_barra
+        attrs["nota"] = nota
         return attrs
 
 
@@ -334,6 +356,20 @@ class IngresoRapidoLoteSerializer(serializers.Serializer):
             raise serializers.ValidationError({"fecha_vencimiento": "El vencimiento ya pasó."})
         if not attrs.get("estado_temperatura"):
             attrs["estado_temperatura"] = EstadoTemperatura.CONGELADO
+
+        ubicacion = attrs.get("ubicacion")
+        estado_default = attrs["estado_temperatura"]
+        try:
+            validar_regla_termica(producto, ubicacion, estado_temperatura=estado_default)
+            for item in attrs.get("items") or []:
+                validar_regla_termica(
+                    producto,
+                    ubicacion,
+                    estado_temperatura=item.get("estado_temperatura") or estado_default,
+                )
+        except StockError as exc:
+            raise serializers.ValidationError({"bodega_id": exc.message}) from exc
+
         attrs["lote"] = lote
         attrs["nota"] = (attrs.get("nota") or "").strip()
         return attrs
