@@ -241,6 +241,7 @@ export function WarehousePage() {
   const [mermaTarget, setMermaTarget] = useState<Existencia | null>(null)
   const [mermaQty, setMermaQty] = useState("")
   const [mermaNota, setMermaNota] = useState("")
+  const [mermaError, setMermaError] = useState("")
   const [savingMerma, setSavingMerma] = useState(false)
 
   const [error, setError] = useState<ErrorAlertValue>(null)
@@ -454,6 +455,7 @@ export function WarehousePage() {
     setMermaTarget(item)
     setMermaQty("")
     setMermaNota("")
+    setMermaError("")
     setError(null)
     setSuccess("")
   }
@@ -461,19 +463,22 @@ export function WarehousePage() {
   async function onSubmitMerma(event: FormEvent) {
     event.preventDefault()
     if (!mermaTarget) return
+    setMermaError("")
     setError(null)
     setSuccess("")
     const qtyNum = Number(mermaQty)
     if (!mermaQty.trim() || !Number.isFinite(qtyNum) || qtyNum <= 0) {
-      setError("Ingresa una cantidad de merma mayor que cero.")
+      setMermaError("Ingresa una cantidad de merma mayor que cero.")
       return
     }
     if (qtyNum > Number(mermaTarget.cantidad)) {
-      setError(`La cantidad de merma excede lo disponible (${mermaTarget.cantidad}).`)
+      setMermaError(`La cantidad de merma excede lo disponible (${mermaTarget.cantidad}).`)
       return
     }
     if (mermaNota.trim().length < 5) {
-      setError("Indica un motivo obligatorio de al menos 5 caracteres (ej. vencido, daño físico, cadena de frío).")
+      setMermaError(
+        "El motivo es obligatorio y debe tener al menos 5 caracteres (ej. vencido, daño físico, cadena de frío).",
+      )
       return
     }
     setSavingMerma(true)
@@ -495,10 +500,12 @@ export function WarehousePage() {
         `Merma / pérdida de ${mermaQty} ${mermaTarget.unidad === "libra" ? "LB" : "UN"} de ${mermaTarget.producto_nombre} registrada correctamente.`,
       )
       setMermaTarget(null)
+      setMermaError("")
       window.dispatchEvent(new Event("pollo:alertas-changed"))
       await loadAll()
     } catch (cause: unknown) {
-      setError(resolveError(cause, "No se pudo registrar la merma / pérdida."))
+      const resolved = resolveError(cause, "No se pudo registrar la merma / pérdida.")
+      setMermaError(typeof resolved === "string" ? resolved : resolved?.message || "No se pudo registrar la merma / pérdida.")
     } finally {
       setSavingMerma(false)
     }
@@ -1734,7 +1741,7 @@ export function WarehousePage() {
                 <strong>Aviso importante:</strong> Esta salida descontará inmediatamente el stock vendible y se reflejará en el{" "}
                 <strong>Costo de Mermas</strong> en contabilidad y Kárdex.
               </div>
-              <form className="stack" onSubmit={onSubmitMerma}>
+              <form className="stack" onSubmit={onSubmitMerma} noValidate>
                 <div
                   className="filter-grid"
                   style={{
@@ -1779,12 +1786,18 @@ export function WarehousePage() {
                   Motivo obligatorio (mín. 5 caracteres) *
                   <input
                     value={mermaNota}
-                    onChange={(e) => setMermaNota(e.target.value)}
+                    onChange={(e) => {
+                      setMermaNota(e.target.value)
+                      if (mermaError) setMermaError("")
+                    }}
                     placeholder="Ej. Producto vencido, daño físico en empaque, ruptura de cadena de frío"
-                    minLength={5}
-                    required
                   />
                 </label>
+                {mermaError ? (
+                  <div className="notice notice-error" role="alert">
+                    {mermaError}
+                  </div>
+                ) : null}
                 <div className="actions" style={{ justifyContent: "flex-end" }}>
                   <button type="button" className="button button-quiet" onClick={() => setMermaTarget(null)}>
                     Cancelar
@@ -1960,7 +1973,7 @@ export function WarehousePage() {
           </div>
         ) : null}
         <div className="table-scroll">
-          <table>
+          <table className="table-compact">
             <thead>
               <tr>
                 <th>#</th>
@@ -2075,7 +2088,7 @@ export function WarehousePage() {
                         </td>
                         {canOperate || canDamage ? (
                           <td>
-                            <div style={{ display: "flex", gap: "0.35rem", flexWrap: "nowrap", alignItems: "center" }}>
+                            <div className="table-actions">
                               {single ? (
                                 <>
                                   {canOperate ? (
@@ -2194,7 +2207,7 @@ export function WarehousePage() {
                               <td className="num muted">—</td>
                               {canOperate || canDamage ? (
                                 <td>
-                                  <div style={{ display: "flex", gap: "0.35rem", flexWrap: "nowrap", alignItems: "center" }}>
+                                  <div className="table-actions">
                                     {canOperate ? (
                                       <button
                                         type="button"

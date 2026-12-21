@@ -2106,6 +2106,41 @@ select {
   -webkit-overflow-scrolling: touch;
 }
 
+.table-compact {
+  min-width: 0;
+  width: 100%;
+}
+
+.table-compact th,
+.table-compact td {
+  padding: 0.48rem 0.42rem;
+  font-size: 0.85rem;
+}
+
+.table-compact thead th {
+  font-size: 0.72rem;
+  letter-spacing: 0.02em;
+}
+
+.table-compact .badge-pill {
+  font-size: 0.72rem;
+  padding: 0.14rem 0.42rem;
+}
+
+.table-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.28rem;
+  align-items: center;
+}
+
+.table-actions .button,
+.table-actions .button-sm {
+  padding: 0.28rem 0.5rem;
+  font-size: 0.76rem;
+  min-height: 1.75rem;
+}
+
 .num {
   text-align: right;
   font-variant-numeric: tabular-nums;

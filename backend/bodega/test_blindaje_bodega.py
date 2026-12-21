@@ -254,6 +254,38 @@ class BlindajeBodegaTests(TestCase):
         self.assertTrue(AuditLog.objects.filter(modulo="BODEGA", accion="TRASLADO_BODEGA").exists())
         self.assertTrue(BitacoraContable.objects.filter(modulo="bodega", accion="traslado_ubicacion").exists())
 
+    def test_c2_bloqueo_termico_cuarto_frio_a_bodega_seca_sin_bodega_asignada(self):
+        """Bloquea 400 trasladar de Cuarto Frío a Bodega Seca aunque el producto no tenga bodega_asignada ni temperatura registrada."""
+        inv = self.login("inventario")
+        prod_sin_asignar = Producto.objects.create(
+            nombre="Alitas Congeladas Sin Asignar",
+            unidad="libra",
+            precio_base="55.00",
+            controla_lote=False,
+            bodega_asignada=None,
+        )
+        ex_cf = Existencia.objects.create(
+            ubicacion=self.ub_frio,
+            producto=prod_sin_asignar,
+            lote="",
+            cantidad=Decimal("10.000"),
+            costo_unitario=Decimal("35.0000"),
+        )
+        r_block = inv.post(
+            "/api/bodega/traslados/",
+            {
+                "existencia_id": ex_cf.id,
+                "ubicacion_destino_id": self.ub_seca.id,
+                "cantidad": "2.000",
+                "nota": "Intento traslado desde cuarto frio a seca",
+            },
+            format="json",
+        )
+        self.assertEqual(r_block.status_code, 400, r_block.content)
+        self.assertIn("Regla térmica", str(r_block.data))
+        ex_cf.refresh_from_db()
+        self.assertEqual(ex_cf.cantidad, Decimal("10.000"))
+
     def test_d_mermas_danados_view_con_solicitud_ajuste_sin_attribute_error(self):
         """MermasDanadosView devuelve 200 y diferencia calculada cuando existen solicitudes de ajuste."""
         inv = self.login("inventario")

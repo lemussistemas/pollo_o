@@ -844,7 +844,7 @@ export function PurchasesPage() {
             </label>
           </div>
           <div className="table-scroll">
-            <table>
+            <table className="table-compact">
               <thead>
                 <tr>
                   <th>#</th>
@@ -921,19 +921,21 @@ export function PurchasesPage() {
                       {canManageCompras ? (
                         <td>
                           {c.estado === "confirmada" ? (
-                            <button
-                              type="button"
-                              className="button button-quiet button-sm"
-                              onClick={() => {
-                                setDevolucionTarget(c)
-                                setDevNotaProv("")
-                                setDevMotivo("")
-                                setDevCantidades({})
-                                setDevError("")
-                              }}
-                            >
-                              Devolver
-                            </button>
+                            <div className="table-actions">
+                              <button
+                                type="button"
+                                className="button button-quiet button-sm"
+                                onClick={() => {
+                                  setDevolucionTarget(c)
+                                  setDevNotaProv("")
+                                  setDevMotivo("")
+                                  setDevCantidades({})
+                                  setDevError("")
+                                }}
+                              >
+                                Devolver
+                              </button>
+                            </div>
                           ) : (
                             "—"
                           )}

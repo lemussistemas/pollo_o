@@ -643,7 +643,7 @@ export function CashPage() {
           <section className="panel">
             <h2>Historial de turnos de caja</h2>
             <div className="table-scroll">
-              <table>
+              <table className="table-compact">
                 <thead>
                   <tr>
                     <th>#</th>
@@ -705,11 +705,11 @@ export function CashPage() {
                         <td>
                           {t.estado === "abierta" ? (
                             canOperateCaja || isGerenciaOrContabilidad ? (
-                              <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+                              <div className="table-actions">
                                 {canOperateCaja ? (
                                   <button
                                     type="button"
-                                    className="button"
+                                    className="button button-sm"
                                     onClick={() => {
                                       setCloseTarget(t)
                                       setEfectivoContado(t.efectivo_esperado)
@@ -721,7 +721,7 @@ export function CashPage() {
                                 ) : null}
                                 <button
                                   type="button"
-                                  className={t.mantener_abierto_siguiente_dia ? "button" : "button button-quiet"}
+                                  className={t.mantener_abierto_siguiente_dia ? "button button-sm" : "button button-quiet button-sm"}
                                   disabled={saving}
                                   onClick={() => void onToggleMantenerCajaAbierta(t)}
                                 >
@@ -733,10 +733,10 @@ export function CashPage() {
                             )
                           ) : t.estado === "cierre_auto_pendiente" ? (
                             canOperateCaja || isGerenciaOrContabilidad ? (
-                              <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", alignItems: "center" }}>
+                              <div className="table-actions">
                                 <button
                                   type="button"
-                                  className="button"
+                                  className="button button-sm"
                                   onClick={() => {
                                     setCloseTarget(t)
                                     setEfectivoContado(t.efectivo_esperado)

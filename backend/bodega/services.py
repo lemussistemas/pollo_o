@@ -73,21 +73,30 @@ def asegurar_tres_bodegas():
     return [ubicacion_default(), ubicacion_cuarto_frio(), ubicacion_bodega_seca()]
 
 
-def validar_regla_termica(producto, ubicacion_destino, estado_temperatura=None):
-    """Bloquea ingresar o trasladar producto CONGELADO o asignado a Cuarto Frío hacia Bodega Seca."""
+def validar_regla_termica(
+    producto,
+    ubicacion_destino,
+    estado_temperatura=None,
+    ubicacion_origen=None,
+):
+    """Bloquea ingresar o trasladar producto CONGELADO, proveniente de Cuarto Frío o asignado a Cuarto Frío hacia Bodega Seca."""
     if ubicacion_destino is None or ubicacion_destino.tipo != TipoUbicacion.BODEGA_SECA:
         return
     es_congelado = (estado_temperatura or "").strip().upper() == EstadoTemperatura.CONGELADO
+    origen_cuarto_frio = bool(
+        ubicacion_origen is not None
+        and getattr(ubicacion_origen, "tipo", None) == TipoUbicacion.CUARTO_FRIO
+    )
     asignada_cuarto_frio = bool(
         producto is not None
         and getattr(producto, "bodega_asignada_id", None)
         and getattr(producto.bodega_asignada, "tipo", None) == TipoUbicacion.CUARTO_FRIO
     )
-    if es_congelado or asignada_cuarto_frio:
+    if es_congelado or origen_cuarto_frio or asignada_cuarto_frio:
         nombre_prod = getattr(producto, "nombre", "el producto")
         raise StockError(
             f"Regla térmica: no se permite ingresar ni trasladar '{nombre_prod}' "
-            f"(CONGELADO o asignado a Cuarto Frío) hacia Bodega Seca."
+            f"(CONGELADO o de Cuarto Frío) hacia Bodega Seca."
         )
 
 
@@ -450,7 +459,12 @@ def _trasladar_ubicacion_atomic(*, existencia_id, cantidad, ubicacion_destino, u
         .values_list("estado_temperatura", flat=True)
         .first()
     )
-    validar_regla_termica(origen.producto, ubicacion_destino, estado_temperatura=ultimo_mov_temp)
+    validar_regla_termica(
+        origen.producto,
+        ubicacion_destino,
+        estado_temperatura=ultimo_mov_temp,
+        ubicacion_origen=ub_origen,
+    )
     if origen.cantidad < cantidad:
         raise StockError(
             f"No hay suficiente existencia en {ub_origen.nombre} "

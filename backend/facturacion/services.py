@@ -63,7 +63,14 @@ class PosibleDuplicadoError(Exception):
         super().__init__(message)
 
 
-def _verificar_posible_duplicado(cliente, total, client_uuid=None, exclude_factura_id=None):
+def _verificar_posible_duplicado(
+    cliente,
+    total,
+    *,
+    lleva_cai=None,
+    client_uuid=None,
+    exclude_factura_id=None,
+):
     hace_3_min = timezone.now() - timedelta(minutes=3)
     qs = Factura.objects.filter(
         cliente=cliente,
@@ -71,6 +78,8 @@ def _verificar_posible_duplicado(cliente, total, client_uuid=None, exclude_factu
         creado_en__gte=hace_3_min,
         total_documento=total,
     )
+    if lleva_cai is not None:
+        qs = qs.filter(lleva_cai=bool(lleva_cai))
     if exclude_factura_id is not None:
         qs = qs.exclude(pk=exclude_factura_id)
     if client_uuid is not None:
@@ -858,6 +867,7 @@ def _facturar_atomic(
         _verificar_posible_duplicado(
             cliente_bloqueado,
             total,
+            lleva_cai=bool(lleva_cai),
             client_uuid=client_uuid,
             exclude_factura_id=factura.pk,
         )
@@ -1504,6 +1514,7 @@ def _facturar_ruta_atomic(
         _verificar_posible_duplicado(
             cliente_bloqueado,
             total,
+            lleva_cai=bool(lleva_cai),
             client_uuid=client_uuid,
             exclude_factura_id=factura.pk,
         )

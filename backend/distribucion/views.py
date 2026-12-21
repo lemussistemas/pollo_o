@@ -1157,12 +1157,12 @@ class RutaAnalisisHistorialView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        if not (
-            _es_gerencia(request.user)
-            or request.user.has_access("reportes.operacion", "view")
-            or request.user.has_access("reportes.finanzas", "view")
-            or request.user.has_access("distribucion.carga", "view")
-        ):
+        access_map = request.user.access_map()
+        has_global_report = (
+            access_map.get("reportes.operacion") in ("view", "operate", "full")
+            or access_map.get("reportes.finanzas") in ("view", "operate", "full")
+        )
+        if not (_es_gerencia(request.user) or has_global_report):
             raise PermissionDenied("No tienes permiso para ver el análisis de rutas.")
 
         from datetime import date as date_cls

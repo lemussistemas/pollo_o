@@ -1291,7 +1291,7 @@ export function ProductsPage() {
 
           <section className="panel">
             <div className="table-scroll">
-              <table>
+              <table className="table-compact">
                 <thead>
                   <tr>
                     <th>#</th>
@@ -1390,11 +1390,11 @@ export function ProductsPage() {
                         </span>
                       </td>
                       <td>
-                        <div className="actions">
+                        <div className="table-actions">
                           {canManage ? (
                             <button
                               type="button"
-                              className="button button-quiet"
+                              className="button button-quiet button-sm"
                               onClick={() => openEditProduct(prod)}
                             >
                               Editar
@@ -1402,7 +1402,7 @@ export function ProductsPage() {
                           ) : null}
                           <button
                             type="button"
-                            className="button button-quiet"
+                            className="button button-quiet button-sm"
                             onClick={() => setPricingProduct(prod)}
                           >
                             Precios ({prod.precios.length})
