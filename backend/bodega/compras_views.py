@@ -610,12 +610,7 @@ class CompraListCreateView(APIView):
         if not numero_factura:
             raise ValidationError({"numero_factura": "El número de factura del proveedor es obligatorio."})
         idem = request.headers.get("Idempotency-Key") or request.data.get("idempotency_key") or ""
-        verificar_no_duplicado(
-            scope="compra_create",
-            usuario_id=request.user.id,
-            firma=f"{proveedor.id}:{numero_factura.lower()}",
-            idempotency_key=str(idem),
-        )
+        confirmar_variacion_costo = bool(request.data.get("confirmar_variacion_costo", False))
         if Compra.objects.filter(proveedor=proveedor, numero_factura__iexact=numero_factura).exists():
             raise ValidationError(
                 {
@@ -670,6 +665,7 @@ class CompraListCreateView(APIView):
         aprobada_con_anomalias = bool(request.data.get("aprobada_con_anomalias"))
 
         lineas_prep = []
+        variaciones_extremas = []
         subtotal_acc = Decimal("0.00")
         impuesto_acc = Decimal("0.00")
         total_acc = Decimal("0.00")
@@ -681,6 +677,20 @@ class CompraListCreateView(APIView):
                 raise ValidationError({"lineas": f"Línea {idx + 1}: cantidad debe ser mayor que cero."})
             if costo <= 0:
                 raise ValidationError({"lineas": f"Línea {idx + 1}: costo unitario debe ser mayor que cero."})
+            costo_ref = costo_vigente_producto(prod)
+            if costo_ref > 0 and abs(costo - costo_ref) > (costo_ref * Decimal("0.50")):
+                variacion_pct = ((costo - costo_ref) / costo_ref * Decimal("100")).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
+                variaciones_extremas.append(
+                    {
+                        "producto_id": prod.id,
+                        "producto_nombre": prod.nombre,
+                        "costo_referencia": f"{costo_ref:.4f}",
+                        "costo_nuevo": f"{costo:.4f}",
+                        "variacion_pct": f"{variacion_pct:.2f}",
+                    }
+                )
             raw_unid = item.get("unidades_facturadas")
             raw_peso = item.get("peso_libras_facturado")
             if raw_unid not in (None, ""):
@@ -705,6 +715,26 @@ class CompraListCreateView(APIView):
             impuesto_acc += imp
             total_acc += tot
             lineas_prep.append((prod, cant, unidades_fact, peso_fact, costo, tasa, base, imp, tot, lote, vence))
+
+        if variaciones_extremas and not confirmar_variacion_costo:
+            return Response(
+                {
+                    "code": "VARIACION_COSTO_EXTREMA",
+                    "detail": (
+                        f"Se detectó una variación extrema de costo (> ±50%) en {len(variaciones_extremas)} producto(s). "
+                        "Envía confirmar_variacion_costo=true para confirmar el registro."
+                    ),
+                    "lineas": variaciones_extremas,
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        verificar_no_duplicado(
+            scope="compra_create",
+            usuario_id=request.user.id,
+            firma=f"{proveedor.id}:{numero_factura.lower()}",
+            idempotency_key=str(idem),
+        )
 
         tipo_ret, pct_ret, monto_ret, comp_ret = _parsear_retencion(
             request.data,
@@ -796,6 +826,20 @@ class CompraListCreateView(APIView):
             monto=total_acc,
             origen="WEB",
         )
+        if variaciones_extremas and confirmar_variacion_costo:
+            resumen_var = "; ".join(
+                f"{v['producto_nombre']}: L {v['costo_referencia']} -> L {v['costo_nuevo']} ({v['variacion_pct']}%)"
+                for v in variaciones_extremas
+            )
+            registrar_auditoria(
+                usuario=request.user,
+                modulo="COMPRAS",
+                accion="COMPRA_VARIACION_COSTO_EXTREMA",
+                detalle=f"Compra {compra.codigo} confirmada con variación de costo > ±50%: {resumen_var}"[:255],
+                referencia=compra.codigo,
+                monto=total_acc,
+                origen="WEB",
+            )
         compra = (
             Compra.objects.select_related("proveedor", "ubicacion_destino", "creado_por", "recibido_por")
             .prefetch_related("lineas__producto", "pagos")

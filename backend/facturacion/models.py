@@ -523,6 +523,13 @@ class TurnoCaja(TransactionalModelMixin):
 
     class Meta:
         ordering = ["-fecha_apertura", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["punto"],
+                condition=Q(estado="abierta"),
+                name="unique_turno_caja_abierta_por_punto",
+            ),
+        ]
         verbose_name = "turno de caja"
         verbose_name_plural = "turnos de caja"
 

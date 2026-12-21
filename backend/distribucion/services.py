@@ -111,8 +111,10 @@ def despachar(carga, punto, linea_id, cantidad, usuario):
             f"El lote {linea.lote or 'seleccionado'} de {linea.producto.nombre} "
             f"está vencido ({linea.fecha_vencimiento:%Y-%m-%d}) y no puede despacharse."
         )
-    usado = linea.repartos.aggregate(total=Sum("cantidad"))["total"] or Decimal("0")
-    if usado + cantidad > linea.cantidad:
+    from facturacion.services import en_camion
+
+    _despachado, _vendido, disponible = en_camion(linea)
+    if cantidad > disponible:
         raise StockError("Esa cantidad ya no está en el vehículo.")
     despacho, _created = Despacho.objects.get_or_create(
         carga=carga,
@@ -152,6 +154,7 @@ def _movimiento(tipo, linea, cantidad, nota, usuario, *, registrar_kardex=True, 
         kardex_tipo=kardex_tipo,
         documento=documento,
     )
+    return movimiento
 
 
 @transaction.atomic
@@ -196,7 +199,7 @@ def regresar(carga, conteo, usuario, dejar_pendiente_gerencia=False):
                 usuario=usuario,
             )
         if danado > 0:
-            _movimiento(
+            mov_danado = _movimiento(
                 TipoMovimiento.SALIDA_DANADO,
                 linea,
                 danado,
@@ -206,6 +209,9 @@ def regresar(carga, conteo, usuario, dejar_pendiente_gerencia=False):
                 kardex_tipo=TipoKardex.MERMA,
                 documento=f"MERMA-RET-{retorno.id:05d}",
             )
+            from libros.motor_contable import contabilizar_merma
+
+            contabilizar_merma(mov_danado, usuario=usuario)
     from .models import EstadoCarga, HistorialTransicion
 
     estado_anterior = carga.estado

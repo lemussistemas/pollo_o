@@ -103,6 +103,15 @@ def es_usuario_vendedor(usuario):
     return bool(role and getattr(role, "code", "") == "vendedor")
 
 
+def _es_gerencia_o_admin(usuario):
+    if usuario is None:
+        return False
+    if getattr(usuario, "is_superuser", False):
+        return True
+    role = getattr(usuario, "role", None)
+    return bool(role and getattr(role, "code", "") in ("admin", "gerencia"))
+
+
 def validar_y_auditar_precio_linea(
     producto,
     cliente,
@@ -111,6 +120,9 @@ def validar_y_auditar_precio_linea(
     descuento_linea=Decimal("0.00"),
     *,
     es_venta_vendedor=False,
+    usuario=None,
+    confirmar_venta_bajo_costo=False,
+    motivo_venta_bajo_costo="",
 ):
     from productos.models import PrecioEspecialCliente
 
@@ -119,10 +131,35 @@ def validar_y_auditar_precio_linea(
     desc_linea = dinero(descuento_linea or Decimal("0.00"))
     qty = Decimal(cantidad)
 
+    if desc_linea < 0:
+        raise FacturaError("El descuento no puede ser negativo.")
+    if qty > 0 and desc_linea > dinero(qty * precio_unit):
+        raise FacturaError("El descuento no puede superar el subtotal de la línea (100%).")
+
     if desc_linea > 0 and qty > 0:
         precio_aplicado = dinero(precio_unit - (desc_linea / qty))
     else:
         precio_aplicado = precio_unit
+
+    costo_ref = dinero(producto.costo_referencia or Decimal("0.00"))
+    motivo_bc = (motivo_venta_bajo_costo or "").strip()
+    venta_bajo_costo_autorizada = False
+    if costo_ref > 0 and precio_aplicado < costo_ref:
+        if not confirmar_venta_bajo_costo:
+            raise FacturaError(
+                f"El precio aplicado (L {precio_aplicado:.2f}) para '{producto.nombre}' "
+                f"es menor al costo promedio/referencia (L {costo_ref:.2f}). "
+                "Requiere autorización explícita de Gerencia o Administración con motivo."
+            )
+        if not _es_gerencia_o_admin(usuario):
+            raise FacturaError(
+                "Solo usuarios con rol Gerencia o Administración pueden autorizar ventas por debajo del costo."
+            )
+        if not motivo_bc:
+            raise FacturaError(
+                "Debes indicar un motivo obligatorio para autorizar una venta por debajo del costo."
+            )
+        venta_bajo_costo_autorizada = True
 
     especial = None
     if cliente is not None and es_venta_vendedor:
@@ -132,7 +169,7 @@ def validar_y_auditar_precio_linea(
             activo=True,
         ).first()
 
-    if es_venta_vendedor:
+    if es_venta_vendedor and not venta_bajo_costo_autorizada:
         piso_efectivo = dinero(producto.precio_piso or Decimal("0.00"))
         if especial is not None and especial.autorizado_bajo_minimo and especial.precio_especial < piso_efectivo:
             piso_efectivo = dinero(especial.precio_especial)
@@ -171,6 +208,8 @@ def validar_y_auditar_precio_linea(
         "uso_descuento_manual": uso_descuento_manual,
         "bajo_minimo_ganancia": bajo_minimo_ganancia,
         "precio_minimo_ganancia": piso_ganancia,
+        "venta_bajo_costo_autorizada": venta_bajo_costo_autorizada,
+        "costo_referencia": costo_ref,
     }
 
 
@@ -464,9 +503,13 @@ def asignar_rango(factura, exigir_rango=True):
 
 
 def _calcular_impuesto_linea(producto, cantidad, precio, descuento=Decimal("0.00")):
-    base = dinero(cantidad * precio) - dinero(descuento)
-    if base < 0:
-        base = Decimal("0.00")
+    bruto = dinero(cantidad * precio)
+    desc = dinero(descuento or Decimal("0.00"))
+    if desc < 0:
+        raise FacturaError("El descuento no puede ser negativo.")
+    if desc > bruto:
+        raise FacturaError("El descuento no puede superar el subtotal de la línea (100%).")
+    base = bruto - desc
     tasa = producto.tasa_impuesto
     impuesto = dinero(base * tasa / Decimal("100"))
     importe = base + impuesto
@@ -669,6 +712,8 @@ def facturar(
     registro_sag="",
     fecha_vencimiento=None,
     confirmar_duplicado=False,
+    confirmar_venta_bajo_costo=False,
+    motivo_venta_bajo_costo="",
 ):
     try:
         verificar_periodo_abierto(fecha, usuario, "facturacion", punto.name, "emitir_factura")
@@ -693,6 +738,8 @@ def facturar(
         registro_sag=registro_sag,
         fecha_vencimiento=fecha_vencimiento,
         confirmar_duplicado=bool(confirmar_duplicado),
+        confirmar_venta_bajo_costo=bool(confirmar_venta_bajo_costo),
+        motivo_venta_bajo_costo=motivo_venta_bajo_costo,
     )
 
 
@@ -715,6 +762,8 @@ def _facturar_atomic(
     registro_sag="",
     fecha_vencimiento=None,
     confirmar_duplicado=False,
+    confirmar_venta_bajo_costo=False,
+    motivo_venta_bajo_costo="",
 ):
     cliente_bloqueado = cliente.__class__.objects.select_for_update().get(pk=cliente.pk)
     if not cliente_bloqueado.activo:
@@ -816,16 +865,29 @@ def _facturar_atomic(
             precio = producto.precio_para(cliente_bloqueado)
         if precio <= 0:
             raise FacturaError("Ese producto no tiene precio para este cliente.")
+        descuento_linea = dinero(item.get("descuento") or Decimal("0.00"))
         auditoria_precio = validar_y_auditar_precio_linea(
             producto=producto,
             cliente=cliente_bloqueado,
             precio_unitario=precio,
             cantidad=cantidad,
+            descuento_linea=descuento_linea,
             es_venta_vendedor=es_usuario_vendedor(usuario),
+            usuario=usuario,
+            confirmar_venta_bajo_costo=confirmar_venta_bajo_costo,
+            motivo_venta_bajo_costo=motivo_venta_bajo_costo,
         )
-        tasa, base, imp, importe = _calcular_impuesto_linea(producto, cantidad, precio)
+        tasa, base, imp, importe = _calcular_impuesto_linea(producto, cantidad, precio, descuento=descuento_linea)
         snap = _snapshot_linea(producto, cantidad, item)
-        snap.update({"tasa_impuesto": tasa, "base_imponible": base, "impuesto_monto": imp, **auditoria_precio})
+        snap.update(
+            {
+                "descuento": descuento_linea,
+                "tasa_impuesto": tasa,
+                "base_imponible": base,
+                "impuesto_monto": imp,
+                **auditoria_precio,
+            }
+        )
         total += importe
         preparadas.append((row, ex_pos, producto, ub_linea, lote_linea, prev_global_qty, prev_loc_qty, cantidad, precio, importe, snap))
     if total <= 0:
@@ -887,12 +949,17 @@ def _facturar_atomic(
     doc_ref = f"{factura.serie}-{factura.numero}" if factura.numero else factura.codigo
     lineas_crear = []
     alertas_precio = []
+    ventas_bajo_costo = []
     ubicaciones_verificadas = set()
     for row, ex_pos, producto, ub_linea, lote_linea, prev_g, prev_l, cantidad, precio, importe, snap in preparadas:
         bajo_min = bool(snap.pop("bajo_minimo_ganancia", False))
         piso_gan = snap.pop("precio_minimo_ganancia", Decimal("0.00"))
+        bajo_costo_auth = bool(snap.pop("venta_bajo_costo_autorizada", False))
+        costo_ref_linea = snap.pop("costo_referencia", Decimal("0.00"))
         if bajo_min:
             alertas_precio.append((producto, snap["precio_aplicado"], piso_gan))
+        if bajo_costo_auth:
+            ventas_bajo_costo.append((producto, snap["precio_aplicado"], costo_ref_linea))
         _k, cu_out, ct_out = registrar_kardex_salida(
             producto=producto,
             ubicacion=ub_linea,
@@ -937,6 +1004,21 @@ def _facturar_atomic(
             detalle=(
                 f"Facturación bajo mínimo de ganancia en {factura.codigo} ({cliente_bloqueado.nombre}): "
                 f"{prod_al.nombre} a L {precio_ap:.2f} (mín. ganancia L {piso_gan:.2f})."
+            ),
+            referencia=doc_ref,
+            monto=precio_ap,
+            origen="WEB",
+        )
+    motivo_bc_clean = (motivo_venta_bajo_costo or "").strip()
+    for prod_bc, precio_ap, costo_ref_bc in ventas_bajo_costo:
+        registrar_auditoria(
+            usuario=usuario,
+            modulo="FACTURACION",
+            accion="VENTA_BAJO_COSTO_AUTORIZADA",
+            detalle=(
+                f"Venta bajo costo autorizada en {factura.codigo} ({cliente_bloqueado.nombre}): "
+                f"{prod_bc.nombre} a L {precio_ap:.2f} (costo ref. L {costo_ref_bc:.2f}). "
+                f"Motivo: {motivo_bc_clean}"
             ),
             referencia=doc_ref,
             monto=precio_ap,
@@ -1015,6 +1097,17 @@ def _abonar_atomic(factura, forma, monto, usuario, referencia="", banco="", desg
         raise FacturaError("El abono tiene que ser mayor que cero.")
     if monto > factura.saldo():
         raise FacturaError("El abono pasa el saldo.")
+    if forma == FormaPago.EFECTIVO:
+        turno_abierto = (
+            TurnoCaja.objects.select_for_update()
+            .filter(punto=factura.punto, estado=EstadoTurnoCaja.ABIERTA)
+            .first()
+        )
+        if turno_abierto is None:
+            raise FacturaError(
+                f"No hay una caja abierta en {factura.punto.name}. "
+                "Abre un turno de caja en 'Caja y CxC' antes de registrar abonos en efectivo."
+            )
     pago = Pago.objects.create(
         factura=factura,
         forma=forma,
@@ -1371,6 +1464,8 @@ def facturar_ruta(
     fecha_vencimiento=None,
     client_uuid=None,
     confirmar_duplicado=False,
+    confirmar_venta_bajo_costo=False,
+    motivo_venta_bajo_costo="",
 ):
     return run_with_sqlite_retry(
         _facturar_ruta_atomic,
@@ -1386,6 +1481,8 @@ def facturar_ruta(
         fecha_vencimiento=fecha_vencimiento,
         client_uuid=client_uuid,
         confirmar_duplicado=bool(confirmar_duplicado),
+        confirmar_venta_bajo_costo=bool(confirmar_venta_bajo_costo),
+        motivo_venta_bajo_costo=motivo_venta_bajo_costo,
     )
 
 
@@ -1403,6 +1500,8 @@ def _facturar_ruta_atomic(
     fecha_vencimiento=None,
     client_uuid=None,
     confirmar_duplicado=False,
+    confirmar_venta_bajo_costo=False,
+    motivo_venta_bajo_costo="",
 ):
     try:
         verificar_periodo_abierto(fecha, usuario, "facturacion", "Ruta", "emitir_factura_ruta")
@@ -1462,16 +1561,29 @@ def _facturar_ruta_atomic(
             precio = producto.precio_para(cliente_bloqueado)
         if precio <= 0:
             raise FacturaError("Ese producto no tiene precio para este cliente.")
+        descuento_linea = dinero(item.get("descuento") or Decimal("0.00"))
         auditoria_precio = validar_y_auditar_precio_linea(
             producto=producto,
             cliente=cliente_bloqueado,
             precio_unitario=precio,
             cantidad=cantidad,
+            descuento_linea=descuento_linea,
             es_venta_vendedor=True,
+            usuario=usuario,
+            confirmar_venta_bajo_costo=confirmar_venta_bajo_costo,
+            motivo_venta_bajo_costo=motivo_venta_bajo_costo,
         )
-        tasa, base, imp, importe = _calcular_impuesto_linea(producto, cantidad, precio)
+        tasa, base, imp, importe = _calcular_impuesto_linea(producto, cantidad, precio, descuento=descuento_linea)
         snap = _snapshot_linea(producto, cantidad, item)
-        snap.update({"tasa_impuesto": tasa, "base_imponible": base, "impuesto_monto": imp, **auditoria_precio})
+        snap.update(
+            {
+                "descuento": descuento_linea,
+                "tasa_impuesto": tasa,
+                "base_imponible": base,
+                "impuesto_monto": imp,
+                **auditoria_precio,
+            }
+        )
         total += importe
         preparadas.append((row, cantidad, precio, importe, snap))
     if total <= 0:
@@ -1522,11 +1634,16 @@ def _facturar_ruta_atomic(
     ub_veh = ubicacion_de_vehiculo(carga.vehiculo)
     lineas_ruta = []
     alertas_precio_ruta = []
+    ventas_bajo_costo_ruta = []
     for row, cantidad, precio, importe, snap in preparadas:
         bajo_min = bool(snap.pop("bajo_minimo_ganancia", False))
         piso_gan = snap.pop("precio_minimo_ganancia", Decimal("0.00"))
+        bajo_costo_auth = bool(snap.pop("venta_bajo_costo_autorizada", False))
+        costo_ref_linea = snap.pop("costo_referencia", Decimal("0.00"))
         if bajo_min:
             alertas_precio_ruta.append((row.producto, snap["precio_aplicado"], piso_gan))
+        if bajo_costo_auth:
+            ventas_bajo_costo_ruta.append((row.producto, snap["precio_aplicado"], costo_ref_linea))
         _k, cu_out, ct_out = registrar_kardex_salida(
             producto=row.producto,
             ubicacion=ub_veh,
@@ -1562,6 +1679,21 @@ def _facturar_ruta_atomic(
             referencia=doc_ref,
             monto=precio_ap,
             origen="ANDROID",
+        )
+    motivo_bc_ruta = (motivo_venta_bajo_costo or "").strip()
+    for prod_bc, precio_ap, costo_ref_bc in ventas_bajo_costo_ruta:
+        registrar_auditoria(
+            usuario=usuario,
+            modulo="FACTURACION",
+            accion="VENTA_BAJO_COSTO_AUTORIZADA",
+            detalle=(
+                f"Venta en ruta bajo costo autorizada en {factura.codigo} ({cliente_bloqueado.nombre}): "
+                f"{prod_bc.nombre} a L {precio_ap:.2f} (costo ref. L {costo_ref_bc:.2f}). "
+                f"Motivo: {motivo_bc_ruta}"
+            ),
+            referencia=doc_ref,
+            monto=precio_ap,
+            origen="WEB",
         )
     pagos_creados = Pago.objects.bulk_create(
         [

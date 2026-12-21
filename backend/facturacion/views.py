@@ -2,7 +2,7 @@ import uuid
 from datetime import date
 from decimal import Decimal
 
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -494,6 +494,12 @@ class FacturaListCreateView(APIView):
         client_uuid = _parse_client_uuid(request.data.get("client_uuid"))
         is_offline_sync = bool(request.data.get("is_offline_sync", False))
         confirmar_duplicado = bool(request.data.get("confirmar_duplicado", False))
+        confirmar_venta_bajo_costo = bool(request.data.get("confirmar_venta_bajo_costo", False))
+        motivo_venta_bajo_costo = (
+            request.data.get("motivo_venta_bajo_costo")
+            or request.data.get("motivo_bajo_costo")
+            or ""
+        ).strip()
         punto = get_object_or_404(PuntoVenta, pk=request.data.get("punto_id"))
         from accounts.permissions import validar_acceso_punto_venta
 
@@ -539,6 +545,8 @@ class FacturaListCreateView(APIView):
                 line_payload["precio_unitario"] = _decimal(item.get("precio_unitario"), "precio_unitario", "Indica un precio válido.")
             elif item.get("precio") not in (None, ""):
                 line_payload["precio_unitario"] = _decimal(item.get("precio"), "precio", "Indica un precio válido.")
+            if item.get("descuento") not in (None, ""):
+                line_payload["descuento"] = _decimal(item.get("descuento"), "descuento", "Indica un descuento válido.")
             lineas.append(line_payload)
         limpios = []
         for pago in pagos:
@@ -570,6 +578,8 @@ class FacturaListCreateView(APIView):
                 registro_sag=request.data.get("registro_sag") or "",
                 fecha_vencimiento=_fecha_opcional(request.data.get("fecha_vencimiento"), "fecha_vencimiento"),
                 confirmar_duplicado=confirmar_duplicado,
+                confirmar_venta_bajo_costo=confirmar_venta_bajo_costo,
+                motivo_venta_bajo_costo=motivo_venta_bajo_costo,
             )
         except IntegrityError as exc:
             if client_uuid is not None:
@@ -638,29 +648,30 @@ class FacturaAbonoView(APIView):
         )
         try:
             if isinstance(pagos_list, list) and len(pagos_list) > 0:
-                total_abonado = Decimal("0.00")
-                for p in pagos_list:
-                    monto_p = _decimal(p.get("monto"), "monto", "Indica el abono.")
-                    total_abonado += monto_p
-                    abonar(
-                        factura,
-                        p.get("forma"),
-                        monto_p,
-                        request.user,
-                        p.get("referencia") or "",
-                        banco=p.get("banco") or "",
-                        desglose_entrada=request.data.get("desglose_entrada") if p.get("forma") == "efectivo" else None,
-                        desglose_salida=request.data.get("desglose_salida") if p.get("forma") == "efectivo" else None,
+                with transaction.atomic():
+                    total_abonado = Decimal("0.00")
+                    for p in pagos_list:
+                        monto_p = _decimal(p.get("monto"), "monto", "Indica el abono.")
+                        total_abonado += monto_p
+                        abonar(
+                            factura,
+                            p.get("forma"),
+                            monto_p,
+                            request.user,
+                            p.get("referencia") or "",
+                            banco=p.get("banco") or "",
+                            desglose_entrada=request.data.get("desglose_entrada") if p.get("forma") == "efectivo" else None,
+                            desglose_salida=request.data.get("desglose_salida") if p.get("forma") == "efectivo" else None,
+                        )
+                    registrar_auditoria(
+                        usuario=request.user,
+                        modulo="CXC",
+                        accion="ABONO_CXC",
+                        detalle=f"Abono múltiple a factura {factura.codigo} ({factura.cliente.nombre}).",
+                        referencia=factura.codigo,
+                        monto=total_abonado,
+                        origen="WEB",
                     )
-                registrar_auditoria(
-                    usuario=request.user,
-                    modulo="CXC",
-                    accion="ABONO_CXC",
-                    detalle=f"Abono múltiple a factura {factura.codigo} ({factura.cliente.nombre}).",
-                    referencia=factura.codigo,
-                    monto=total_abonado,
-                    origen="WEB",
-                )
             else:
                 monto_u = _decimal(request.data.get("monto"), "monto", "Indica el abono.")
                 abonar(
@@ -950,6 +961,12 @@ class RutaFacturaView(APIView):
             raise PermissionDenied("No tienes permiso para esta acción.")
         client_uuid = _parse_client_uuid(request.data.get("client_uuid"))
         confirmar_duplicado = bool(request.data.get("confirmar_duplicado", False))
+        confirmar_venta_bajo_costo = bool(request.data.get("confirmar_venta_bajo_costo", False))
+        motivo_venta_bajo_costo = (
+            request.data.get("motivo_venta_bajo_costo")
+            or request.data.get("motivo_bajo_costo")
+            or ""
+        ).strip()
         cliente = get_object_or_404(Cliente, pk=request.data.get("cliente_id"))
         if client_uuid is not None:
             existing = Factura.objects.select_related("vehiculo").filter(client_uuid=client_uuid).first()
@@ -977,6 +994,8 @@ class RutaFacturaView(APIView):
                 line_payload["precio_unitario"] = _decimal(item.get("precio_unitario"), "precio_unitario", "Indica un precio válido.")
             elif item.get("precio") not in (None, ""):
                 line_payload["precio_unitario"] = _decimal(item.get("precio"), "precio", "Indica un precio válido.")
+            if item.get("descuento") not in (None, ""):
+                line_payload["descuento"] = _decimal(item.get("descuento"), "descuento", "Indica un descuento válido.")
             lineas.append(line_payload)
         limpios = []
         for pago in pagos:
@@ -1003,6 +1022,8 @@ class RutaFacturaView(APIView):
                 fecha_vencimiento=_fecha_opcional(request.data.get("fecha_vencimiento"), "fecha_vencimiento"),
                 client_uuid=client_uuid,
                 confirmar_duplicado=confirmar_duplicado,
+                confirmar_venta_bajo_costo=confirmar_venta_bajo_costo,
+                motivo_venta_bajo_costo=motivo_venta_bajo_costo,
             )
         except IntegrityError as exc:
             if client_uuid is not None:

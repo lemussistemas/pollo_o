@@ -500,6 +500,87 @@ def chequear_y_despachar_solicitud(
     return solicitud, carga
 
 
+def validar_declaracion_regreso(carga, declaracion):
+    """Valida que inventario_restante, danados y perdidas sean >= 0 y no superen lo cargado en la ruta."""
+    if not isinstance(declaracion, dict):
+        return
+    lineas_carga = list(carga.lineas.select_related("producto").all())
+    cargado_por_producto = {}
+    cargado_por_linea = {}
+    total_cargado = Decimal("0.000")
+    for cl in lineas_carga:
+        cargado_por_linea[cl.id] = cl.cantidad
+        cargado_por_producto[cl.producto_id] = cargado_por_producto.get(cl.producto_id, Decimal("0.000")) + cl.cantidad
+        total_cargado += cl.cantidad
+
+    acum_por_producto = {}
+    acum_por_linea = {}
+    total_declarado = Decimal("0.000")
+
+    for campo in ("inventario_restante", "danados", "perdidas"):
+        raw_items = declaracion.get(campo)
+        if raw_items in (None, ""):
+            continue
+        if not isinstance(raw_items, list):
+            raise WorkflowError(f"El campo '{campo}' debe ser una lista de productos y cantidades.")
+        for idx, item in enumerate(raw_items):
+            if not isinstance(item, dict):
+                raise WorkflowError(f"Elemento #{idx + 1} en '{campo}' debe ser un objeto con producto y cantidad.")
+            if "cantidad" not in item or item.get("cantidad") in (None, ""):
+                raise WorkflowError(f"Elemento #{idx + 1} en '{campo}' debe indicar una cantidad.")
+            qty = _to_decimal(item.get("cantidad"), f"{campo}[{idx}].cantidad")
+            if qty < 0:
+                raise WorkflowError(f"La cantidad en '{campo}' no puede ser negativa ({qty}).")
+
+            linea_id_raw = item.get("carga_linea_id") or item.get("linea_id")
+            prod_id_raw = item.get("producto_id") or item.get("producto")
+
+            if linea_id_raw not in (None, ""):
+                try:
+                    lid = int(linea_id_raw)
+                except (TypeError, ValueError) as exc:
+                    raise WorkflowError(f"carga_linea_id inválido en '{campo}'.") from exc
+                if lid not in cargado_por_linea:
+                    raise WorkflowError(f"La línea de carga #{lid} en '{campo}' no pertenece a esta ruta.")
+                acum_por_linea[lid] = acum_por_linea.get(lid, Decimal("0.000")) + qty
+                if acum_por_linea[lid] > cargado_por_linea[lid]:
+                    raise WorkflowError(
+                        f"Las cantidades declaradas en cierre de ruta ({acum_por_linea[lid]}) "
+                        f"superan lo cargado en la línea #{lid} ({cargado_por_linea[lid]})."
+                    )
+                prod_id_for_line = next(cl.producto_id for cl in lineas_carga if cl.id == lid)
+                acum_por_producto[prod_id_for_line] = acum_por_producto.get(prod_id_for_line, Decimal("0.000")) + qty
+                if acum_por_producto[prod_id_for_line] > cargado_por_producto[prod_id_for_line]:
+                    raise WorkflowError(
+                        f"Las cantidades declaradas en cierre de ruta ({acum_por_producto[prod_id_for_line]}) "
+                        f"superan lo cargado en la ruta ({cargado_por_producto[prod_id_for_line]})."
+                    )
+            elif prod_id_raw not in (None, ""):
+                try:
+                    pid = int(prod_id_raw)
+                except (TypeError, ValueError) as exc:
+                    raise WorkflowError(f"producto_id inválido en '{campo}'.") from exc
+                if pid not in cargado_por_producto:
+                    if qty > 0:
+                        raise WorkflowError(
+                            f"El producto #{pid} declarado en '{campo}' no fue cargado en esta ruta."
+                        )
+                    continue
+                acum_por_producto[pid] = acum_por_producto.get(pid, Decimal("0.000")) + qty
+                if acum_por_producto[pid] > cargado_por_producto[pid]:
+                    raise WorkflowError(
+                        f"Las cantidades declaradas en cierre de ruta para el producto #{pid} "
+                        f"({acum_por_producto[pid]}) superan lo cargado en la ruta ({cargado_por_producto[pid]})."
+                    )
+
+            total_declarado += qty
+            if total_declarado > total_cargado:
+                raise WorkflowError(
+                    f"El total declarado en cierre de ruta ({total_declarado}) "
+                    f"supera el total cargado en la ruta ({total_cargado})."
+                )
+
+
 @transaction.atomic
 def finalizar_ruta_vendedor(
     *,
@@ -528,6 +609,8 @@ def finalizar_ruta_vendedor(
         raise WorkflowError("Esta carga está cancelada.")
     if carga.estado == EstadoCarga.REGRESO_PENDIENTE_CHEQUEO:
         return carga, False
+
+    validar_declaracion_regreso(carga, declaracion)
 
     estado_anterior = carga.estado
     carga.estado = EstadoCarga.REGRESO_PENDIENTE_CHEQUEO

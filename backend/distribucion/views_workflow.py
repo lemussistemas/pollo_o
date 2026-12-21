@@ -322,9 +322,9 @@ class CargaFinalizarRutaView(APIView):
 
         declaracion = {
             "observaciones": (request.data.get("observaciones") or "").strip(),
-            "inventario_restante": request.data.get("inventario_restante") or [],
-            "danados": request.data.get("danados") or [],
-            "perdidas": request.data.get("perdidas") or [],
+            "inventario_restante": request.data.get("inventario_restante") if "inventario_restante" in request.data else [],
+            "danados": request.data.get("danados") if "danados" in request.data else [],
+            "perdidas": request.data.get("perdidas") if "perdidas" in request.data else [],
             "emitida_local_en": request.data.get("emitida_local_en"),
         }
         try:

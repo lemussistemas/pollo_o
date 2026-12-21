@@ -371,17 +371,25 @@ def _resolver_devolucion_atomic(devolucion: DevolucionCliente, payload: dict, us
 
         if forma_reembolso == "efectivo" and devolucion.monto_devuelto > 0:
             turno = TurnoCaja.objects.select_for_update().filter(punto=factura.punto, estado=EstadoTurnoCaja.ABIERTA).first()
-            if turno is not None:
-                MovimientoCaja.objects.create(
-                    turno=turno,
-                    tipo="egreso",
-                    forma=FormaPago.EFECTIVO,
-                    monto=devolucion.monto_devuelto,
-                    factura=factura,
-                    referencia=devolucion.codigo,
-                    nota=f"Reembolso devolución {devolucion.codigo} ({factura.codigo})",
-                    creado_por=usuario,
+            if turno is None:
+                raise ValidationError(
+                    {
+                        "detail": (
+                            f"No hay una caja abierta en {factura.punto.name}. "
+                            "Abre un turno de caja antes de procesar un reembolso en efectivo."
+                        )
+                    }
                 )
+            MovimientoCaja.objects.create(
+                turno=turno,
+                tipo="egreso",
+                forma=FormaPago.EFECTIVO,
+                monto=devolucion.monto_devuelto,
+                factura=factura,
+                referencia=devolucion.codigo,
+                nota=f"Reembolso devolución {devolucion.codigo} ({factura.codigo})",
+                creado_por=usuario,
+            )
 
         tratamiento_contable = "nota_credito_y_perdida" if costo_perdida > 0 else "nota_credito"
 

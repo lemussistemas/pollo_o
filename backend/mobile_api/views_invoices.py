@@ -346,6 +346,12 @@ def procesar_factura_movil(payload, user):
     dispositivo_id = (payload.get("dispositivo_id") or "").strip()[:80]
     lleva_cai = bool(payload.get("lleva_cai", False))
     tipo_documento = (payload.get("tipo_documento") or ("FACTURA" if lleva_cai else "COMPROBANTE_INTERNO")).strip()[:20]
+    confirmar_venta_bajo_costo = bool(payload.get("confirmar_venta_bajo_costo", False))
+    motivo_venta_bajo_costo = (
+        payload.get("motivo_venta_bajo_costo")
+        or payload.get("motivo_bajo_costo")
+        or ""
+    ).strip()
 
     # 5. Resolve customer (optional: fallback to walk-in contado client on ruta_foranea if omitted)
     punto = PuntoVenta.objects.filter(code="ruta_foranea").first() or PuntoVenta.objects.first()
@@ -512,6 +518,7 @@ def procesar_factura_movil(payload, user):
             remaining = {cl.id: en_camion(cl)[2] for cl in carga_lineas}
 
             prepared_lines = []
+            ventas_bajo_costo = []
             total_bruto = Decimal("0.00")
             total_descuento = Decimal("0.00")
 
@@ -542,6 +549,15 @@ def procesar_factura_movil(payload, user):
                 if qty_deduct <= 0:
                     raise ValueError(f"Cantidad debe ser mayor que cero en línea {idx + 1}.")
 
+                subtotal_bruto_linea = _d2(qty_deduct * precio)
+                if descuento < 0:
+                    raise ValueError(f"El descuento no puede ser negativo en línea {idx + 1}.")
+                if descuento > subtotal_bruto_linea:
+                    raise ValueError(
+                        f"El descuento (L {descuento:.2f}) no puede superar el subtotal de la línea "
+                        f"(L {subtotal_bruto_linea:.2f}) en línea {idx + 1}."
+                    )
+
                 # Locate matching CargaLinea(s) in vehicle
                 candidates = []
                 if item.get("carga_linea_id") and int(item["carga_linea_id"]) in by_cl_id:
@@ -567,7 +583,14 @@ def procesar_factura_movil(payload, user):
                     cantidad=qty_deduct,
                     descuento_linea=descuento,
                     es_venta_vendedor=True,
+                    usuario=user,
+                    confirmar_venta_bajo_costo=confirmar_venta_bajo_costo,
+                    motivo_venta_bajo_costo=motivo_venta_bajo_costo,
                 )
+                if auditoria_precio.get("venta_bajo_costo_autorizada"):
+                    ventas_bajo_costo.append(
+                        (producto, auditoria_precio["precio_aplicado"], auditoria_precio["costo_referencia"])
+                    )
                 tasa = Decimal(producto.tasa_impuesto or 0).quantize(Decimal("0.01"))
                 importe_raw = item.get("importe")
                 if importe_raw not in (None, ""):
@@ -581,7 +604,7 @@ def procesar_factura_movil(payload, user):
                         base_linea = importe
                         imp_linea = Decimal("0.00")
                 else:
-                    base_linea = max(Decimal("0.00"), _d2(qty_deduct * precio - descuento))
+                    base_linea = subtotal_bruto_linea - descuento
                     imp_linea = _d2(base_linea * tasa / Decimal("100"))
                     importe = base_linea + imp_linea
 
@@ -767,6 +790,20 @@ def procesar_factura_movil(payload, user):
                     for pl in prepared_lines
                 ]
             )
+            for prod_bc, precio_ap, costo_ref_bc in ventas_bajo_costo:
+                registrar_auditoria(
+                    usuario=user,
+                    modulo="FACTURACION",
+                    accion="VENTA_BAJO_COSTO_AUTORIZADA",
+                    detalle=(
+                        f"Venta móvil bajo costo autorizada en {factura.codigo} ({cliente.nombre}): "
+                        f"{prod_bc.nombre} a L {precio_ap:.2f} (costo ref. L {costo_ref_bc:.2f}). "
+                        f"Motivo: {motivo_venta_bajo_costo}"
+                    ),
+                    referencia=doc_ref,
+                    monto=precio_ap,
+                    origen="ANDROID",
+                )
             registrar_auditoria(
                 usuario=user,
                 modulo="FACTURACION",
@@ -818,7 +855,15 @@ def procesar_factura_movil(payload, user):
             "reason": "conflicto_inventario",
         }
     except FacturaError as exc:
-        reason = "precio_bajo_minimo" if "precio mínimo" in exc.message.lower() else "cai_no_disponible"
+        msg_lower = exc.message.lower()
+        if "costo" in msg_lower:
+            reason = "venta_bajo_costo"
+        elif "descuento" in msg_lower:
+            reason = "descuento_invalido"
+        elif "precio mínimo" in msg_lower:
+            reason = "precio_bajo_minimo"
+        else:
+            reason = "cai_no_disponible"
         return {
             "uuid": str(uid),
             "status": "rejected",

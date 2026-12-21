@@ -1,6 +1,6 @@
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status
@@ -189,35 +189,49 @@ class TurnoCajaListCreateView(APIView):
 
         asegurar_cierre_automatico_al_dia(request.user)
 
-        with transaction.atomic():
-            if TurnoCaja.objects.select_for_update().filter(punto=punto, estado=EstadoTurnoCaja.ABIERTA).exists():
-                raise ValidationError({"detail": f"Ya existe una caja abierta en {punto.name}. Ciérrala antes de abrir un nuevo turno."})
-            turno = TurnoCaja.objects.create(
-                punto=punto,
-                usuario_apertura=request.user,
-                monto_inicial=monto_inicial,
-                desglose_inicial=desglose,
-                desglose_actual=dict(desglose),
-                estado=EstadoTurnoCaja.ABIERTA,
-                mantener_abierto_siguiente_dia=bool(request.data.get("mantener_abierto_siguiente_dia", False)),
-            )
-            registrar_trazabilidad(
-                usuario=request.user,
-                modulo="caja",
-                accion="apertura_caja",
-                referencia=f"CAJA-{turno.id}",
-                detalle=f"Apertura de caja en {punto.name} con fondo inicial de L {monto_inicial:.2f}.",
-                datos_nuevos={"turno_id": turno.id, "punto": punto.name, "monto_inicial": f"{monto_inicial:.2f}"},
-            )
-            registrar_auditoria(
-                usuario=request.user,
-                modulo="CAJA",
-                accion="CAJA_ABIERTA",
-                detalle=f"Apertura de caja en {punto.name} con fondo inicial L {monto_inicial:.2f}.",
-                referencia=f"CAJA-{turno.id}",
-                monto=monto_inicial,
-                origen="WEB",
-            )
+        try:
+            with transaction.atomic():
+                if TurnoCaja.objects.select_for_update().filter(punto=punto, estado=EstadoTurnoCaja.ABIERTA).exists():
+                    raise ValidationError({"detail": f"Ya existe una caja abierta en {punto.name}. Ciérrala antes de abrir un nuevo turno."})
+                if TurnoCaja.objects.select_for_update().filter(
+                    punto=punto, estado=EstadoTurnoCaja.CIERRE_AUTOMATICO_PENDIENTE
+                ).exists():
+                    raise ValidationError(
+                        {
+                            "detail": (
+                                f"Existe un turno con cierre automático pendiente de arqueo/conciliación en {punto.name}. "
+                                "Concílialo antes de abrir un nuevo turno."
+                            )
+                        }
+                    )
+                turno = TurnoCaja.objects.create(
+                    punto=punto,
+                    usuario_apertura=request.user,
+                    monto_inicial=monto_inicial,
+                    desglose_inicial=desglose,
+                    desglose_actual=dict(desglose),
+                    estado=EstadoTurnoCaja.ABIERTA,
+                    mantener_abierto_siguiente_dia=bool(request.data.get("mantener_abierto_siguiente_dia", False)),
+                )
+                registrar_trazabilidad(
+                    usuario=request.user,
+                    modulo="caja",
+                    accion="apertura_caja",
+                    referencia=f"CAJA-{turno.id}",
+                    detalle=f"Apertura de caja en {punto.name} con fondo inicial de L {monto_inicial:.2f}.",
+                    datos_nuevos={"turno_id": turno.id, "punto": punto.name, "monto_inicial": f"{monto_inicial:.2f}"},
+                )
+                registrar_auditoria(
+                    usuario=request.user,
+                    modulo="CAJA",
+                    accion="CAJA_ABIERTA",
+                    detalle=f"Apertura de caja en {punto.name} con fondo inicial L {monto_inicial:.2f}.",
+                    referencia=f"CAJA-{turno.id}",
+                    monto=monto_inicial,
+                    origen="WEB",
+                )
+        except IntegrityError as exc:
+            raise ValidationError({"detail": f"Ya existe una caja abierta en {punto.name}. Ciérrala antes de abrir un nuevo turno."}) from exc
 
         try:
             from libros.cierre_diario_views import asegurar_fotografia_apertura
@@ -257,9 +271,19 @@ class TurnoCajaEgresoView(APIView):
         )
 
         with transaction.atomic():
-            turno = get_object_or_404(TurnoCaja.objects.select_for_update(), pk=pk)
+            turno = get_object_or_404(TurnoCaja.objects.select_for_update().prefetch_related("movimientos"), pk=pk)
             if turno.estado != EstadoTurnoCaja.ABIERTA:
                 raise ValidationError({"detail": "Esta caja ya está cerrada."})
+            _ing_ef, _ing_tr, _egr_ef, efectivo_disponible = _totales_turno(turno)
+            if monto > efectivo_disponible:
+                raise ValidationError(
+                    {
+                        "monto": (
+                            f"El egreso (L {monto:.2f}) excede el efectivo disponible en el turno "
+                            f"(L {efectivo_disponible:.2f})."
+                        )
+                    }
+                )
             if desglose_salida:
                 turno.desglose_actual = aplicar_movimiento_desglose(turno.desglose_actual, salida=desglose_salida)
                 turno.save(update_fields=["desglose_actual"])

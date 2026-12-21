@@ -127,6 +127,19 @@ class CargaLiquidarView(APIView):
             if carga.estado == EstadoCarga.CERRADA:
                 raise ValidationError({"detail": "Esta carga ya está cerrada."})
 
+            liq_existente = LiquidacionRuta.objects.select_for_update().filter(carga=carga).first()
+            if liq_existente is not None and liq_existente.estado in ("pendiente_aprobacion", "aprobada"):
+                return Response(
+                    {
+                        "code": "LIQUIDACION_DUPLICADA",
+                        "detail": (
+                            f"Esta carga ya tiene una liquidación en estado '{liq_existente.estado}'. "
+                            "Solo se permite re-liquidar si la liquidación anterior fue rechazada."
+                        ),
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+
             retorno = getattr(carga, "retorno", None)
             if retorno is None:
                 if not isinstance(raw_lineas, list):
