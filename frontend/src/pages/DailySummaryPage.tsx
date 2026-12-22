@@ -4,6 +4,7 @@ import { Link, Navigate } from "react-router-dom"
 import { ApiError, api, downloadAuthorized } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { DENOMINACIONES, type DesgloseBilletes } from "../components/BillDenominationInputs.tsx"
+import { getLocalDateISO } from "../date.ts"
 import { ExportBar } from "../components/ExportBar.tsx"
 import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
 import { downloadExcel, downloadPdf, type Hoja } from "../export.ts"
@@ -14,11 +15,17 @@ type InventarioUbicacion = {
   nombre: string
   tipo_label: string
   inicio_dia: string
+  inicio_valor?: string
   entradas_compras: string
+  entradas_valor?: string
   ventas: string
+  ventas_valor?: string
   mermas: string
+  mermas_valor?: string
   traslados_ajustes: string
+  traslados_ajustes_valor?: string
   cierre_dia: string
+  cierre_valor?: string
 }
 
 type CajaResumenPunto = {
@@ -73,11 +80,17 @@ type CierreDiaPayload = {
     capturada_en: string | null
     global: {
       inicio_dia: string
+      inicio_valor?: string
       entradas_compras: string
+      entradas_valor?: string
       ventas: string
+      ventas_valor?: string
       mermas: string
+      mermas_valor?: string
       traslados_ajustes: string
+      traslados_ajustes_valor?: string
       cierre_dia: string
+      cierre_valor?: string
       compras_count: number
       compras_monto: string
     }
@@ -188,7 +201,7 @@ export function DailySummaryPage() {
   const canExecuteClose = roleCode === "admin" || roleCode === "gerencia" || roleCode === "contador"
   const canDownloadBackup = roleCode === "admin" || roleCode === "gerencia"
 
-  const [fecha, setFecha] = useState(() => new Date().toISOString().slice(0, 10))
+  const [fecha, setFecha] = useState(() => getLocalDateISO())
   const [data, setData] = useState<CierreDiaPayload | null>(null)
   const [loading, setLoading] = useState(false)
   const [capturing, setCapturing] = useState(false)
@@ -584,22 +597,37 @@ export function DailySummaryPage() {
               <div className="kpi-box">
                 <p className="kpi-label">Inicio del día</p>
                 <p className="kpi-value">{qty(inv.global.inicio_dia)}</p>
+                <p className="perm-help" style={{ margin: "0.2rem 0 0" }}>
+                  {money(inv.global.inicio_valor)}
+                </p>
               </div>
               <div className="kpi-box">
                 <p className="kpi-label">+ Entradas / Compras</p>
                 <p className="kpi-value" style={{ color: "#15803d" }}>+{qty(inv.global.entradas_compras)}</p>
+                <p className="perm-help" style={{ margin: "0.2rem 0 0" }}>
+                  +{money(inv.global.entradas_valor)}
+                </p>
               </div>
               <div className="kpi-box">
-                <p className="kpi-label">− Ventas</p>
+                <p className="kpi-label">− Ventas (costo)</p>
                 <p className="kpi-value" style={{ color: "#1b4f9c" }}>−{qty(inv.global.ventas)}</p>
+                <p className="perm-help" style={{ margin: "0.2rem 0 0" }}>
+                  −{money(inv.global.ventas_valor)}
+                </p>
               </div>
               <div className="kpi-box kpi-red">
                 <p className="kpi-label">− Mermas / Dañado</p>
                 <p className="kpi-value">−{qty(inv.global.mermas)}</p>
+                <p className="perm-help" style={{ margin: "0.2rem 0 0" }}>
+                  −{money(inv.global.mermas_valor)}
+                </p>
               </div>
               <div className="kpi-box kpi-gold">
                 <p className="kpi-label">= Existencias al cierre</p>
                 <p className="kpi-value">{qty(inv.global.cierre_dia)}</p>
+                <p className="perm-help" style={{ margin: "0.2rem 0 0", fontWeight: 600 }}>
+                  {money(inv.global.cierre_valor)}
+                </p>
               </div>
             </div>
 
@@ -629,13 +657,28 @@ export function DailySummaryPage() {
                           <strong>{u.nombre}</strong> <span className="code-mono">{u.codigo}</span>
                         </td>
                         <td>{u.tipo_label}</td>
-                        <td className="num">{qty(u.inicio_dia)}</td>
+                        <td className="num">
+                          <div>{qty(u.inicio_dia)}</div>
+                          {u.inicio_valor !== undefined ? (
+                            <div className="perm-help" style={{ margin: 0 }}>{money(u.inicio_valor)}</div>
+                          ) : null}
+                        </td>
                         <td className="num" style={{ color: "#15803d" }}>{qty(u.entradas_compras)}</td>
                         <td className="num">{qty(u.ventas)}</td>
-                        <td className="num" style={{ color: Number(u.mermas) > 0 ? "#b91c1c" : undefined }}>{qty(u.mermas)}</td>
+                        <td className="num" style={{ color: Number(u.mermas) > 0 ? "#b91c1c" : undefined }}>
+                          <div>{qty(u.mermas)}</div>
+                          {Number(u.mermas_valor || 0) > 0 ? (
+                            <div className="perm-help" style={{ margin: 0, color: "#b91c1c" }}>{money(u.mermas_valor)}</div>
+                          ) : null}
+                        </td>
                         <td className="num">{qty(u.traslados_ajustes)}</td>
                         <td className="num">
                           <strong>{qty(u.cierre_dia)}</strong>
+                          {u.cierre_valor !== undefined ? (
+                            <div className="perm-help" style={{ margin: 0 }}>
+                              <strong>{money(u.cierre_valor)}</strong>
+                            </div>
+                          ) : null}
                         </td>
                       </tr>
                     ))
@@ -667,6 +710,14 @@ export function DailySummaryPage() {
                 <p className="kpi-value">{money(fin.totales.ventas_contado)}</p>
               </div>
               <div className="kpi-box">
+                <p className="kpi-label">Ventas crédito</p>
+                <p className="kpi-value">{money(fin.totales.ventas_credito)}</p>
+              </div>
+              <div className="kpi-box">
+                <p className="kpi-label">Ventas totales</p>
+                <p className="kpi-value" style={{ color: "#1b4f9c" }}>{money(fin.totales.ventas_totales)}</p>
+              </div>
+              <div className="kpi-box">
                 <p className="kpi-label">Transferencias recibidas</p>
                 <p className="kpi-value">{money(fin.totales.transferencias_recibidas)}</p>
               </div>
@@ -679,7 +730,7 @@ export function DailySummaryPage() {
                 <p className="kpi-value">{money(fin.totales.egresos)}</p>
               </div>
               <div className="kpi-box kpi-gold">
-                <p className="kpi-label">Efectivo esperado cierre</p>
+                <p className="kpi-label">Efectivo final / esperado</p>
                 <p className="kpi-value">{money(fin.totales.efectivo_esperado)}</p>
               </div>
             </div>
@@ -692,6 +743,7 @@ export function DailySummaryPage() {
                     <SortableTh label="Estado" sortKey="estado" sortConfig={ptoSort} onSort={sortPto} />
                     <SortableTh label="Inicial" sortKey="efectivo_inicial" sortConfig={ptoSort} onSort={sortPto} align="right" />
                     <SortableTh label="Contado" sortKey="ventas_contado" sortConfig={ptoSort} onSort={sortPto} align="right" />
+                    <SortableTh label="Crédito" sortKey="ventas_credito" sortConfig={ptoSort} onSort={sortPto} align="right" />
                     <SortableTh label="Transfer." sortKey="transferencias_recibidas" sortConfig={ptoSort} onSort={sortPto} align="right" />
                     <SortableTh label="Cobros CxC" sortKey="cobros_cxc" sortConfig={ptoSort} onSort={sortPto} align="right" />
                     <SortableTh label="Egresos" sortKey="egresos" sortConfig={ptoSort} onSort={sortPto} align="right" />
@@ -726,6 +778,7 @@ export function DailySummaryPage() {
                       </td>
                       <td className="num">{money(p.efectivo_inicial)}</td>
                       <td className="num">{money(p.ventas_contado)}</td>
+                      <td className="num">{money(p.ventas_credito)}</td>
                       <td className="num">{money(p.transferencias_recibidas)}</td>
                       <td className="num">{money(p.cobros_cxc)}</td>
                       <td className="num">{money(p.egresos)}</td>

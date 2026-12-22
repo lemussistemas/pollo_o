@@ -3,6 +3,7 @@ import type { FormEvent } from "react"
 import { Navigate } from "react-router-dom"
 
 import { ApiError, api } from "../api.ts"
+import { getLocalDateISO } from "../date.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { Modal } from "../components/Modal.tsx"
 
@@ -195,7 +196,7 @@ export function ActivosFijosPage() {
   // Form Nuevo Activo
   const [actNombre, setActNombre] = useState("")
   const [actCategoria, setActCategoria] = useState("")
-  const [actFecha, setActFecha] = useState(today.toISOString().slice(0, 10))
+  const [actFecha, setActFecha] = useState(() => getLocalDateISO(today))
   const [actCosto, setActCosto] = useState("")
   const [actResidual, setActResidual] = useState("")
   const [actVidaMeses, setActVidaMeses] = useState("60")
@@ -214,7 +215,7 @@ export function ActivosFijosPage() {
 
   // Form Solicitud Baja
   const [bajaActivoId, setBajaActivoId] = useState("")
-  const [bajaFecha, setBajaFecha] = useState(today.toISOString().slice(0, 10))
+  const [bajaFecha, setBajaFecha] = useState(() => getLocalDateISO(today))
   const [bajaValorVenta, setBajaValorVenta] = useState("")
   const [bajaMotivo, setBajaMotivo] = useState("")
 
@@ -418,7 +419,7 @@ export function ActivosFijosPage() {
 
   const openBajaModalFor = (activoId?: number) => {
     if (activoId) setBajaActivoId(String(activoId))
-    setBajaFecha(today.toISOString().slice(0, 10))
+    setBajaFecha(getLocalDateISO())
     setBajaValorVenta("")
     setBajaMotivo("")
     setModalBajaOpen(true)

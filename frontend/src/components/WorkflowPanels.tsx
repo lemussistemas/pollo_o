@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react"
 import type { FormEvent } from "react"
 
 import { ApiError, api } from "../api.ts"
+import { getLocalDateISO } from "../date.ts"
 
 export type SolicitudLinea = {
   id: number
@@ -140,7 +141,7 @@ export function SolicitudesCargaPanel({ onUpdated }: { onUpdated: () => Promise<
   const [vehiculoId, setVehiculoId] = useState("")
   const [rutaSolicitada, setRutaSolicitada] = useState("olanchito")
   const [modalidad, setModalidad] = useState("ruta_comercial")
-  const [fechaSol, setFechaSol] = useState(() => new Date().toISOString().slice(0, 10))
+  const [fechaSol, setFechaSol] = useState(() => getLocalDateISO())
   const [observaciones, setObservaciones] = useState("")
   const [selProdId, setSelProdId] = useState("")
   const [selCant, setSelCant] = useState("")
@@ -639,7 +640,7 @@ export function EncargosGerenciaPanel({ onUpdated }: { onUpdated: () => Promise<
   const [vendedorId, setVendedorId] = useState("")
   const [vehiculoId, setVehiculoId] = useState("")
   const [rutaDestino, setRutaDestino] = useState("")
-  const [fechaPrevista, setFechaPrevista] = useState(() => new Date().toISOString().slice(0, 10))
+  const [fechaPrevista, setFechaPrevista] = useState(() => getLocalDateISO())
   const [instrucciones, setInstrucciones] = useState("")
   const [resultadoMap, setResultadoMap] = useState<Record<number, string>>({})
 

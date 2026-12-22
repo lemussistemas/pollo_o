@@ -295,6 +295,7 @@ class ClienteSerializer(serializers.ModelSerializer):
             "categoria_precio_label",
             "credito_habilitado",
             "limite_credito",
+            "dias_credito",
             "credito_autorizado_por",
             "credito_autorizado_en",
             "notas",
@@ -391,6 +392,7 @@ class ClienteWriteSerializer(serializers.ModelSerializer):
             "categoria_precio",
             "credito_habilitado",
             "limite_credito",
+            "dias_credito",
             "notas",
             "activo",
         )
@@ -403,6 +405,7 @@ class ClienteWriteSerializer(serializers.ModelSerializer):
             "direccion": {"required": False, "allow_blank": True},
             "notas": {"required": False, "allow_blank": True},
             "credito_habilitado": {"required": False},
+            "dias_credito": {"required": False, "min_value": 1},
             "activo": {"required": False},
             "latitud": {"required": False, "allow_null": True},
             "longitud": {"required": False, "allow_null": True},
@@ -463,9 +466,6 @@ class ClienteWriteSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({"zona": "La zona es obligatoria."})
             if not ruta:
                 raise serializers.ValidationError({"ruta": "La ruta es obligatoria."})
-        else:
-            if "telefono" in attrs and not telefono:
-                raise serializers.ValidationError({"telefono": "El número de teléfono es obligatorio."})
 
         latitud = attrs.get("latitud", instance.latitud if instance else None)
         longitud = attrs.get("longitud", instance.longitud if instance else None)

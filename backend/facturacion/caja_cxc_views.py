@@ -51,7 +51,13 @@ def _totales_turno(turno):
         Decimal("0.00"),
     )
     ing_transfer = sum(
-        (m.monto for m in movs if m.tipo in ("ingreso_venta", "abono_cxc") and m.forma == FormaPago.TRANSFERENCIA),
+        (
+            m.monto
+            for m in movs
+            if m.tipo in ("ingreso_venta", "abono_cxc")
+            and m.forma == FormaPago.TRANSFERENCIA
+            and (m.factura_id is None or m.factura.estado == EstadoFactura.VIGENTE)
+        ),
         Decimal("0.00"),
     )
     egresos_ef = sum((m.monto for m in movs if m.tipo == "egreso" and m.forma == FormaPago.EFECTIVO), Decimal("0.00"))
@@ -150,7 +156,7 @@ class TurnoCajaListCreateView(APIView):
 
         turnos = filtrar_queryset_por_punto_venta(
             TurnoCaja.objects.select_related("punto", "usuario_apertura", "usuario_cierre")
-            .prefetch_related("movimientos")
+            .prefetch_related("movimientos__factura")
             .order_by("-fecha_apertura", "-id"),
             request.user,
             "punto_id",

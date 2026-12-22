@@ -1204,6 +1204,63 @@ def _anular_atomic(factura, usuario, motivo, modo="anular"):
     factura.anulado_por = usuario
     factura.anulado_en = timezone.now()
     factura.save(update_fields=["estado", "motivo_anulacion", "anulado_por", "anulado_en"])
+
+    movs_efectivo = list(
+        MovimientoCaja.objects.select_for_update()
+        .select_related("turno")
+        .filter(
+            factura=factura,
+            forma=FormaPago.EFECTIVO,
+            tipo__in=("ingreso_venta", "abono_cxc"),
+        )
+        .order_by("id")
+    )
+    if movs_efectivo:
+        egresos_previos = (
+            MovimientoCaja.objects.filter(
+                factura=factura,
+                forma=FormaPago.EFECTIVO,
+                tipo="egreso",
+            ).aggregate(t=Sum("monto"))["t"]
+            or Decimal("0.00")
+        )
+        por_turno = {}
+        turnos_por_id = {}
+        for mc in movs_efectivo:
+            por_turno[mc.turno_id] = por_turno.get(mc.turno_id, Decimal("0.00")) + mc.monto
+            turnos_por_id[mc.turno_id] = mc.turno
+        remanente_egresos = egresos_previos
+        turno_abierto_punto = None
+        for turno_id_src, monto_ing in por_turno.items():
+            if remanente_egresos > 0:
+                cubierto = min(monto_ing, remanente_egresos)
+                monto_ing -= cubierto
+                remanente_egresos -= cubierto
+            if monto_ing <= 0:
+                continue
+            turno_src = turnos_por_id[turno_id_src]
+            if turno_src.estado == EstadoTurnoCaja.ABIERTA:
+                turno_destino = turno_src
+            else:
+                if turno_abierto_punto is None:
+                    turno_abierto_punto = (
+                        TurnoCaja.objects.select_for_update()
+                        .filter(punto=factura.punto, estado=EstadoTurnoCaja.ABIERTA)
+                        .first()
+                    )
+                turno_destino = turno_abierto_punto
+            if turno_destino is not None:
+                MovimientoCaja.objects.create(
+                    turno=turno_destino,
+                    tipo="egreso",
+                    forma=FormaPago.EFECTIVO,
+                    monto=monto_ing,
+                    factura=factura,
+                    referencia=f"ANUL-{factura.codigo}",
+                    nota=f"Reversión efectivo por anulación de {factura.codigo}: {motivo}"[:200],
+                    creado_por=usuario,
+                )
+
     contabilizar_anulacion_factura(factura, costo_revertido=costo_revertido, usuario=usuario)
     _marcar_cierre_revision(
         factura.fecha,

@@ -3,6 +3,7 @@ import type { FormEvent } from "react"
 import { Navigate } from "react-router-dom"
 
 import { ApiError, api } from "../api.ts"
+import { getLocalDateISO, getLocalMonthISO } from "../date.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { Modal } from "../components/Modal.tsx"
 import { downloadExcel, downloadPdf } from "../export.ts"
@@ -308,7 +309,7 @@ const EMPTY_EMPLEADO: EmpleadoDraft = {
   puesto: "",
   telefono: "",
   sueldo_base: "",
-  fecha_ingreso: new Date().toISOString().slice(0, 10),
+  fecha_ingreso: getLocalDateISO(),
   activo: true,
   notas: "",
 }
@@ -326,8 +327,8 @@ type VacacionDraft = {
 const EMPTY_VACACION: VacacionDraft = {
   id: null,
   empleado: "",
-  fecha_inicio: new Date().toISOString().slice(0, 10),
-  fecha_fin: new Date().toISOString().slice(0, 10),
+  fecha_inicio: getLocalDateISO(),
+  fecha_fin: getLocalDateISO(),
   dias_tomados: "1",
   estado: "programada",
   notas: "",
@@ -474,8 +475,8 @@ type NovedadDraft = {
 const EMPTY_NOVEDAD: NovedadDraft = {
   id: null,
   empleado: "",
-  fecha: new Date().toISOString().slice(0, 10),
-  periodo: new Date().toISOString().slice(0, 7),
+  fecha: getLocalDateISO(),
+  periodo: getLocalMonthISO(),
   tipo: "horas_extra_diurna",
   cantidad_horas: "",
   monto: "",
@@ -527,7 +528,7 @@ export function RrhhPage() {
 
   // Generación de planilla
   const firstOfMonth = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, "0")}-01`
-  const todayIso = hoy.toISOString().slice(0, 10)
+  const todayIso = getLocalDateISO(hoy)
   const [plaTipo, setPlaTipo] = useState<"quincenal" | "mensual">("quincenal")
   const [plaInicio, setPlaInicio] = useState(firstOfMonth)
   const [plaFin, setPlaFin] = useState(todayIso)

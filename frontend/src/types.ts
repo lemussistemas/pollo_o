@@ -108,6 +108,7 @@ export type Cliente = {
   categoria_precio_label?: string
   credito_habilitado: boolean
   limite_credito: string | null
+  dias_credito?: number
   credito_autorizado_por: { id: number; full_name: string } | null
   credito_autorizado_en: string | null
   notas: string

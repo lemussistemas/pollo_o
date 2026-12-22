@@ -109,6 +109,7 @@ export function ClientsPage() {
   const [notas, setNotas] = useState("")
   const [creditoHab, setCreditoHab] = useState(false)
   const [limiteCredito, setLimiteCredito] = useState("")
+  const [diasCredito, setDiasCredito] = useState("15")
   const [latitud, setLatitud] = useState("")
   const [longitud, setLongitud] = useState("")
   const [categoriaPrecio, setCategoriaPrecio] = useState("1")
@@ -265,6 +266,7 @@ export function ClientsPage() {
     setNotas("")
     setCreditoHab(false)
     setLimiteCredito("")
+    setDiasCredito("15")
     setLatitud("")
     setLongitud("")
     setCategoriaPrecio("1")
@@ -300,6 +302,7 @@ export function ClientsPage() {
     setNotas(c.notas || "")
     setCreditoHab(c.credito_habilitado)
     setLimiteCredito(c.limite_credito || "")
+    setDiasCredito(String(c.dias_credito ?? 15))
     setLatitud(c.latitud || "")
     setLongitud(c.longitud || "")
     setCategoriaPrecio(String(c.categoria_precio || 1))
@@ -457,6 +460,7 @@ export function ClientsPage() {
       if (canCredit) {
         payload.credito_habilitado = creditoHab
         payload.limite_credito = creditoHab && limiteCredito ? limiteCredito : null
+        payload.dias_credito = Number(diasCredito) > 0 ? Number(diasCredito) : 15
       }
       if (tieneEquipo) {
         if (equipoModo === "existente") {
@@ -734,13 +738,13 @@ export function ClientsPage() {
                     <input value={nombre} onChange={(e) => setNombre(e.target.value)} required />
                   </label>
                   <label>
-                    Teléfono * (obligatorio)
+                    {editing ? "Teléfono (opcional si no tiene)" : "Teléfono * (obligatorio)"}
                     <input
                       value={telefono}
                       onChange={(e) => setTelefono(e.target.value)}
                       onBlur={(e) => void checkDuplicatePhone(e.target.value)}
                       placeholder="Ej. 9988-7766"
-                      required
+                      required={!editing}
                     />
                   </label>
                   <label>
@@ -826,17 +830,31 @@ export function ClientsPage() {
                       Crédito autorizado por Gerencia
                     </label>
                     {creditoHab ? (
-                      <label>
-                        Límite de crédito (L)
-                        <input
-                          type="number"
-                          step="0.01"
-                          min="0.01"
-                          value={limiteCredito}
-                          onChange={(e) => setLimiteCredito(e.target.value)}
-                          required
-                        />
-                      </label>
+                      <>
+                        <label>
+                          Límite de crédito (L)
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0.01"
+                            value={limiteCredito}
+                            onChange={(e) => setLimiteCredito(e.target.value)}
+                            required
+                          />
+                        </label>
+                        <label>
+                          Días de crédito
+                          <input
+                            type="number"
+                            step="1"
+                            min="1"
+                            max="365"
+                            value={diasCredito}
+                            onChange={(e) => setDiasCredito(e.target.value)}
+                            required
+                          />
+                        </label>
+                      </>
                     ) : null}
                   </div>
                 ) : (

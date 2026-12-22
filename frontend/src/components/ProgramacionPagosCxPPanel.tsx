@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react"
 
 import { ApiError, api } from "../api.ts"
+import { getLocalDateISO } from "../date.ts"
 
 type CompraPendiente = {
   id: number
@@ -59,7 +60,7 @@ export function ProgramacionPagosCxPPanel({
   const [programaciones, setProgramaciones] = useState<ProgramacionItem[]>([])
   const [puedeAprobar, setPuedeAprobar] = useState(false)
   const [seleccion, setSeleccion] = useState<Record<number, { checked: boolean; monto: string }>>({})
-  const [fechaProg, setFechaProg] = useState(() => new Date().toISOString().slice(0, 10))
+  const [fechaProg, setFechaProg] = useState(() => getLocalDateISO())
   const [formaPago, setFormaPago] = useState("transferencia")
   const [banco, setBanco] = useState("atlantida")
   const [nota, setNota] = useState("")

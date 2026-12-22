@@ -19,6 +19,7 @@ import type {
   VehiculoMantenimientoResumen,
 } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import { getLocalDateISO } from "../date.ts"
 import { Modal } from "../components/Modal.tsx"
 import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
 import { TableFullscreenContainer } from "../components/TableFullscreenContainer.tsx"
@@ -32,7 +33,7 @@ function formatMoney(val: string | number | null | undefined): string {
 }
 
 function todayIso(): string {
-  return new Date().toISOString().slice(0, 10)
+  return getLocalDateISO()
 }
 
 type TabKey = "flota" | "ordenes" | "costos"

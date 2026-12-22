@@ -112,9 +112,27 @@ type AlertaPrecioBajoMinimo = {
   creado_en: string
 }
 
+type ResumenEjecutivoHoy = {
+  fecha: string
+  caja_inicial: string
+  caja_ingresos_efectivo: string
+  caja_egresos_efectivo: string
+  caja_final: string
+  ventas_contado: string
+  ventas_credito: string
+  ventas_totales: string
+  inventario_inicial_unidades: string
+  inventario_inicial_valor: string
+  inventario_actual_unidades: string
+  inventario_actual_valor: string
+  mermas_unidades: string
+  mermas_valor: string
+}
+
 type OperacionVivoPayload = {
   timestamp: string
   inicio_dia?: SnapshotInicioDia | null
+  resumen_ejecutivo_hoy?: ResumenEjecutivoHoy | null
   ganancia_bruta_acumulada?: string
   alertas_operativas?: AlertaOperativa[]
   alertas_stock_minimo?: AlertaStockMinimo[]
@@ -353,6 +371,71 @@ export function LiveOperationsPage() {
 
       {/* Inicio del Día (KPIs ejecutivos) */}
       <InicioDelDiaCards inicioDia={operacion?.inicio_dia} />
+
+      {/* Resumen compacto Caja + Inventario del día (Inicio -> Actual/Final) */}
+      {operacion?.resumen_ejecutivo_hoy ? (
+        <section className="panel stack" style={{ gap: "0.75rem", marginBottom: "1rem" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", gap: "0.5rem" }}>
+            <h2 style={{ margin: 0, fontSize: "1.05rem" }}>Resumen del Día · Dinero e Inventario (Inicio → Actual / Cierre)</h2>
+            <span className="perm-help" style={{ margin: 0 }}>
+              Jornada {operacion.resumen_ejecutivo_hoy.fecha}
+            </span>
+          </div>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+              gap: "0.85rem",
+            }}
+          >
+            <div style={{ padding: "0.85rem 1rem", borderRadius: 10, border: "1px solid #e2e8f0", background: "#f8fafc" }}>
+              <div style={{ fontSize: "0.8rem", color: "#475569", fontWeight: 600 }}>Caja del día (Inicial → Final)</div>
+              <div style={{ fontSize: "1.25rem", fontWeight: 700, color: "#0f172a", marginTop: "0.25rem" }}>
+                L {Number(operacion.resumen_ejecutivo_hoy.caja_inicial).toLocaleString("es-HN", { minimumFractionDigits: 2 })} →{" "}
+                L {Number(operacion.resumen_ejecutivo_hoy.caja_final).toLocaleString("es-HN", { minimumFractionDigits: 2 })}
+              </div>
+              <div style={{ fontSize: "0.8rem", color: "#64748b", marginTop: "0.25rem" }}>
+                Ingresos ef.: L {Number(operacion.resumen_ejecutivo_hoy.caja_ingresos_efectivo).toLocaleString("es-HN", { minimumFractionDigits: 2 })} ·
+                Egresos: L {Number(operacion.resumen_ejecutivo_hoy.caja_egresos_efectivo).toLocaleString("es-HN", { minimumFractionDigits: 2 })}
+              </div>
+            </div>
+
+            <div style={{ padding: "0.85rem 1rem", borderRadius: 10, border: "1px solid #e2e8f0", background: "#f8fafc" }}>
+              <div style={{ fontSize: "0.8rem", color: "#475569", fontWeight: 600 }}>Inventario (Inicial → Actual)</div>
+              <div style={{ fontSize: "1.1rem", fontWeight: 700, color: "#0f172a", marginTop: "0.25rem" }}>
+                L {Number(operacion.resumen_ejecutivo_hoy.inventario_inicial_valor).toLocaleString("es-HN", { minimumFractionDigits: 2 })} →{" "}
+                L {Number(operacion.resumen_ejecutivo_hoy.inventario_actual_valor).toLocaleString("es-HN", { minimumFractionDigits: 2 })}
+              </div>
+              <div style={{ fontSize: "0.8rem", color: "#64748b", marginTop: "0.25rem" }}>
+                {Number(operacion.resumen_ejecutivo_hoy.inventario_inicial_unidades).toLocaleString("es-HN", { maximumFractionDigits: 2 })} u →{" "}
+                {Number(operacion.resumen_ejecutivo_hoy.inventario_actual_unidades).toLocaleString("es-HN", { maximumFractionDigits: 2 })} u
+              </div>
+            </div>
+
+            <div style={{ padding: "0.85rem 1rem", borderRadius: 10, border: "1px solid #e2e8f0", background: "#f8fafc" }}>
+              <div style={{ fontSize: "0.8rem", color: "#475569", fontWeight: 600 }}>Ventas del día (Contado + Crédito)</div>
+              <div style={{ fontSize: "1.25rem", fontWeight: 700, color: "#1b4f9c", marginTop: "0.25rem" }}>
+                L {Number(operacion.resumen_ejecutivo_hoy.ventas_totales).toLocaleString("es-HN", { minimumFractionDigits: 2 })}
+              </div>
+              <div style={{ fontSize: "0.8rem", color: "#64748b", marginTop: "0.25rem" }}>
+                Contado: L {Number(operacion.resumen_ejecutivo_hoy.ventas_contado).toLocaleString("es-HN", { minimumFractionDigits: 2 })} ·
+                Crédito: L {Number(operacion.resumen_ejecutivo_hoy.ventas_credito).toLocaleString("es-HN", { minimumFractionDigits: 2 })}
+              </div>
+            </div>
+
+            <div style={{ padding: "0.85rem 1rem", borderRadius: 10, border: "1px solid rgba(220, 38, 38, 0.2)", background: "rgba(220, 38, 38, 0.04)" }}>
+              <div style={{ fontSize: "0.8rem", color: "#991b1b", fontWeight: 600 }}>Mermas y Ganancia Bruta Hoy</div>
+              <div style={{ fontSize: "1.1rem", fontWeight: 700, color: "#15803d", marginTop: "0.25rem" }}>
+                Ganancia: L {Number(operacion.ganancia_bruta_acumulada || 0).toLocaleString("es-HN", { minimumFractionDigits: 2 })}
+              </div>
+              <div style={{ fontSize: "0.8rem", color: "#991b1b", marginTop: "0.25rem" }}>
+                Mermas: {Number(operacion.resumen_ejecutivo_hoy.mermas_unidades).toLocaleString("es-HN", { maximumFractionDigits: 2 })} u (L{" "}
+                {Number(operacion.resumen_ejecutivo_hoy.mermas_valor).toLocaleString("es-HN", { minimumFractionDigits: 2 })})
+              </div>
+            </div>
+          </div>
+        </section>
+      ) : null}
 
       {/* CENTRO DE ALERTAS Y BLOQUEOS OPERATIVOS */}
       <section className="panel stack" style={{ gap: "0.75rem", marginBottom: "1rem" }}>

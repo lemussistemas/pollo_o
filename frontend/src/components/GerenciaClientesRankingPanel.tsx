@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
 import { ApiError, api } from "../api.ts"
+import { getLocalDateISO } from "../date.ts"
 import { downloadExcel } from "../export.ts"
 import { formatLempiras } from "./GerenciaResumenEjecutivo.tsx"
 import { Modal } from "./Modal.tsx"
@@ -193,7 +194,7 @@ export function GerenciaClientesRankingPanel() {
       ]),
     ]
     void downloadExcel(
-      `ranking-clientes-${new Date().toISOString().slice(0, 10)}.xlsx`,
+      `ranking-clientes-${getLocalDateISO()}.xlsx`,
       [
         {
           nombre: "Ranking Clientes",
@@ -252,7 +253,7 @@ export function GerenciaClientesRankingPanel() {
     const url = URL.createObjectURL(blob)
     const a = document.createElement("a")
     a.href = url
-    a.download = `ranking-clientes-${new Date().toISOString().slice(0, 10)}.csv`
+    a.download = `ranking-clientes-${getLocalDateISO()}.csv`
     document.body.appendChild(a)
     a.click()
     a.remove()

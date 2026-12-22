@@ -3,6 +3,7 @@ import type { FormEvent } from "react"
 import { Link, Navigate, useSearchParams } from "react-router-dom"
 
 import { ApiError, api } from "../api.ts"
+import { getLocalDateISO } from "../date.ts"
 import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
 import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
 import { useAuth } from "../auth/useAuth.ts"
@@ -198,7 +199,7 @@ export function DispatchPage() {
   // Origen unificado: "ub-<id>" (Bodega Principal / Cuarto Frío) o "veh-<id>" (Camión)
   const [origenSel, setOrigenSel] = useState("")
   const [vehiculoId, setVehiculoId] = useState("")
-  const [fecha, setFecha] = useState(() => new Date().toISOString().slice(0, 10))
+  const [fecha, setFecha] = useState(() => getLocalDateISO())
 
   const [puntoId, setPuntoId] = useState(() => searchParams.get("punto") || "")
   const [lineaId, setLineaId] = useState("")

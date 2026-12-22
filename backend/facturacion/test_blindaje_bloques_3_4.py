@@ -564,3 +564,72 @@ class BlindajeFacturacionYCajaTests(TestCase):
             format="json",
         )
         self.assertEqual(r_open_ok.status_code, 201, r_open_ok.content)
+
+    def test_b4_anular_factura_contado_revierte_efectivo_esperado_en_caja(self):
+        desp_linea = self._crear_despacho_pdv()
+        ger = self._login("gerencia")
+
+        # 1. Abrir turno con L 2,000.00
+        r_open = ger.post(
+            "/api/caja/turnos/",
+            {"punto_id": self.punto.id, "monto_inicial": "2000.00"},
+            format="json",
+        )
+        self.assertEqual(r_open.status_code, 201, r_open.content)
+        turno_id = r_open.data["turno"]["id"]
+
+        # 2. Emitir 2 facturas de contado en efectivo (L 120.00 y L 180.00) -> Esperado L 2,300.00
+        r_f1 = ger.post(
+            "/api/facturacion/facturas/",
+            {
+                "punto_id": self.punto.id,
+                "cliente_id": self.cliente_pdv.id,
+                "lineas": [{"despacho_linea_id": desp_linea.id, "cantidad": "2.000", "precio_unitario": "60.00"}],
+                "pagos": [{"forma": "efectivo", "monto": "120.00"}],
+            },
+            format="json",
+        )
+        self.assertEqual(r_f1.status_code, 201, r_f1.content)
+        f1_id = r_f1.data["factura_id"]
+
+        r_f2 = ger.post(
+            "/api/facturacion/facturas/",
+            {
+                "punto_id": self.punto.id,
+                "cliente_id": self.cliente_pdv.id,
+                "lineas": [{"despacho_linea_id": desp_linea.id, "cantidad": "3.000", "precio_unitario": "60.00"}],
+                "pagos": [{"forma": "efectivo", "monto": "180.00"}],
+            },
+            format="json",
+        )
+        self.assertEqual(r_f2.status_code, 201, r_f2.content)
+
+        r_caja_mid = ger.get("/api/caja/turnos/")
+        turno_mid = next(t for t in r_caja_mid.data["turnos"] if t["id"] == turno_id)
+        self.assertEqual(turno_mid["efectivo_esperado"], "2300.00")
+
+        # 3. Anular la segunda factura (L 180.00) -> debe crear egreso y bajar efectivo_esperado a L 2,120.00
+        f2_id = r_f2.data["factura_id"]
+        r_anul = ger.post(
+            f"/api/facturacion/facturas/{f2_id}/anular/",
+            {"motivo": "Error en pedido del cliente en mostrador"},
+            format="json",
+        )
+        self.assertEqual(r_anul.status_code, 200, r_anul.content)
+
+        r_caja_after = ger.get("/api/caja/turnos/")
+        turno_after = next(t for t in r_caja_after.data["turnos"] if t["id"] == turno_id)
+        self.assertEqual(turno_after["ingresos_efectivo"], "300.00")
+        self.assertEqual(turno_after["egresos_efectivo"], "180.00")
+        self.assertEqual(turno_after["efectivo_esperado"], "2120.00")
+        self.assertTrue(
+            MovimientoCaja.objects.filter(
+                turno_id=turno_id,
+                factura_id=f2_id,
+                tipo="egreso",
+                forma=FormaPago.EFECTIVO,
+                monto=Decimal("180.00"),
+            ).exists()
+        )
+        # Factura 1 sigue vigente y su cobro permanece en caja
+        self.assertEqual(Factura.objects.get(pk=f1_id).estado, "vigente")

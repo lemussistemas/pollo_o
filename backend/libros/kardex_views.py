@@ -139,26 +139,45 @@ class KardexValorizadoListView(APIView):
         rows = list(qs[:500])
         serialized = [_serializar_fila(r, por_ubicacion) for r in rows]
 
-        ultima = rows[-1] if rows else None
         producto_sel = None
         if filtros["producto_id"]:
             producto_sel = Producto.objects.filter(pk=filtros["producto_id"]).first()
-
-        saldo_final_cant = (
-            (ultima.saldo_ubicacion_cantidad if por_ubicacion else ultima.saldo_cantidad)
-            if ultima is not None
-            else zero3
-        )
-        saldo_final_cpp = (
-            ultima.saldo_costo_promedio
-            if ultima is not None
-            else (producto_sel.costo_promedio if producto_sel is not None else Decimal("0.0000"))
-        )
-        saldo_final_val = (
-            (ultima.saldo_ubicacion_valor if por_ubicacion else ultima.saldo_valor_total)
-            if ultima is not None
-            else zero2
-        )
+            ultima = qs.last()
+            saldo_final_cant = (
+                (ultima.saldo_ubicacion_cantidad if por_ubicacion else ultima.saldo_cantidad)
+                if ultima is not None
+                else zero3
+            )
+            saldo_final_cpp = (
+                ultima.saldo_costo_promedio
+                if ultima is not None
+                else (producto_sel.costo_promedio if producto_sel is not None else Decimal("0.0000"))
+            )
+            saldo_final_val = (
+                (ultima.saldo_ubicacion_valor if por_ubicacion else ultima.saldo_valor_total)
+                if ultima is not None
+                else zero2
+            )
+        else:
+            ultimos_por_producto = {}
+            for row_vals in qs.values(
+                "producto_id",
+                "saldo_cantidad",
+                "saldo_valor_total",
+                "saldo_ubicacion_cantidad",
+                "saldo_ubicacion_valor",
+            ):
+                ultimos_por_producto[row_vals["producto_id"]] = row_vals
+            saldo_final_cant = zero3
+            saldo_final_val = zero2
+            for rv in ultimos_por_producto.values():
+                saldo_final_cant += rv["saldo_ubicacion_cantidad"] if por_ubicacion else rv["saldo_cantidad"]
+                saldo_final_val += rv["saldo_ubicacion_valor"] if por_ubicacion else rv["saldo_valor_total"]
+            saldo_final_cpp = (
+                (saldo_final_val / saldo_final_cant).quantize(Decimal("0.0001"))
+                if saldo_final_cant > 0
+                else Decimal("0.0000")
+            )
 
         productos = [
             {

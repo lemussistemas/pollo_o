@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { ChangeEvent, FormEvent } from "react"
 
 import { ApiError, api } from "../api.ts"
+import { getLocalDateISO } from "../date.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
 import { VouchersBancosPanel } from "../components/VouchersBancosPanel.tsx"
@@ -176,7 +177,7 @@ export function PurchasesPage() {
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [provId, setProvId] = useState("")
   const [numFactura, setNumFactura] = useState("")
-  const [fechaCompra, setFechaCompra] = useState(() => new Date().toISOString().slice(0, 10))
+  const [fechaCompra, setFechaCompra] = useState(() => getLocalDateISO())
   const [condicion, setCondicion] = useState("credito")
   const [ubicacionId, setUbicacionId] = useState("")
   const [cestasFacturadas, setCestasFacturadas] = useState("0")

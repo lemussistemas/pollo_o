@@ -14,6 +14,7 @@ import type {
 } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { Modal } from "../components/Modal.tsx"
+import { getLocalDateISO, getLocalMonthISO } from "../date.ts"
 import { downloadExcel } from "../export.ts"
 import { formatMoneyBlur, sanitizeMoneyInput } from "../money.ts"
 
@@ -51,7 +52,7 @@ export function RentabilidadPage() {
     isAdminGerenciaContador || can("reportes.finanzas") || can("contabilidad.libros")
 
   const today = new Date()
-  const defaultMes = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`
+  const defaultMes = getLocalMonthISO(today)
 
   const [tab, setTab] = useState<TabKey>("producto")
   const [mes, setMes] = useState(defaultMes)
@@ -69,7 +70,7 @@ export function RentabilidadPage() {
 
   // Modal nuevo gasto directo de ruta
   const [gastoModalOpen, setGastoModalOpen] = useState(false)
-  const [gastoFecha, setGastoFecha] = useState(today.toISOString().slice(0, 10))
+  const [gastoFecha, setGastoFecha] = useState(() => getLocalDateISO(today))
   const [gastoTipo, setGastoTipo] = useState("combustible")
   const [gastoMonto, setGastoMonto] = useState("")
   const [gastoVehiculo, setGastoVehiculo] = useState("")

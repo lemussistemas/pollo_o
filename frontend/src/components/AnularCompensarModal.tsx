@@ -1,4 +1,5 @@
 import { useState } from "react"
+import { getLocalDateISO } from "../date.ts"
 
 export type AnularCompensarPayload = {
   accion: "compensar" | "anular" | "eliminar"
@@ -32,7 +33,7 @@ export function AnularCompensarModal({
 
   if (!open) return null
 
-  const hoy = new Date().toISOString().slice(0, 10)
+  const hoy = getLocalDateISO()
   const esFechaPasada = facturaFecha.slice(0, 10) < hoy
 
   async function handleSubmit(e: React.FormEvent) {

@@ -10,6 +10,7 @@ import {
   type EmisorFiscalSAR,
 } from "../api.ts"
 import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
+import { getLocalDateISO } from "../date.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { SearchableSelect } from "../components/SearchableSelect.tsx"
 import {
@@ -200,7 +201,7 @@ export function InvoicesPage() {
   const [clienteId, setClienteId] = useState("")
   const [searchAllClients, setSearchAllClients] = useState(false)
   const [allClients, setAllClients] = useState<ClienteOpt[]>([])
-  const [fecha, setFecha] = useState(() => new Date().toISOString().slice(0, 10))
+  const [fecha, setFecha] = useState(() => getLocalDateISO())
   const [dia, setDia] = useState<DiaPayload | null>(null)
   const [prodSearch, setProdSearch] = useState("")
   const [qtys, setQtys] = useState<Record<string, string>>({})

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react"
 
 import { ApiError, api } from "../api.ts"
+import { getLocalDateISO } from "../date.ts"
 
 type FacturaResumen = {
   id: number
@@ -115,7 +116,7 @@ export function DevolucionClientePanel({
   }, [cargar])
 
   const facturaSel = facturasVigentes.find((f) => String(f.id) === facturaId) ?? null
-  const hoyStr = new Date().toISOString().slice(0, 10)
+  const hoyStr = getLocalDateISO()
   const esDiaDif = Boolean(facturaSel && facturaSel.fecha !== hoyStr)
 
   async function onCrearSolicitud(e: React.FormEvent) {

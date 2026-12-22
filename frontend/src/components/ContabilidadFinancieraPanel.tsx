@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react"
 import type { FormEvent } from "react"
 
 import { ApiError, api } from "../api.ts"
+import { getLocalDateISO } from "../date.ts"
 import { downloadExcel, downloadPdf, type Hoja } from "../export.ts"
 import { ExportBar } from "./ExportBar.tsx"
 import { Modal } from "./Modal.tsx"
@@ -71,7 +72,7 @@ export function ContabilidadFinancieraPanel({
   mode: FinanzasMode
   razonSocial?: string
 }) {
-  const hoy = new Date().toISOString().slice(0, 10)
+  const hoy = getLocalDateISO()
   const inicioMes = `${hoy.slice(0, 8)}01`
 
   const [desde, setDesde] = useState(inicioMes)

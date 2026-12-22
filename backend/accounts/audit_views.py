@@ -483,10 +483,90 @@ class OperacionVivoView(APIView):
         snapshot_hoy = capturar_snapshot_inventario_diario(today)
         metricas_hoy = calcular_metricas_ganancia_dia(today)
 
+        from datetime import datetime, time as dt_time
+        from decimal import Decimal
+        from bodega.models import Existencia, Movimiento, TipoMovimiento
+        from facturacion.caja_cxc_views import _totales_turno
+        from facturacion.models import EstadoFactura, Factura
+        from libros.models import InstantaneaAperturaDiaria
+
+        tz = timezone.get_current_timezone()
+        inicio_dt = timezone.make_aware(datetime.combine(today, dt_time.min), tz)
+        fin_dt = timezone.make_aware(datetime.combine(today, dt_time.max), tz)
+
+        turnos_hoy = list(
+            TurnoCaja.objects.filter(fecha_apertura__range=(inicio_dt, fin_dt))
+            .prefetch_related("movimientos__factura")
+            .order_by("fecha_apertura", "id")
+        )
+        ids_turnos = {t.id for t in turnos_hoy}
+        for t_open in open_turnos.values():
+            if t_open.id not in ids_turnos:
+                turnos_hoy.append(t_open)
+
+        caja_inicial = sum((t.monto_inicial for t in turnos_hoy), Decimal("0.00"))
+        caja_actual_esperado = Decimal("0.00")
+        caja_ingresos_ef = Decimal("0.00")
+        caja_egresos_ef = Decimal("0.00")
+        for t in turnos_hoy:
+            ing_ef, _ing_tr, egr_ef, esp_ef = _totales_turno(t)
+            caja_ingresos_ef += ing_ef
+            caja_egresos_ef += egr_ef
+            if t.estado == EstadoTurnoCaja.ABIERTA:
+                caja_actual_esperado += esp_ef
+            elif t.efectivo_contado is not None:
+                caja_actual_esperado += t.efectivo_contado
+            else:
+                caja_actual_esperado += t.efectivo_esperado
+
+        facturas_hoy = list(Factura.objects.filter(fecha=today, estado=EstadoFactura.VIGENTE))
+        ventas_contado_hoy = sum((f.total_documento for f in facturas_hoy if f.condicion == "contado"), Decimal("0.00"))
+        ventas_credito_hoy = sum((f.total_documento for f in facturas_hoy if f.condicion == "credito"), Decimal("0.00"))
+
+        inv_actual_cant = Decimal("0.000")
+        inv_actual_val = Decimal("0.00")
+        for ex in Existencia.objects.filter(cantidad__gt=0).select_related("producto"):
+            qty = ex.cantidad or Decimal("0.000")
+            cu = ex.costo_unitario or ex.producto.costo_ultimo or Decimal("0.00")
+            inv_actual_cant += qty
+            inv_actual_val += (qty * cu).quantize(Decimal("0.01"))
+
+        snap_apertura = InstantaneaAperturaDiaria.objects.filter(fecha=today).first()
+        if snap_apertura and isinstance(snap_apertura.inventario_global, dict):
+            inv_ini_cant = Decimal(str(snap_apertura.inventario_global.get("cantidad_total", "0.000")))
+            inv_ini_val = Decimal(str(snap_apertura.inventario_global.get("valor_total", "0.00")))
+        else:
+            inv_ini_cant = snapshot_hoy.total_unidades_iniciales
+            inv_ini_val = snapshot_hoy.costo_total_inventario
+
+        mermas_hoy_movs = list(
+            Movimiento.objects.filter(tipo=TipoMovimiento.SALIDA_DANADO, creado_en__range=(inicio_dt, fin_dt))
+        )
+        mermas_hoy_cant = sum((abs(m.cantidad) for m in mermas_hoy_movs), Decimal("0.000"))
+        mermas_hoy_val = sum((m.costo_total for m in mermas_hoy_movs), Decimal("0.00"))
+
+        resumen_ejecutivo_hoy = {
+            "fecha": today.isoformat(),
+            "caja_inicial": f"{caja_inicial:.2f}",
+            "caja_ingresos_efectivo": f"{caja_ingresos_ef:.2f}",
+            "caja_egresos_efectivo": f"{caja_egresos_ef:.2f}",
+            "caja_final": f"{caja_actual_esperado:.2f}",
+            "ventas_contado": f"{ventas_contado_hoy:.2f}",
+            "ventas_credito": f"{ventas_credito_hoy:.2f}",
+            "ventas_totales": f"{(ventas_contado_hoy + ventas_credito_hoy):.2f}",
+            "inventario_inicial_unidades": f"{inv_ini_cant:.3f}",
+            "inventario_inicial_valor": f"{inv_ini_val:.2f}",
+            "inventario_actual_unidades": f"{inv_actual_cant:.3f}",
+            "inventario_actual_valor": f"{inv_actual_val:.2f}",
+            "mermas_unidades": f"{mermas_hoy_cant:.3f}",
+            "mermas_valor": f"{mermas_hoy_val:.2f}",
+        }
+
         return Response(
             {
                 "timestamp": now.isoformat(),
                 "inicio_dia": serializar_snapshot_inventario(snapshot_hoy),
+                "resumen_ejecutivo_hoy": resumen_ejecutivo_hoy,
                 "ganancia_bruta_acumulada": f"{metricas_hoy['ganancia_bruta']:.2f}",
                 "resumen_dia": {
                     "fecha": today.isoformat(),

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react"
 import type { FormEvent } from "react"
 
 import { ApiError, api } from "../api.ts"
+import { getLocalDateISO } from "../date.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { BANCOS_HONDURAS } from "../constants/bancos.ts"
 import { formatMoneyBlur, sanitizeMoneyInput } from "../money.ts"
@@ -103,7 +104,7 @@ export function CajaChicaPanel() {
 
   // Modal egreso
   const [egresoFondo, setEgresoFondo] = useState<FondoCajaChica | null>(null)
-  const [egresoFecha, setEgresoFecha] = useState(() => new Date().toISOString().slice(0, 10))
+  const [egresoFecha, setEgresoFecha] = useState(() => getLocalDateISO())
   const [egresoConcepto, setEgresoConcepto] = useState("")
   const [egresoMonto, setEgresoMonto] = useState("")
   const [egresoComprobante, setEgresoComprobante] = useState("")

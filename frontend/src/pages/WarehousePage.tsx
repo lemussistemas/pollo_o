@@ -3,6 +3,7 @@ import type { FormEvent } from "react"
 import { Navigate } from "react-router-dom"
 
 import { api, resolveError } from "../api.ts"
+import { getLocalDateISO } from "../date.ts"
 import { ConteoFisicoPanel } from "../components/ConteoFisicoPanel.tsx"
 import { ErrorAlert } from "../components/ErrorAlert.tsx"
 import type { ErrorAlertValue } from "../components/ErrorAlert.tsx"
@@ -208,7 +209,7 @@ export function WarehousePage() {
 
   // Manifiesto Bodega Seca
   const [manNumero, setManNumero] = useState("")
-  const [manFecha, setManFecha] = useState(() => new Date().toISOString().slice(0, 10))
+  const [manFecha, setManFecha] = useState(() => getLocalDateISO())
   const [manProveedor, setManProveedor] = useState("")
   const [manNota, setManNota] = useState("")
   const [manLineas, setManLineas] = useState<{ producto_id: string; cantidad: string; costo_unitario: string; lote: string }[]>([

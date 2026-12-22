@@ -176,29 +176,46 @@ def _construir_bloque_inventario(dia, snapshot):
     bodega_principal = next((u for u in ubicaciones if u.tipo == "bodega_principal"), ubicaciones[0] if ubicaciones else None)
 
     snap_map = {}
+    snap_val_map = {}
     if snapshot and isinstance(snapshot.inventario_global, dict):
         for row in snapshot.inventario_global.get("por_ubicacion", []):
             snap_map[row.get("ubicacion_id")] = Decimal(str(row.get("cantidad", "0")))
+            snap_val_map[row.get("ubicacion_id")] = Decimal(str(row.get("valor", "0")))
 
     actual_map = {}
-    for row in Existencia.objects.values("ubicacion_id").annotate(total=Sum("cantidad")):
-        actual_map[row["ubicacion_id"]] = row["total"] or Decimal("0.000")
+    actual_val_map = {}
+    for ex in Existencia.objects.select_related("producto").all():
+        qty = ex.cantidad or Decimal("0.000")
+        costo = ex.costo_unitario or ex.producto.costo_ultimo or Decimal("0.00")
+        val = (qty * costo).quantize(Decimal("0.01"))
+        actual_map[ex.ubicacion_id] = actual_map.get(ex.ubicacion_id, Decimal("0.000")) + qty
+        actual_val_map[ex.ubicacion_id] = actual_val_map.get(ex.ubicacion_id, Decimal("0.00")) + val
 
     entradas_map = {}
+    entradas_val_map = {}
     mermas_map = {}
+    mermas_val_map = {}
     otros_map = {}
+    otros_val_map = {}
 
-    for mov in Movimiento.objects.filter(creado_en__range=(inicio_dt, fin_dt)).select_related("ubicacion"):
+    for mov in Movimiento.objects.filter(creado_en__range=(inicio_dt, fin_dt)).select_related("ubicacion", "producto"):
         uid = mov.ubicacion_id or (bodega_principal.id if bodega_principal else None)
         qty = mov.cantidad or Decimal("0.000")
+        costo_u = mov.costo_unitario or mov.producto.costo_referencia or Decimal("0.00")
+        val = mov.costo_total if mov.costo_total else (abs(qty) * costo_u).quantize(Decimal("0.01"))
         if mov.tipo == TipoMovimiento.INGRESO:
             entradas_map[uid] = entradas_map.get(uid, Decimal("0.000")) + abs(qty)
+            entradas_val_map[uid] = entradas_val_map.get(uid, Decimal("0.00")) + val
         elif mov.tipo == TipoMovimiento.SALIDA_DANADO:
             mermas_map[uid] = mermas_map.get(uid, Decimal("0.000")) + abs(qty)
+            mermas_val_map[uid] = mermas_val_map.get(uid, Decimal("0.00")) + val
         else:
+            signed_val = val if qty >= 0 else -val
             otros_map[uid] = otros_map.get(uid, Decimal("0.000")) + qty
+            otros_val_map[uid] = otros_val_map.get(uid, Decimal("0.00")) + signed_val
 
     ventas_map = {}
+    ventas_val_map = {}
     fact_lineas = FacturaLinea.objects.filter(
         factura__fecha=dia,
         factura__estado=EstadoFactura.VIGENTE,
@@ -209,36 +226,71 @@ def _construir_bloque_inventario(dia, snapshot):
         else:
             uid = ub_by_punto.get(fl.factura.punto_id) or (bodega_principal.id if bodega_principal else None)
         ventas_map[uid] = ventas_map.get(uid, Decimal("0.000")) + (fl.cantidad or Decimal("0.000"))
+        ventas_val_map[uid] = ventas_val_map.get(uid, Decimal("0.00")) + (fl.costo_total or Decimal("0.00"))
+
+    from facturacion.models import EstadoNota, NotaCreditoLinea
+
+    for ncl in NotaCreditoLinea.objects.filter(
+        nota__fecha=dia,
+        nota__estado=EstadoNota.VIGENTE,
+    ).select_related("factura_linea__factura", "factura_linea__existencia_pos"):
+        fl = ncl.factura_linea
+        if fl.existencia_pos_id and fl.existencia_pos.ubicacion_id:
+            uid = fl.existencia_pos.ubicacion_id
+        else:
+            uid = ub_by_punto.get(fl.factura.punto_id) or (bodega_principal.id if bodega_principal else None)
+        ventas_map[uid] = max(Decimal("0.000"), ventas_map.get(uid, Decimal("0.000")) - (ncl.cantidad or Decimal("0.000")))
+        ventas_val_map[uid] = max(Decimal("0.00"), ventas_val_map.get(uid, Decimal("0.00")) - (ncl.costo_total or Decimal("0.00")))
 
     filas = []
     tot_inicio = Decimal("0.000")
+    tot_inicio_val = Decimal("0.00")
     tot_entradas = Decimal("0.000")
+    tot_entradas_val = Decimal("0.00")
     tot_ventas = Decimal("0.000")
+    tot_ventas_val = Decimal("0.00")
     tot_mermas = Decimal("0.000")
+    tot_mermas_val = Decimal("0.00")
     tot_otros = Decimal("0.000")
+    tot_otros_val = Decimal("0.00")
     tot_cierre = Decimal("0.000")
+    tot_cierre_val = Decimal("0.00")
 
     es_hoy = dia == timezone.localdate()
 
     for ub in ubicaciones:
         ent = entradas_map.get(ub.id, Decimal("0.000"))
+        ent_val = entradas_val_map.get(ub.id, Decimal("0.00"))
         vta = ventas_map.get(ub.id, Decimal("0.000"))
+        vta_val = ventas_val_map.get(ub.id, Decimal("0.00"))
         mer = mermas_map.get(ub.id, Decimal("0.000"))
+        mer_val = mermas_val_map.get(ub.id, Decimal("0.00"))
         otr = otros_map.get(ub.id, Decimal("0.000"))
+        otr_val = otros_val_map.get(ub.id, Decimal("0.00"))
         cierre = actual_map.get(ub.id, Decimal("0.000"))
+        cierre_val = actual_val_map.get(ub.id, Decimal("0.00"))
         if ub.id in snap_map:
             inicio = snap_map[ub.id]
+            inicio_val = snap_val_map.get(ub.id, Decimal("0.00"))
             if not es_hoy:
                 cierre = inicio + ent - vta - mer + otr
+                cierre_val = max(Decimal("0.00"), inicio_val + ent_val - vta_val - mer_val + otr_val)
         else:
             inicio = max(Decimal("0.000"), cierre - ent + vta + mer - otr)
+            inicio_val = max(Decimal("0.00"), cierre_val - ent_val + vta_val + mer_val - otr_val)
 
         tot_inicio += inicio
+        tot_inicio_val += inicio_val
         tot_entradas += ent
+        tot_entradas_val += ent_val
         tot_ventas += vta
+        tot_ventas_val += vta_val
         tot_mermas += mer
+        tot_mermas_val += mer_val
         tot_otros += otr
+        tot_otros_val += otr_val
         tot_cierre += cierre
+        tot_cierre_val += cierre_val
 
         filas.append(
             {
@@ -247,11 +299,17 @@ def _construir_bloque_inventario(dia, snapshot):
                 "nombre": ub.nombre,
                 "tipo_label": ub.get_tipo_display(),
                 "inicio_dia": f"{inicio:.3f}",
+                "inicio_valor": f"{inicio_val:.2f}",
                 "entradas_compras": f"{ent:.3f}",
+                "entradas_valor": f"{ent_val:.2f}",
                 "ventas": f"{vta:.3f}",
+                "ventas_valor": f"{vta_val:.2f}",
                 "mermas": f"{mer:.3f}",
+                "mermas_valor": f"{mer_val:.2f}",
                 "traslados_ajustes": f"{otr:.3f}",
+                "traslados_ajustes_valor": f"{otr_val:.2f}",
                 "cierre_dia": f"{cierre:.3f}",
+                "cierre_valor": f"{cierre_val:.2f}",
             }
         )
 
@@ -263,11 +321,17 @@ def _construir_bloque_inventario(dia, snapshot):
         "capturada_en": snapshot.capturada_en.isoformat() if snapshot else None,
         "global": {
             "inicio_dia": f"{tot_inicio:.3f}",
+            "inicio_valor": f"{tot_inicio_val:.2f}",
             "entradas_compras": f"{tot_entradas:.3f}",
+            "entradas_valor": f"{tot_entradas_val:.2f}",
             "ventas": f"{tot_ventas:.3f}",
+            "ventas_valor": f"{tot_ventas_val:.2f}",
             "mermas": f"{tot_mermas:.3f}",
+            "mermas_valor": f"{tot_mermas_val:.2f}",
             "traslados_ajustes": f"{tot_otros:.3f}",
+            "traslados_ajustes_valor": f"{tot_otros_val:.2f}",
             "cierre_dia": f"{tot_cierre:.3f}",
+            "cierre_valor": f"{tot_cierre_val:.2f}",
             "compras_count": compras_dia.count(),
             "compras_monto": f"{monto_compras:.2f}",
         },
