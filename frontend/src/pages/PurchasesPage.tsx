@@ -172,7 +172,7 @@ export function PurchasesPage() {
   const [compraError, setCompraError] = useState("")
   const provRef = useRef<HTMLButtonElement>(null)
   const numFacturaRef = useRef<HTMLInputElement>(null)
-  const prodRef = useRef<HTMLSelectElement>(null)
+  const prodRef = useRef<HTMLButtonElement>(null)
   const cantRef = useRef<HTMLInputElement>(null)
   const costoRef = useRef<HTMLInputElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -313,6 +313,9 @@ export function PurchasesPage() {
     setSelCosto("")
     setSelLote("")
     setSelVence("")
+    window.setTimeout(() => {
+      prodRef.current?.focus()
+    }, 0)
   }
 
   function assignCatalogProductToLine(idx: number, prodIdStr: string) {
@@ -1316,6 +1319,7 @@ export function PurchasesPage() {
                     <label>
                       Producto
                       <SearchableSelect
+                        ref={prodRef}
                         value={selProd}
                         onChange={(val) => {
                           setSelProd(val)
@@ -1342,6 +1346,7 @@ export function PurchasesPage() {
                         autoComplete="off"
                         value={selCant}
                         onChange={setSelCant}
+                        onEnter={addLinea}
                         placeholder="0"
                       />
                     </label>
@@ -1381,6 +1386,12 @@ export function PurchasesPage() {
                         value={selCosto}
                         onChange={(e) => setSelCosto(sanitizeMoneyInput(e.target.value, 4))}
                         onBlur={() => setSelCosto((v) => formatMoneyBlur(v, 4))}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault()
+                            addLinea()
+                          }
+                        }}
                         placeholder="0.00"
                       />
                     </label>

@@ -623,11 +623,11 @@ export function ProductsPage() {
                 </label>
               </div>
 
-              {/* Sección 2: Clasificación y Fiscal */}
+              {/* Sección 2: Clasificación, Bodega y Fiscal */}
               <div
                 style={{
                   display: "grid",
-                  gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
                   gap: "0.75rem",
                 }}
               >
@@ -654,6 +654,20 @@ export function ProductsPage() {
                   </select>
                 </label>
                 <label>
+                  Bodega asignada
+                  <select
+                    value={form.bodega_asignada_id}
+                    onChange={(e) => setForm({ ...form, bodega_asignada_id: e.target.value })}
+                  >
+                    <option value="">Sin asignar (general)</option>
+                    {(opciones?.bodegas ?? []).map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.nombre}{b.tipo === "bodega_seca" ? " (Solo Pollolandia)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
                   Impuesto (ISV) *
                   <select
                     value={form.tipo_impuesto}
@@ -667,11 +681,11 @@ export function ProductsPage() {
                 </label>
               </div>
 
-              {/* Sección 3: Precios y Costo */}
+              {/* Sección 3: Costo y Precio Base */}
               <div
                 style={{
                   display: "grid",
-                  gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
                   gap: "0.75rem",
                   padding: "0.75rem",
                   background: "#f8fafc",
@@ -702,41 +716,182 @@ export function ProductsPage() {
                   />
                   <span className="perm-help">Precio normal de lista.</span>
                 </label>
-                <label>
-                  Margen mín. ganancia (%)
-                  <SmartNumberInput
-                    decimals={2}
-                    min={0}
-                    max={500}
-                    value={form.margen_minimo_porcentaje}
-                    onChange={(val) => setForm({ ...form, margen_minimo_porcentaje: val })}
-                    placeholder="0.00"
-                  />
-                  <span className="perm-help">Piso protegido sobre costo.</span>
-                </label>
-                <label>
-                  Precio mínimo manual (L)
-                  <SmartNumberInput
-                    decimals={2}
-                    min={0}
-                    value={form.precio_minimo}
-                    onChange={(val) => setForm({ ...form, precio_minimo: val })}
-                    placeholder="Automático"
-                  />
-                  <span className="perm-help">Vacío = cálculo automático.</span>
-                </label>
-                <label>
-                  Precio mínimo de ganancia (L)
-                  <SmartNumberInput
-                    decimals={2}
-                    min={0}
-                    value={form.precio_minimo_ganancia}
-                    onChange={(val) => setForm({ ...form, precio_minimo_ganancia: val })}
-                    placeholder="Costo + margen mín."
-                  />
-                  <span className="perm-help">Dispara alerta a Gerencia si se vende por debajo.</span>
-                </label>
               </div>
+
+              {/* Opciones avanzadas y pisos de precio */}
+              <details
+                key={editing ? `prod-adv-${editing.id}` : "prod-adv-new"}
+                style={{
+                  border: "1px solid var(--line)",
+                  borderRadius: 8,
+                  padding: "0.75rem",
+                  background: "#f8fafc",
+                }}
+              >
+                <summary style={{ cursor: "pointer", fontWeight: 600 }}>
+                  Opciones avanzadas y pisos de precio
+                </summary>
+                <div className="stack" style={{ marginTop: "0.75rem", gap: "0.75rem" }}>
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))",
+                      gap: "0.75rem",
+                    }}
+                  >
+                    <label>
+                      Margen mín. ganancia (%)
+                      <SmartNumberInput
+                        decimals={2}
+                        min={0}
+                        max={500}
+                        value={form.margen_minimo_porcentaje}
+                        onChange={(val) => setForm({ ...form, margen_minimo_porcentaje: val })}
+                        placeholder="0.00"
+                      />
+                      <span className="perm-help">Piso protegido sobre costo.</span>
+                    </label>
+                    <label>
+                      Precio mínimo manual (L)
+                      <SmartNumberInput
+                        decimals={2}
+                        min={0}
+                        value={form.precio_minimo}
+                        onChange={(val) => setForm({ ...form, precio_minimo: val })}
+                        placeholder="Automático"
+                      />
+                      <span className="perm-help">Vacío = cálculo automático.</span>
+                    </label>
+                    <label>
+                      Precio mínimo de ganancia (L)
+                      <SmartNumberInput
+                        decimals={2}
+                        min={0}
+                        value={form.precio_minimo_ganancia}
+                        onChange={(val) => setForm({ ...form, precio_minimo_ganancia: val })}
+                        placeholder="Costo + margen mín."
+                      />
+                      <span className="perm-help">Dispara alerta a Gerencia si se vende por debajo.</span>
+                    </label>
+                  </div>
+
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))",
+                      gap: "0.75rem",
+                    }}
+                  >
+                    <label>
+                      Stock mínimo
+                      <SmartNumberInput
+                        decimals={2}
+                        min={0}
+                        value={form.stock_minimo}
+                        onChange={(val) => setForm({ ...form, stock_minimo: val, minima: val })}
+                        placeholder="0.00"
+                      />
+                    </label>
+                    <label>
+                      Stock máximo (opcional)
+                      <SmartNumberInput
+                        decimals={2}
+                        min={0}
+                        value={form.stock_maximo}
+                        onChange={(val) => setForm({ ...form, stock_maximo: val })}
+                        placeholder="Opcional"
+                      />
+                    </label>
+                    <label>
+                      Departamento
+                      <input
+                        value={form.departamento}
+                        onChange={(e) => setForm({ ...form, departamento: e.target.value })}
+                        placeholder="Opcional"
+                      />
+                    </label>
+                    <label>
+                      Marca
+                      <input
+                        value={form.marca}
+                        onChange={(e) => setForm({ ...form, marca: e.target.value })}
+                        placeholder="Ej. Pollo Rey, Toledo"
+                      />
+                    </label>
+                  </div>
+
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(165px, 1fr))",
+                      gap: "0.5rem 0.75rem",
+                      padding: "0.5rem 0.75rem",
+                      background: "#fff",
+                      borderRadius: 8,
+                      border: "1px solid var(--line)",
+                    }}
+                  >
+                    <label className="checkbox-inline" style={{ margin: 0 }}>
+                      <input
+                        type="checkbox"
+                        checked={form.activo}
+                        onChange={(e) => setForm({ ...form, activo: e.target.checked })}
+                      />
+                      Activo
+                    </label>
+                    <label className="checkbox-inline" style={{ margin: 0 }}>
+                      <input
+                        type="checkbox"
+                        checked={form.usa_decimales}
+                        onChange={(e) => setForm({ ...form, usa_decimales: e.target.checked })}
+                      />
+                      Usa decimales
+                    </label>
+                    <label className="checkbox-inline" style={{ margin: 0 }}>
+                      <input
+                        type="checkbox"
+                        checked={form.controla_lote}
+                        onChange={(e) => setForm({ ...form, controla_lote: e.target.checked })}
+                      />
+                      Controla lote/vence
+                    </label>
+                    <label className="checkbox-inline" style={{ margin: 0 }}>
+                      <input
+                        type="checkbox"
+                        checked={form.es_servicio}
+                        onChange={(e) => setForm({ ...form, es_servicio: e.target.checked })}
+                      />
+                      Servicio
+                    </label>
+                    <label className="checkbox-inline" style={{ margin: 0 }}>
+                      <input
+                        type="checkbox"
+                        checked={form.es_especial}
+                        onChange={(e) => setForm({ ...form, es_especial: e.target.checked })}
+                      />
+                      Especial
+                    </label>
+                    <label className="checkbox-inline" style={{ margin: 0 }}>
+                      <input
+                        type="checkbox"
+                        checked={form.requiere_revision}
+                        onChange={(e) => setForm({ ...form, requiere_revision: e.target.checked })}
+                      />
+                      Requiere revisión
+                    </label>
+                  </div>
+
+                  {form.requiere_revision ? (
+                    <label>
+                      Motivo de revisión
+                      <input
+                        value={form.motivo_revision}
+                        onChange={(e) => setForm({ ...form, motivo_revision: e.target.value })}
+                      />
+                    </label>
+                  ) : null}
+                </div>
+              </details>
 
               {(() => {
                 const costoNum = Number(form.costo_ultimo) || 0
@@ -771,138 +926,6 @@ export function ProductsPage() {
                   </div>
                 )
               })()}
-
-              {/* Sección 4: Inventario y Marca */}
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
-                  gap: "0.75rem",
-                }}
-              >
-                <label>
-                  Bodega asignada
-                  <select
-                    value={form.bodega_asignada_id}
-                    onChange={(e) => setForm({ ...form, bodega_asignada_id: e.target.value })}
-                  >
-                    <option value="">Sin asignar (general)</option>
-                    {(opciones?.bodegas ?? []).map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.nombre}{b.tipo === "bodega_seca" ? " (Solo Pollolandia)" : ""}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  Stock mínimo
-                  <SmartNumberInput
-                    decimals={2}
-                    min={0}
-                    value={form.stock_minimo}
-                    onChange={(val) => setForm({ ...form, stock_minimo: val, minima: val })}
-                    placeholder="0.00"
-                  />
-                </label>
-                <label>
-                  Stock máximo (opcional)
-                  <SmartNumberInput
-                    decimals={2}
-                    min={0}
-                    value={form.stock_maximo}
-                    onChange={(val) => setForm({ ...form, stock_maximo: val })}
-                    placeholder="Opcional"
-                  />
-                </label>
-                <label>
-                  Departamento
-                  <input
-                    value={form.departamento}
-                    onChange={(e) => setForm({ ...form, departamento: e.target.value })}
-                    placeholder="Opcional"
-                  />
-                </label>
-                <label>
-                  Marca
-                  <input
-                    value={form.marca}
-                    onChange={(e) => setForm({ ...form, marca: e.target.value })}
-                    placeholder="Ej. Pollo Rey, Toledo"
-                  />
-                </label>
-              </div>
-
-              {/* Sección 5: Banderas */}
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "repeat(auto-fit, minmax(165px, 1fr))",
-                  gap: "0.5rem 0.75rem",
-                  padding: "0.5rem 0.75rem",
-                  background: "#f8fafc",
-                  borderRadius: 8,
-                  border: "1px solid var(--line)",
-                }}
-              >
-                <label className="checkbox-inline" style={{ margin: 0 }}>
-                  <input
-                    type="checkbox"
-                    checked={form.activo}
-                    onChange={(e) => setForm({ ...form, activo: e.target.checked })}
-                  />
-                  Activo
-                </label>
-                <label className="checkbox-inline" style={{ margin: 0 }}>
-                  <input
-                    type="checkbox"
-                    checked={form.usa_decimales}
-                    onChange={(e) => setForm({ ...form, usa_decimales: e.target.checked })}
-                  />
-                  Usa decimales
-                </label>
-                <label className="checkbox-inline" style={{ margin: 0 }}>
-                  <input
-                    type="checkbox"
-                    checked={form.controla_lote}
-                    onChange={(e) => setForm({ ...form, controla_lote: e.target.checked })}
-                  />
-                  Controla lote/vence
-                </label>
-                <label className="checkbox-inline" style={{ margin: 0 }}>
-                  <input
-                    type="checkbox"
-                    checked={form.es_servicio}
-                    onChange={(e) => setForm({ ...form, es_servicio: e.target.checked })}
-                  />
-                  Servicio
-                </label>
-                <label className="checkbox-inline" style={{ margin: 0 }}>
-                  <input
-                    type="checkbox"
-                    checked={form.es_especial}
-                    onChange={(e) => setForm({ ...form, es_especial: e.target.checked })}
-                  />
-                  Especial
-                </label>
-                <label className="checkbox-inline" style={{ margin: 0 }}>
-                  <input
-                    type="checkbox"
-                    checked={form.requiere_revision}
-                    onChange={(e) => setForm({ ...form, requiere_revision: e.target.checked })}
-                  />
-                  Requiere revisión
-                </label>
-              </div>
-
-                {form.requiere_revision ? (
-                  <label>
-                    Motivo de revisión
-                    <input
-                      value={form.motivo_revision}
-                      onChange={(e) => setForm({ ...form, motivo_revision: e.target.value })}
-                    />
-                  </label>
-                ) : null}
 
                 {(() => {
                   const base = Number(form.precio_base) || 0
@@ -1331,7 +1354,7 @@ export function ProductsPage() {
                 <tbody>
                   {sortedProducts.map((prod, idx) => (
                     <tr key={prod.id}>
-                      <td className="muted">{(page - 1) * 50 + idx + 1}</td>
+                      <td className="muted">{(page - 1) * 25 + idx + 1}</td>
                       <td className="code-mono">
                         {prod.codigo ? prod.codigo : <span className="badge-pill badge-muted">Sin código</span>}
                       </td>

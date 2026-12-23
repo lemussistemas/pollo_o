@@ -1345,6 +1345,12 @@ export function InvoicesPage() {
                                 value={qtys[itemKey] ?? ""}
                                 placeholder="0"
                                 onChange={(val) => setQtys({ ...qtys, [itemKey]: val })}
+                                onEnter={() => {
+                                  if (hasCliente && canOperate && (hasProductos || Number(qtys[itemKey] || "0") > 0)) {
+                                    setError("")
+                                    setShowCheckout(true)
+                                  }
+                                }}
                               />
                             </td>
                             <td className="num">{money(base)}</td>
@@ -1454,7 +1460,7 @@ export function InvoicesPage() {
                     setShowCheckout(true)
                   }}
                 >
-                  Cobrar y Emitir Factura
+                  Cobrar y Emitir Factura (Enter)
                 </button>
               </div>
             </section>

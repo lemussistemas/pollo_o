@@ -472,6 +472,8 @@ export function ClientsPage() {
     setError(null)
     setWarning("")
     setSuccess("")
+    const selectedFormPunto = opciones?.puntos.find((p) => String(p.id) === puntoId)
+    const isSalaVentasForm = selectedFormPunto?.code === "sala_de_ventas"
     if (!nombre.trim()) {
       setError("Ingresa el nombre del cliente.")
       return
@@ -480,11 +482,11 @@ export function ClientsPage() {
       setError("Ingresa el teléfono del cliente (obligatorio para clientes nuevos).")
       return
     }
-    if (!zona) {
+    if (!isSalaVentasForm && !zona) {
       setError("Selecciona la zona del cliente.")
       return
     }
-    if (!ruta) {
+    if (!isSalaVentasForm && !ruta) {
       setError("Selecciona la ruta del cliente.")
       return
     }
@@ -507,8 +509,8 @@ export function ClientsPage() {
       const payload: Record<string, unknown> = {
         nombre: nombre.trim(),
         telefono: telefono.trim(),
-        zona,
-        ruta,
+        zona: isSalaVentasForm ? "" : zona,
+        ruta: isSalaVentasForm ? "" : ruta,
         punto_id: Number(puntoId),
         direccion: direccion.trim(),
         rtn: rtn.trim(),
@@ -820,28 +822,6 @@ export function ClientsPage() {
                     />
                   </label>
                   <label>
-                    Zona *
-                    <select value={zona} onChange={(e) => setZona(e.target.value)} required>
-                      <option value="">Selecciona zona…</option>
-                      {opciones?.zonas.map((z) => (
-                        <option key={z.code} value={z.code}>
-                          {z.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    Ruta *
-                    <select value={ruta} onChange={(e) => setRuta(e.target.value)} required>
-                      <option value="">Selecciona ruta…</option>
-                      {opciones?.rutas.map((r) => (
-                        <option key={r.code} value={r.code}>
-                          {r.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
                     Punto de venta *
                     <select value={puntoId} onChange={(e) => setPuntoId(e.target.value)} required>
                       {opciones?.puntos.map((p) => (
@@ -851,6 +831,32 @@ export function ClientsPage() {
                       ))}
                     </select>
                   </label>
+                  {opciones?.puntos.find((p) => String(p.id) === puntoId)?.code !== "sala_de_ventas" ? (
+                    <>
+                      <label>
+                        Zona *
+                        <select value={zona} onChange={(e) => setZona(e.target.value)} required>
+                          <option value="">Selecciona zona…</option>
+                          {opciones?.zonas.map((z) => (
+                            <option key={z.code} value={z.code}>
+                              {z.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label>
+                        Ruta *
+                        <select value={ruta} onChange={(e) => setRuta(e.target.value)} required>
+                          <option value="">Selecciona ruta…</option>
+                          {opciones?.rutas.map((r) => (
+                            <option key={r.code} value={r.code}>
+                              {r.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </>
+                  ) : null}
                   <label>
                     Dirección / referencia (opcional)
                     <input
@@ -929,9 +935,24 @@ export function ClientsPage() {
                     ) : null}
                   </div>
                 ) : (
-                  <p className="perm-help">
-                    Para habilitar crédito a este cliente, envía una solicitud desde la pestaña "Solicitudes de crédito" para aprobación de Gerencia.
-                  </p>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.75rem", flexWrap: "wrap" }}>
+                    <p className="perm-help" style={{ margin: 0 }}>
+                      Para habilitar crédito a este cliente, envía una solicitud para aprobación de Gerencia.
+                    </p>
+                    {editing && !editing.credito_habilitado && editing.punto.code !== "ruta_foranea" ? (
+                      <button
+                        type="button"
+                        className="button button-secondary"
+                        onClick={() => {
+                          setReqClienteId(String(editing.id))
+                          setShowForm(false)
+                          setTab("creditos")
+                        }}
+                      >
+                        Solicitar crédito para este cliente
+                      </button>
+                    ) : null}
+                  </div>
                 )}
 
                 <div className="filter-grid">
@@ -946,49 +967,14 @@ export function ClientsPage() {
                     </select>
                   </label>
                   <label>
-                    Latitud (GPS opcional)
-                    <SmartNumberInput
-                      decimals={6}
-                      allowNegative
-                      value={latitud}
-                      onChange={setLatitud}
-                      placeholder="Ej. 15.481000"
-                    />
-                  </label>
-                  <label>
-                    Longitud (GPS opcional)
-                    <SmartNumberInput
-                      decimals={6}
-                      allowNegative
-                      value={longitud}
-                      onChange={setLongitud}
-                      placeholder="Ej. -86.570000"
-                    />
+                    Notas
+                    <input value={notas} onChange={(e) => setNotas(e.target.value)} placeholder="Observaciones opcionales" />
                   </label>
                 </div>
-                <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
-                  <button
-                    type="button"
-                    className="button button-quiet"
-                    onClick={usarMiUbicacion}
-                    disabled={gpsLoading}
-                  >
-                    {gpsLoading ? "Obteniendo GPS…" : "Usar mi ubicación"}
-                  </button>
-                  {latitud && longitud ? (
-                    <span className="muted" style={{ fontSize: "0.82rem" }}>
-                      Coordenadas listas: {latitud}, {longitud}
-                    </span>
-                  ) : null}
-                  {gpsError ? <span className="error" style={{ fontSize: "0.82rem" }}>{gpsError}</span> : null}
-                </div>
 
-                <label>
-                  Notas
-                  <input value={notas} onChange={(e) => setNotas(e.target.value)} placeholder="Observaciones opcionales" />
-                </label>
-
-                <div
+                <details
+                  key={editing ? `cli-extra-${editing.id}` : "cli-extra-new"}
+                  open={Boolean(editing && ((latitud && longitud) || (editing.equipos_asignados?.length ?? 0) > 0))}
                   style={{
                     border: "1px solid var(--line)",
                     borderRadius: "10px",
@@ -996,6 +982,57 @@ export function ClientsPage() {
                     background: "#f8fafc",
                   }}
                 >
+                  <summary style={{ cursor: "pointer", fontWeight: 600 }}>
+                    Ubicación GPS y equipo (opcional)
+                  </summary>
+                  <div className="stack" style={{ marginTop: "0.75rem" }}>
+                    <div className="filter-grid">
+                      <label>
+                        Latitud (GPS opcional)
+                        <SmartNumberInput
+                          decimals={6}
+                          allowNegative
+                          value={latitud}
+                          onChange={setLatitud}
+                          placeholder="Ej. 15.481000"
+                        />
+                      </label>
+                      <label>
+                        Longitud (GPS opcional)
+                        <SmartNumberInput
+                          decimals={6}
+                          allowNegative
+                          value={longitud}
+                          onChange={setLongitud}
+                          placeholder="Ej. -86.570000"
+                        />
+                      </label>
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className="button button-quiet"
+                        onClick={usarMiUbicacion}
+                        disabled={gpsLoading}
+                      >
+                        {gpsLoading ? "Obteniendo GPS…" : "Usar mi ubicación"}
+                      </button>
+                      {latitud && longitud ? (
+                        <span className="muted" style={{ fontSize: "0.82rem" }}>
+                          Coordenadas listas: {latitud}, {longitud}
+                        </span>
+                      ) : null}
+                      {gpsError ? <span className="error" style={{ fontSize: "0.82rem" }}>{gpsError}</span> : null}
+                    </div>
+
+                    <div
+                      style={{
+                        border: "1px solid var(--line)",
+                        borderRadius: "10px",
+                        padding: "0.75rem 1rem",
+                        background: "#fff",
+                      }}
+                    >
                   {editing && editing.equipos_asignados && editing.equipos_asignados.length > 0 ? (
                     <div style={{ marginBottom: "0.65rem" }}>
                       <strong style={{ fontSize: "0.9rem" }}>
@@ -1165,6 +1202,8 @@ export function ClientsPage() {
                     </div>
                   ) : null}
                 </div>
+                  </div>
+                </details>
 
                 <div className="actions">
                   <button type="submit" className="button" disabled={saving}>
@@ -1435,7 +1474,10 @@ export function ClientsPage() {
                       </td>
                       <td>
                         {c.credito_habilitado ? (
-                          <span className="badge-pill badge-ok">L {Number(c.limite_credito || 0).toLocaleString("es-HN")}</span>
+                          <div>
+                            <span className="badge-pill badge-ok">L {Number(c.limite_credito || 0).toLocaleString("es-HN")}</span>
+                            <div className="perm-help">{c.dias_credito ?? 15} días</div>
+                          </div>
                         ) : (
                           <span className="badge-pill badge-muted">Contado</span>
                         )}
