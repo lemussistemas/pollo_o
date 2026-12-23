@@ -1282,7 +1282,7 @@ export function PurchasesPage() {
                     </select>
                   </label>
                   <label>
-                    Cestas facturadas
+                    Cestas / Bultos facturados
                     <SmartNumberInput
                       decimals={0}
                       min={0}
@@ -1321,6 +1321,7 @@ export function PurchasesPage() {
                           setSelProd(val)
                           const p = data.productos.find((x) => String(x.id) === val)
                           if (p && Number(p.costo_ultimo) > 0) setSelCosto(String(Number(p.costo_ultimo)))
+                          if (p && p.unidad === "unidad") setSelPesoLb("")
                         }}
                         placeholder="Selecciona producto…"
                         searchPlaceholder="Buscar por nombre o código…"
@@ -1357,14 +1358,18 @@ export function PurchasesPage() {
                     </label>
                     <label>
                       Peso (Libras)
-                      <SmartNumberInput
-                        decimals={3}
-                        min={0}
-                        autoComplete="off"
-                        value={selPesoLb}
-                        onChange={setSelPesoLb}
-                        placeholder="Opcional"
-                      />
+                      {data.productos.find((x) => String(x.id) === selProd)?.unidad === "unidad" ? (
+                        <input value="No aplica" readOnly disabled />
+                      ) : (
+                        <SmartNumberInput
+                          decimals={3}
+                          min={0}
+                          autoComplete="off"
+                          value={selPesoLb}
+                          onChange={setSelPesoLb}
+                          placeholder="Opcional"
+                        />
+                      )}
                     </label>
                     <label>
                       Costo unitario (L)

@@ -1041,7 +1041,7 @@ export function DispatchPage() {
                             <div key={l.id} className="perm-help">
                               {l.producto_nombre}:{" "}
                               <strong style={Number(l.sobrante) < 0 ? { color: "#b91c1c" } : undefined}>
-                                {Number(l.sobrante ?? "0") < 0 ? "0 LB (desfase offline)" : `${fmtQty(l.sobrante ?? "0", l.unidad)} sobrante`}
+                                {Number(l.sobrante ?? "0") < 0 ? `0 ${l.unidad === "libra" ? "LB" : "UN"} (desfase offline)` : `${fmtQty(l.sobrante ?? "0", l.unidad)} sobrante`}
                               </strong>
                             </div>
                           ))}

@@ -1184,9 +1184,9 @@ export function InvoicesPage() {
                         setBarcodeScan("")
                         return
                       }
-                      const key = String(match.id)
+                      const key = getItemKey(match)
                       const cur = Number(qtys[key] || "0") || 0
-                      const disp = Number((match as unknown as { saldo?: string; disponible?: string }).saldo ?? (match as unknown as { disponible?: string }).disponible ?? "0") || 0
+                      const disp = Number(match.pendiente ?? "0") || 0
                       if (cur + 1 > disp) {
                         setError(`Stock insuficiente para ${match.producto_nombre} (disponible: ${disp}).`)
                         setBarcodeScan("")

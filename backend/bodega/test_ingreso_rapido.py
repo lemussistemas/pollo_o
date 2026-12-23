@@ -7,7 +7,7 @@ from rest_framework.test import APIClient
 
 from accounts.seed import DEMO_PASSWORD, seed
 from bodega.models import EstadoTemperatura, Existencia, KardexMovimiento, Movimiento
-from bodega.services import ubicacion_default
+from bodega.services import ubicacion_bodega_seca, ubicacion_default
 from productos.models import Producto
 
 
@@ -100,3 +100,38 @@ class IngresoRapidoLoteTests(TestCase):
         self.assertEqual(res.status_code, 400, res.content)
         self.assertFalse(Movimiento.objects.filter(producto=self.alitas, lote="L-DUP-01").exists())
         self.assertFalse(Existencia.objects.filter(producto=self.alitas, lote="L-DUP-01").exists())
+
+    def test_ingreso_rapido_bodega_seca_permite_estado_temperatura_vacio_o_null(self):
+        bodega_seca = ubicacion_bodega_seca()
+        aceite = Producto.objects.create(
+            nombre="Aceite Vegetal Galón",
+            unidad="unidad",
+            precio_base="120.00",
+            controla_lote=False,
+            bodega_asignada=bodega_seca,
+        )
+        inventario = self.login("inventario")
+        inventario.post("/api/bodega/jornada/abrir/", {}, format="json")
+
+        payload = {
+            "bodega_id": bodega_seca.id,
+            "producto_id": aceite.id,
+            "estado_temperatura": None,
+            "lote": "",
+            "fecha_vencimiento": None,
+            "nota": "Ingreso producto seco",
+            "items": [
+                {"codigo_barra": "SECO-001", "peso_etiqueta": "1.000", "peso_real": "1.000", "estado_temperatura": None},
+                {"codigo_barra": "SECO-002", "peso_etiqueta": "2.000", "peso_real": "2.000"},
+            ],
+        }
+        res = inventario.post("/api/bodega/movimientos/ingreso-rapido/", payload, format="json")
+        self.assertEqual(res.status_code, 201, res.content)
+        self.assertEqual(res.data["cajas_registradas"], 2)
+
+        existencia = Existencia.objects.get(producto=aceite, ubicacion=bodega_seca)
+        self.assertEqual(existencia.cantidad, Decimal("3.000"))
+
+        movs = list(Movimiento.objects.filter(id__in=res.data["ids"]).order_by("id"))
+        self.assertIsNone(movs[0].estado_temperatura)
+        self.assertIsNone(movs[1].estado_temperatura)

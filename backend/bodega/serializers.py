@@ -14,6 +14,7 @@ from .models import (
     Movimiento,
     StockBodega,
     TipoMovimiento,
+    TipoUbicacion,
     Ubicacion,
 )
 from .services import StockError, validar_regla_termica
@@ -260,6 +261,7 @@ class IngresoRapidoItemSerializer(serializers.Serializer):
         choices=EstadoTemperatura.choices,
         required=False,
         allow_null=True,
+        allow_blank=True,
     )
 
     def validate_codigo_barra(self, value):
@@ -310,7 +312,8 @@ class IngresoRapidoLoteSerializer(serializers.Serializer):
         choices=EstadoTemperatura.choices,
         required=False,
         allow_null=True,
-        default=EstadoTemperatura.CONGELADO,
+        allow_blank=True,
+        default=None,
     )
     lote = serializers.CharField(max_length=40, required=False, allow_blank=True, default="")
     fecha_vencimiento = serializers.DateField(required=False, allow_null=True, default=None)
@@ -354,18 +357,30 @@ class IngresoRapidoLoteSerializer(serializers.Serializer):
                 raise serializers.ValidationError(errors)
         elif fecha is not None and fecha < timezone.localdate():
             raise serializers.ValidationError({"fecha_vencimiento": "El vencimiento ya pasó."})
-        if not attrs.get("estado_temperatura"):
-            attrs["estado_temperatura"] = EstadoTemperatura.CONGELADO
-
         ubicacion = attrs.get("ubicacion")
+        es_bodega_seca = bool(
+            (ubicacion is not None and getattr(ubicacion, "tipo", None) == TipoUbicacion.BODEGA_SECA)
+            or (
+                getattr(producto, "bodega_asignada_id", None)
+                and getattr(producto.bodega_asignada, "tipo", None) == TipoUbicacion.BODEGA_SECA
+            )
+        )
+        raw_estado = (attrs.get("estado_temperatura") or "").strip()
+        if not raw_estado:
+            attrs["estado_temperatura"] = None if es_bodega_seca else EstadoTemperatura.CONGELADO
+        else:
+            attrs["estado_temperatura"] = raw_estado
+
         estado_default = attrs["estado_temperatura"]
         try:
             validar_regla_termica(producto, ubicacion, estado_temperatura=estado_default)
             for item in attrs.get("items") or []:
+                item_estado = (item.get("estado_temperatura") or "").strip() or estado_default
+                item["estado_temperatura"] = item_estado
                 validar_regla_termica(
                     producto,
                     ubicacion,
-                    estado_temperatura=item.get("estado_temperatura") or estado_default,
+                    estado_temperatura=item_estado,
                 )
         except StockError as exc:
             raise serializers.ValidationError({"bodega_id": exc.message}) from exc

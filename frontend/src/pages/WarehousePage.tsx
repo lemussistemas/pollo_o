@@ -1021,7 +1021,7 @@ export function WarehousePage() {
                   className={addMode === "rapido" ? "tab-pill active" : "tab-pill"}
                   onClick={() => setAddMode("rapido")}
                 >
-                  Escaneo rápido (cajas)
+                  Escaneo rápido (bultos / unidades)
                 </button>
               </div>
               {addMode === "rapido" ? (
@@ -1278,11 +1278,11 @@ export function WarehousePage() {
                     <strong>{money(verifyingCompra.total)}</strong>
                   </div>
                   <div>
-                    <p className="perm-help" style={{ margin: 0 }}>Cestas facturadas</p>
+                    <p className="perm-help" style={{ margin: 0 }}>Cestas / Bultos facturados</p>
                     <strong>{verifyingCompra.cestas_facturadas}</strong>
                   </div>
                   <label>
-                    Cestas recibidas físicamente *
+                    Cestas / Bultos recibidos físicamente *
                     <SmartNumberInput
                       decimals={0}
                       min={0}
@@ -1324,7 +1324,10 @@ export function WarehousePage() {
                             </td>
                             <td>
                               <div className="perm-help">
-                                <div>Unid: <strong>{row.unidades_facturadas}</strong> · Peso: <strong>{row.peso_libras_facturado} lb</strong></div>
+                                <div>
+                                  Unid: <strong>{row.unidades_facturadas}</strong>
+                                  {row.unidad === "unidad" ? "" : <> · Peso: <strong>{row.peso_libras_facturado} lb</strong></>}
+                                </div>
                                 <div>Lote: <strong>{row.lote_facturado || "—"}</strong> · Vence: <strong>{fmtDate(row.vencimiento_facturado)}</strong></div>
                               </div>
                             </td>
@@ -1338,13 +1341,17 @@ export function WarehousePage() {
                               />
                             </td>
                             <td>
-                              <SmartNumberInput
-                                decimals={3}
-                                min={0}
-                                value={row.peso_libras_recibido}
-                                onChange={(val) => updateVerifyLine(idx, { peso_libras_recibido: val })}
-                                style={{ minWidth: 95 }}
-                              />
+                              {row.unidad === "unidad" ? (
+                                <span className="muted">No aplica</span>
+                              ) : (
+                                <SmartNumberInput
+                                  decimals={3}
+                                  min={0}
+                                  value={row.peso_libras_recibido}
+                                  onChange={(val) => updateVerifyLine(idx, { peso_libras_recibido: val })}
+                                  style={{ minWidth: 95 }}
+                                />
+                              )}
                             </td>
                             <td>
                               <input

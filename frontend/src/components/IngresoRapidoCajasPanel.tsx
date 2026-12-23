@@ -17,13 +17,14 @@ export type OpcionProductoBodega = {
   unidad_label: string
   controla_lote: boolean
   bodega_asignada_id?: number | null
+  bodega_asignada_tipo?: string
 }
 
 type CajaEscaneada = {
   codigo_barra: string
   peso_etiqueta: string
   peso_real: string
-  estado_temperatura: EstadoTemperatura
+  estado_temperatura: EstadoTemperatura | null
 }
 
 type IngresoRapidoCajasPanelProps = {
@@ -75,11 +76,27 @@ export function IngresoRapidoCajasPanel({
     [productos, productoId],
   )
 
+  const selectedUbicacion = useMemo(
+    () => ubicaciones.find((u) => String(u.id) === bodegaId) || null,
+    [ubicaciones, bodegaId],
+  )
+
+  const isUnidad = selectedProd?.unidad === "unidad"
+  const isSeco =
+    selectedUbicacion?.tipo === "bodega_seca" ||
+    selectedProd?.bodega_asignada_tipo === "bodega_seca"
+
   function handleSelectProduct(nextId: string) {
+    const prevIsUnidad = selectedProd?.unidad === "unidad"
     setProductoId(nextId)
     const found = productos.find((p) => String(p.id) === nextId)
+    const nextIsUnidad = found?.unidad === "unidad"
     if (found?.bodega_asignada_id) {
       setBodegaId(String(found.bodega_asignada_id))
+    }
+    if (nextIsUnidad !== prevIsUnidad) {
+      setPesoEtiquetaDefault(nextIsUnidad ? "1" : "10")
+      setPesoRealDefault("")
     }
     if (nextId) {
       window.setTimeout(() => {
@@ -108,7 +125,11 @@ export function IngresoRapidoCajasPanel({
     const realNum = toNum(realRaw)
 
     if (realNum <= 0 && etqNum <= 0) {
-      setScanWarning("Indica un peso etiqueta o peso real mayor a cero en la plantilla.")
+      setScanWarning(
+        isUnidad
+          ? "Indica una cantidad por bulto o cantidad real mayor a cero en la plantilla."
+          : "Indica un peso etiqueta o peso real mayor a cero en la plantilla.",
+      )
       scanInputRef.current?.focus()
       return
     }
@@ -120,7 +141,7 @@ export function IngresoRapidoCajasPanel({
         codigo_barra: codigo,
         peso_etiqueta: pesoEtiquetaDefault.trim() || "0",
         peso_real: realRaw || "0",
-        estado_temperatura: estadoTemperatura,
+        estado_temperatura: isSeco ? null : estadoTemperatura,
       },
       ...prev,
     ])
@@ -161,7 +182,7 @@ export function IngresoRapidoCajasPanel({
     setScanWarning("")
 
     if (items.length === 0) {
-      setError("Escanea al menos una caja antes de registrar el lote.")
+      setError("Escanea al menos un bulto antes de registrar el lote.")
       return
     }
     if (!productoId) {
@@ -178,7 +199,7 @@ export function IngresoRapidoCajasPanel({
     }
     const invalidBox = items.find((item) => toNum(item.peso_real) <= 0 && toNum(item.peso_etiqueta) <= 0)
     if (invalidBox) {
-      setError(`La caja ${invalidBox.codigo_barra} debe tener un peso mayor a cero.`)
+      setError(`El bulto ${invalidBox.codigo_barra} debe tener una cantidad mayor a cero.`)
       return
     }
 
@@ -188,7 +209,7 @@ export function IngresoRapidoCajasPanel({
         bodega_id: bodegaId ? Number(bodegaId) : null,
         producto_id: Number(productoId),
         tipo_movimiento: "ingreso",
-        estado_temperatura: estadoTemperatura,
+        estado_temperatura: isSeco ? null : estadoTemperatura,
         lote: lote.trim(),
         fecha_vencimiento: vence || null,
         nota: nota.trim(),
@@ -196,20 +217,26 @@ export function IngresoRapidoCajasPanel({
           codigo_barra: item.codigo_barra,
           peso_etiqueta: item.peso_etiqueta.trim() !== "" ? item.peso_etiqueta.trim() : null,
           peso_real: item.peso_real.trim() !== "" ? item.peso_real.trim() : null,
-          estado_temperatura: item.estado_temperatura,
+          estado_temperatura: isSeco ? null : item.estado_temperatura,
         })),
       }
       const res = await api<IngresoRapidoLoteResponse>("/api/bodega/movimientos/ingreso-rapido/", {
         method: "POST",
         body: JSON.stringify(payload),
       })
-      const difNum = Number(res.diferencia_total || 0)
-      const difTxt = difNum === 0 ? "0.00" : `${difNum > 0 ? "+" : ""}${difNum.toFixed(2)}`
-      await onSuccess(
-        `Ingreso rápido registrado: ${res.cajas_registradas} cajas (${Number(res.total_peso_real).toFixed(2)} lbs reales, dif. ${difTxt} lbs).`,
-      )
+      const totalRealNum = Number(res.total_peso_real || 0)
+      if (isUnidad) {
+        const totalUnTxt = Number.isInteger(totalRealNum) ? totalRealNum.toFixed(0) : totalRealNum.toFixed(2)
+        await onSuccess(`Ingreso rápido registrado: ${res.cajas_registradas} bultos (${totalUnTxt} UN).`)
+      } else {
+        const difNum = Number(res.diferencia_total || 0)
+        const difTxt = difNum === 0 ? "0.00" : `${difNum > 0 ? "+" : ""}${difNum.toFixed(2)}`
+        await onSuccess(
+          `Ingreso rápido registrado: ${res.cajas_registradas} bultos (${totalRealNum.toFixed(2)} lbs reales, dif. ${difTxt} lbs).`,
+        )
+      }
     } catch (cause: unknown) {
-      setError(resolveError(cause, "No se pudo registrar el ingreso rápido de cajas."))
+      setError(resolveError(cause, "No se pudo registrar el ingreso rápido."))
     } finally {
       setSaving(false)
     }
@@ -246,17 +273,24 @@ export function IngresoRapidoCajasPanel({
           />
         </div>
 
-        <label>
-          Estado térmico
-          <select
-            value={estadoTemperatura}
-            onChange={(e) => setEstadoTemperatura(e.target.value as EstadoTemperatura)}
-          >
-            <option value="CONGELADO">Congelado</option>
-            <option value="DESCONGELADO">Descongelado</option>
-            <option value="FRESCO">Fresco</option>
-          </select>
-        </label>
+        {isSeco ? (
+          <label>
+            Estado térmico
+            <input value="Ambiente / Seco" readOnly disabled />
+          </label>
+        ) : (
+          <label>
+            Estado térmico
+            <select
+              value={estadoTemperatura}
+              onChange={(e) => setEstadoTemperatura(e.target.value as EstadoTemperatura)}
+            >
+              <option value="CONGELADO">Congelado</option>
+              <option value="DESCONGELADO">Descongelado</option>
+              <option value="FRESCO">Fresco</option>
+            </select>
+          </label>
+        )}
 
         <label>
           Lote {selectedProd?.controla_lote ? "*" : "(opcional)"}
@@ -288,29 +322,29 @@ export function IngresoRapidoCajasPanel({
         </label>
 
         <label>
-          Peso etiqueta por caja (default)
+          {isUnidad ? "Cantidad por bulto/paquete (UN)" : "Peso etiqueta por bulto (default)"}
           <SmartNumberInput
             decimals={3}
             min={0}
             value={pesoEtiquetaDefault}
             onChange={setPesoEtiquetaDefault}
-            placeholder="Ej. 10"
+            placeholder={isUnidad ? "Ej. 1" : "Ej. 10"}
           />
         </label>
 
         <label>
-          Peso real por caja (opcional)
+          {isUnidad ? "Cantidad real (opcional)" : "Peso real por bulto (opcional)"}
           <SmartNumberInput
             decimals={3}
             min={0}
             value={pesoRealDefault}
             onChange={setPesoRealDefault}
-            placeholder="Vacío = usa peso etiqueta"
+            placeholder={isUnidad ? "Vacío = usa cantidad por bulto" : "Vacío = usa peso etiqueta"}
           />
         </label>
 
         <label>
-          Meta de cajas esperada (opcional)
+          Meta de bultos esperada (opcional)
           <SmartNumberInput
             decimals={0}
             min={1}
@@ -331,7 +365,7 @@ export function IngresoRapidoCajasPanel({
         }}
       >
         <label style={{ display: "block", fontWeight: 600 }}>
-          Escanear código de caja (pistola USB/Bluetooth — Enter para agregar)
+          Escanear código de bulto / paquete (pistola USB/Bluetooth — Enter para agregar)
           <input
             ref={scanInputRef}
             autoFocus
@@ -363,33 +397,44 @@ export function IngresoRapidoCajasPanel({
         }}
       >
         <div>
-          <span className="muted">Cajas escaneadas</span>
+          <span className="muted">Bultos escaneados</span>
           <div style={{ fontWeight: 700, fontSize: "1rem" }}>
             {items.length}
-            {metaNum > 0 ? ` / ${metaNum} cajas` : ""}
+            {metaNum > 0 ? ` / ${metaNum} bultos` : ""}
           </div>
         </div>
-        <div>
-          <span className="muted">Total Peso Etiqueta</span>
-          <div style={{ fontWeight: 700, fontSize: "1rem" }}>{totals.totalEtiqueta.toFixed(2)}</div>
-        </div>
-        <div>
-          <span className="muted">Total Peso Real</span>
-          <div style={{ fontWeight: 700, fontSize: "1rem" }}>{totals.totalReal.toFixed(2)}</div>
-        </div>
-        <div>
-          <span className="muted">Diferencia / Merma</span>
-          <div
-            style={{
-              fontWeight: 700,
-              fontSize: "1rem",
-              color: totals.diferencia < 0 ? "#dc2626" : totals.diferencia > 0 ? "#16a34a" : "inherit",
-            }}
-          >
-            {totals.diferencia > 0 ? "+" : ""}
-            {totals.diferencia.toFixed(2)}
+        {isUnidad ? (
+          <div>
+            <span className="muted">Total unidades (UN)</span>
+            <div style={{ fontWeight: 700, fontSize: "1rem" }}>
+              {Number.isInteger(totals.totalReal) ? totals.totalReal.toFixed(0) : totals.totalReal.toFixed(2)} UN
+            </div>
           </div>
-        </div>
+        ) : (
+          <>
+            <div>
+              <span className="muted">Total Peso Etiqueta (lbs)</span>
+              <div style={{ fontWeight: 700, fontSize: "1rem" }}>{totals.totalEtiqueta.toFixed(2)}</div>
+            </div>
+            <div>
+              <span className="muted">Total Peso Real (lbs)</span>
+              <div style={{ fontWeight: 700, fontSize: "1rem" }}>{totals.totalReal.toFixed(2)}</div>
+            </div>
+            <div>
+              <span className="muted">Diferencia / Merma (lbs)</span>
+              <div
+                style={{
+                  fontWeight: 700,
+                  fontSize: "1rem",
+                  color: totals.diferencia < 0 ? "#dc2626" : totals.diferencia > 0 ? "#16a34a" : "inherit",
+                }}
+              >
+                {totals.diferencia > 0 ? "+" : ""}
+                {totals.diferencia.toFixed(2)}
+              </div>
+            </div>
+          </>
+        )}
       </div>
 
       {/* Lista en vivo editable */}
@@ -400,9 +445,9 @@ export function IngresoRapidoCajasPanel({
               <tr>
                 <th>#</th>
                 <th>Código de barra</th>
-                <th>Peso etiqueta</th>
-                <th>Peso real</th>
-                <th>Dif. / Merma</th>
+                <th>{isUnidad ? "Cant. esperada (UN)" : "Peso etiqueta"}</th>
+                <th>{isUnidad ? "Cant. real (UN)" : "Peso real"}</th>
+                <th>{isUnidad ? "Diferencia" : "Dif. / Merma"}</th>
                 <th></th>
               </tr>
             </thead>
@@ -453,7 +498,7 @@ export function IngresoRapidoCajasPanel({
         </div>
       ) : (
         <p className="muted" style={{ textAlign: "center", margin: "0.25rem 0" }}>
-          Aún no hay cajas escaneadas. Escanea el primer código arriba para comenzar.
+          Aún no hay bultos escaneados. Escanea el primer código arriba para comenzar.
         </p>
       )}
 
@@ -465,7 +510,9 @@ export function IngresoRapidoCajasPanel({
         <button type="button" className="button" disabled={saving || items.length === 0} onClick={() => void handleSubmit()}>
           {saving
             ? "Registrando…"
-            : `Registrar ${items.length} cajas (${totals.totalReal.toFixed(2)} lbs reales)`}
+            : isUnidad
+              ? `Registrar ${items.length} bultos (${Number.isInteger(totals.totalReal) ? totals.totalReal.toFixed(0) : totals.totalReal.toFixed(2)} UN)`
+              : `Registrar ${items.length} bultos (${totals.totalReal.toFixed(2)} lbs reales)`}
         </button>
       </div>
     </div>
