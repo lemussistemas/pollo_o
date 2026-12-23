@@ -1,3 +1,5 @@
+from decimal import Decimal, ROUND_HALF_UP
+
 from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404
 from rest_framework import generics, status
@@ -14,14 +16,27 @@ from config.file_validation import SPREADSHEET_EXTENSIONS, validate_uploaded_fil
 from libros.accounting import registrar_trazabilidad
 
 from .catalog_import import analizar_catalogo, importar_catalogo
-from .models import Categoria, NivelPrecio, PrecioCliente, PrecioEspecialCliente, Producto, UnidadMedida
+from .models import (
+    Categoria,
+    NivelPrecio,
+    PrecioCliente,
+    PrecioEspecialCliente,
+    Producto,
+    ProductoCodigoBarra,
+    ReglaCodigoPesoVariable,
+    UnidadMedida,
+)
 from .serializers import (
     CategoriaSerializer,
     CategoriaWriteSerializer,
     PrecioEspecialClienteSerializer,
     PrecioWriteSerializer,
+    ProductoCodigoBarraSerializer,
+    ProductoCodigoBarraWriteSerializer,
     ProductoSerializer,
     ProductoWriteSerializer,
+    ReglaCodigoPesoVariableSerializer,
+    ReglaCodigoPesoVariableWriteSerializer,
 )
 
 NIVELES_PRECIO_DEFAULT = [
@@ -59,7 +74,9 @@ class ProductoPagination(PageNumberPagination):
 
 
 def productos_queryset():
-    return Producto.objects.select_related("categoria", "categoria_sugerida", "bodega_asignada").prefetch_related("precios__cliente")
+    return Producto.objects.select_related(
+        "categoria", "categoria_sugerida", "bodega_asignada"
+    ).prefetch_related("precios__cliente", "codigos_barra", "reglas_peso_variable")
 
 
 def _evaluar_alerta_precio_bajo_minimo(product, usuario, *, origen_pantalla="edición de producto", precio_evaluado=None):
@@ -268,9 +285,11 @@ class ProductoListCreateView(generics.ListCreateAPIView):
             queryset = queryset.filter(
                 Q(nombre__icontains=query)
                 | Q(codigo__icontains=query)
+                | Q(codigo_barra__icontains=query)
+                | Q(codigos_barra__codigo__icontains=query)
                 | Q(categoria__nombre__icontains=query)
                 | Q(categoria_sugerida__nombre__icontains=query)
-            )
+            ).distinct()
         if params.get("unidad"):
             queryset = queryset.filter(unidad=params["unidad"])
         if params.get("categoria"):
@@ -864,4 +883,182 @@ class PrecioEspecialClienteDetailView(APIView):
             monto=monto,
             origen="WEB",
         )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class ResolverCodigoView(APIView):
+    permission_classes = [IsAuthenticated, require_access("productos.ver")]
+
+    def get(self, request):
+        codigo = (request.query_params.get("codigo") or "").strip()
+        if not codigo:
+            return Response({"encontrado": False, "codigo": ""})
+
+        ctx = {"request": request, "niveles_precio": ensure_niveles_precio()}
+
+        cb = (
+            ProductoCodigoBarra.objects.select_related(
+                "producto__categoria",
+                "producto__categoria_sugerida",
+                "producto__bodega_asignada",
+            )
+            .prefetch_related(
+                "producto__precios__cliente",
+                "producto__codigos_barra",
+                "producto__reglas_peso_variable",
+            )
+            .filter(codigo__iexact=codigo, activo=True, producto__activo=True)
+            .first()
+        )
+        if cb is not None:
+            return Response(
+                {
+                    "encontrado": True,
+                    "tipo_match": "exacto",
+                    "codigo": cb.codigo,
+                    "producto": ProductoSerializer(cb.producto, context=ctx).data,
+                    "tipo_empaque": cb.tipo_empaque,
+                    "factor_conversion": f"{cb.factor_conversion:.3f}",
+                    "peso_detectado": None,
+                }
+            )
+
+        prod = productos_queryset().filter(activo=True, codigo_barra__iexact=codigo).first()
+        if prod is None:
+            prod = productos_queryset().filter(activo=True, codigo__iexact=codigo).first()
+        if prod is not None:
+            return Response(
+                {
+                    "encontrado": True,
+                    "tipo_match": "exacto",
+                    "codigo": codigo,
+                    "producto": ProductoSerializer(prod, context=ctx).data,
+                    "tipo_empaque": "unidad",
+                    "factor_conversion": "1.000",
+                    "peso_detectado": None,
+                }
+            )
+
+        reglas = list(
+            ReglaCodigoPesoVariable.objects.filter(activo=True, producto__activo=True)
+            .select_related(
+                "producto__categoria",
+                "producto__categoria_sugerida",
+                "producto__bodega_asignada",
+            )
+            .prefetch_related(
+                "producto__precios__cliente",
+                "producto__codigos_barra",
+                "producto__reglas_peso_variable",
+            )
+        )
+        reglas.sort(key=lambda r: (-len(r.prefijo), r.id))
+        for regla in reglas:
+            if not codigo.startswith(regla.prefijo):
+                continue
+            if regla.longitud_total is not None and len(codigo) != regla.longitud_total:
+                continue
+            fin = regla.peso_inicio + regla.peso_longitud
+            if len(codigo) < fin:
+                continue
+            raw_peso = codigo[regla.peso_inicio : fin]
+            if not raw_peso.isdigit():
+                continue
+            divisor = Decimal(10) ** regla.peso_decimales
+            peso = (Decimal(raw_peso) / divisor).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+            return Response(
+                {
+                    "encontrado": True,
+                    "tipo_match": "peso_variable",
+                    "codigo": codigo,
+                    "producto": ProductoSerializer(regla.producto, context=ctx).data,
+                    "tipo_empaque": "caja",
+                    "factor_conversion": "1.000",
+                    "peso_detectado": f"{peso:.3f}",
+                    "regla_nombre": regla.nombre,
+                }
+            )
+
+        return Response({"encontrado": False, "codigo": codigo})
+
+
+class ProductoCodigoBarraListCreateView(APIView):
+    def get_permissions(self):
+        if self.request.method == "GET":
+            permission = require_access("productos.ver")
+        else:
+            permission = require_access("productos.gestionar", "operate")
+        return [IsAuthenticated(), permission()]
+
+    def get(self, request, producto_id):
+        producto = get_object_or_404(Producto, pk=producto_id)
+        items = producto.codigos_barra.all()
+        return Response(ProductoCodigoBarraSerializer(items, many=True).data)
+
+    def post(self, request, producto_id):
+        producto = get_object_or_404(Producto, pk=producto_id)
+        serializer = ProductoCodigoBarraWriteSerializer(
+            data=request.data,
+            context={"producto_id": producto.id},
+        )
+        serializer.is_valid(raise_exception=True)
+        obj = serializer.save(producto=producto)
+        return Response(ProductoCodigoBarraSerializer(obj).data, status=status.HTTP_201_CREATED)
+
+
+class ProductoCodigoBarraDetailView(APIView):
+    permission_classes = [IsAuthenticated, require_access("productos.gestionar", "operate")]
+
+    def patch(self, request, producto_id, pk):
+        obj = get_object_or_404(ProductoCodigoBarra, pk=pk, producto_id=producto_id)
+        serializer = ProductoCodigoBarraWriteSerializer(
+            obj,
+            data=request.data,
+            partial=True,
+            context={"producto_id": producto_id},
+        )
+        serializer.is_valid(raise_exception=True)
+        obj = serializer.save()
+        return Response(ProductoCodigoBarraSerializer(obj).data)
+
+    def delete(self, request, producto_id, pk):
+        obj = get_object_or_404(ProductoCodigoBarra, pk=pk, producto_id=producto_id)
+        obj.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class ReglaCodigoPesoVariableListCreateView(APIView):
+    def get_permissions(self):
+        if self.request.method == "GET":
+            permission = require_access("productos.ver")
+        else:
+            permission = require_access("productos.gestionar", "operate")
+        return [IsAuthenticated(), permission()]
+
+    def get(self, request, producto_id):
+        producto = get_object_or_404(Producto, pk=producto_id)
+        items = producto.reglas_peso_variable.all()
+        return Response(ReglaCodigoPesoVariableSerializer(items, many=True).data)
+
+    def post(self, request, producto_id):
+        producto = get_object_or_404(Producto, pk=producto_id)
+        serializer = ReglaCodigoPesoVariableWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        obj = serializer.save(producto=producto)
+        return Response(ReglaCodigoPesoVariableSerializer(obj).data, status=status.HTTP_201_CREATED)
+
+
+class ReglaCodigoPesoVariableDetailView(APIView):
+    permission_classes = [IsAuthenticated, require_access("productos.gestionar", "operate")]
+
+    def patch(self, request, producto_id, pk):
+        obj = get_object_or_404(ReglaCodigoPesoVariable, pk=pk, producto_id=producto_id)
+        serializer = ReglaCodigoPesoVariableWriteSerializer(obj, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        obj = serializer.save()
+        return Response(ReglaCodigoPesoVariableSerializer(obj).data)
+
+    def delete(self, request, producto_id, pk):
+        obj = get_object_or_404(ReglaCodigoPesoVariable, pk=pk, producto_id=producto_id)
+        obj.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)

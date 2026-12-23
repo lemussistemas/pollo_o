@@ -60,7 +60,12 @@ class BodegaOpcionesView(APIView):
         from accounts.permissions import filtrar_queryset_por_ubicacion
 
         bodegas = filtrar_queryset_por_ubicacion(asegurar_tres_bodegas(), request.user, "id")
-        products = Producto.objects.filter(activo=True).select_related("bodega_asignada").order_by("nombre")
+        products = (
+            Producto.objects.filter(activo=True)
+            .select_related("bodega_asignada")
+            .prefetch_related("codigos_barra")
+            .order_by("nombre")
+        )
         return Response(
             {
                 "ubicaciones": [
@@ -79,6 +84,17 @@ class BodegaOpcionesView(APIView):
                         "nombre": product.nombre,
                         "codigo": product.codigo,
                         "codigo_barra": product.codigo_barra,
+                        "codigos_barra": [
+                            {
+                                "id": cb.id,
+                                "codigo": cb.codigo,
+                                "tipo_empaque": cb.tipo_empaque,
+                                "factor_conversion": f"{cb.factor_conversion:.3f}",
+                                "es_principal": cb.es_principal,
+                            }
+                            for cb in product.codigos_barra.all()
+                            if cb.activo
+                        ],
                         "unidad": product.unidad,
                         "unidad_label": product.get_unidad_display(),
                         "controla_lote": product.controla_lote,

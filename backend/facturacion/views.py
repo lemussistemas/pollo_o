@@ -284,10 +284,19 @@ def _facturas_de(punto):
     return [_factura(factura) for factura in queryset]
 
 
+def _codigos_barra_producto(producto):
+    codigos = [cb.codigo for cb in producto.codigos_barra.all() if cb.activo]
+    principal = (producto.codigo_barra or "").strip()
+    if principal and principal not in codigos:
+        codigos.insert(0, principal)
+    return codigos
+
+
 def _pendientes(punto, cliente):
     rows = (
         DespachoLinea.objects.filter(despacho__punto=punto)
         .select_related("linea__producto", "despacho__carga__vehiculo")
+        .prefetch_related("linea__producto__codigos_barra")
         .order_by("despacho__carga__fecha", "id")
     )
     pendientes = []
@@ -296,7 +305,8 @@ def _pendientes(punto, cliente):
         queda = row.cantidad - usado
         if queda <= 0:
             continue
-        precio = row.linea.producto.precio_para(cliente) if cliente is not None else None
+        prod = row.linea.producto
+        precio = prod.precio_para(cliente) if cliente is not None else None
         pendientes.append(
             {
                 "id": row.id,
@@ -306,8 +316,10 @@ def _pendientes(punto, cliente):
                 "existencia_id": None,
                 "punto_id": punto.id,
                 "punto_name": punto.name,
-                "codigo_articulo": row.linea.producto.codigo or "",
-                "producto_nombre": row.linea.producto.nombre,
+                "codigo_articulo": prod.codigo or "",
+                "codigo_barra": prod.codigo_barra or "",
+                "codigos_barra": _codigos_barra_producto(prod),
+                "producto_nombre": prod.nombre,
                 "categoria_nombre": row.linea.producto.categoria.nombre if row.linea.producto.categoria_id else "",
                 "unidad": row.linea.producto.unidad,
                 "unidad_medida": "LB" if row.linea.producto.unidad == "libra" else "UN",
@@ -333,6 +345,7 @@ def _pendientes(punto, cliente):
             cantidad__gt=0,
         )
         .select_related("producto__categoria", "ubicacion")
+        .prefetch_related("producto__codigos_barra")
         .order_by("producto__nombre", "fecha_vencimiento")
     )
     for ex in pos_stock:
@@ -352,6 +365,8 @@ def _pendientes(punto, cliente):
                 "ubicacion_tipo": ex.ubicacion.tipo if ex.ubicacion_id else "",
                 "solo_pollolandia": es_bodega_seca,
                 "codigo_articulo": ex.producto.codigo or "",
+                "codigo_barra": ex.producto.codigo_barra or "",
+                "codigos_barra": _codigos_barra_producto(ex.producto),
                 "producto_nombre": ex.producto.nombre,
                 "categoria_nombre": ex.producto.categoria.nombre if ex.producto.categoria_id else "",
                 "unidad": ex.producto.unidad,

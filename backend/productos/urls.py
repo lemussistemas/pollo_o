@@ -9,17 +9,23 @@ from .views import (
     PrecioEspecialClienteDetailView,
     PrecioEspecialClienteListCreateView,
     PrecioListCreateView,
+    ProductoCodigoBarraDetailView,
+    ProductoCodigoBarraListCreateView,
     ProductoConfirmarCategoriaView,
     ProductoDetailView,
     ProductoImportarConfirmarView,
     ProductoImportarVistaPreviaView,
     ProductoListCreateView,
     ProductoOpcionesView,
+    ReglaCodigoPesoVariableDetailView,
+    ReglaCodigoPesoVariableListCreateView,
+    ResolverCodigoView,
 )
 
 urlpatterns = [
     path("precios-especiales/", PrecioEspecialClienteListCreateView.as_view(), name="precios-especiales"),
     path("productos/opciones/", ProductoOpcionesView.as_view(), name="productos-opciones"),
+    path("productos/resolver-codigo/", ResolverCodigoView.as_view(), name="productos-resolver-codigo"),
     path("productos/precios-especiales/", PrecioEspecialClienteListCreateView.as_view(), name="productos-precios-especiales"),
     path("productos/precios-especiales/<int:pk>/", PrecioEspecialClienteDetailView.as_view(), name="productos-precio-especial-detail"),
     path("productos/niveles-precio/", NivelPrecioListView.as_view(), name="productos-niveles-precio"),
@@ -34,6 +40,26 @@ urlpatterns = [
         "productos/<int:pk>/confirmar-categoria/",
         ProductoConfirmarCategoriaView.as_view(),
         name="producto-confirmar-categoria",
+    ),
+    path(
+        "productos/<int:producto_id>/codigos-barra/",
+        ProductoCodigoBarraListCreateView.as_view(),
+        name="producto-codigos-barra",
+    ),
+    path(
+        "productos/<int:producto_id>/codigos-barra/<int:pk>/",
+        ProductoCodigoBarraDetailView.as_view(),
+        name="producto-codigo-barra-detail",
+    ),
+    path(
+        "productos/<int:producto_id>/reglas-peso/",
+        ReglaCodigoPesoVariableListCreateView.as_view(),
+        name="producto-reglas-peso",
+    ),
+    path(
+        "productos/<int:producto_id>/reglas-peso/<int:pk>/",
+        ReglaCodigoPesoVariableDetailView.as_view(),
+        name="producto-regla-peso-detail",
     ),
     path("productos/<int:producto_id>/precios/", PrecioListCreateView.as_view(), name="producto-precios"),
     path(

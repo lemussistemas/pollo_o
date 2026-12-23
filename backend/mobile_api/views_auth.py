@@ -317,7 +317,12 @@ def _mobile_products_response(request, only_in_stock: bool):
         qs = qs.filter(actualizado_en__gt=updated_after)
     q = (request.query_params.get("q") or "").strip()
     if q:
-        qs = qs.filter(Q(nombre__icontains=q) | Q(codigo__icontains=q))
+        qs = qs.filter(
+            Q(nombre__icontains=q)
+            | Q(codigo__icontains=q)
+            | Q(codigo_barra__icontains=q)
+            | Q(codigos_barra__codigo__icontains=q)
+        ).distinct()
     categoria_id = (request.query_params.get("categoria_id") or "").strip()
     if categoria_id.isdigit():
         qs = qs.filter(categoria_id=int(categoria_id))

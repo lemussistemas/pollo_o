@@ -419,3 +419,101 @@ class NivelPrecio(models.Model):
 
     def __str__(self):
         return f"Nivel {self.nivel} · {self.nombre} (-{self.descuento_porcentaje}%)"
+
+
+class TipoEmpaque(models.TextChoices):
+    UNIDAD = "unidad", "Unidad"
+    BOLSA = "bolsa", "Bolsa"
+    PAQUETE = "paquete", "Paquete"
+    CAJA = "caja", "Caja"
+    FARDO = "fardo", "Fardo"
+    BANDEJA = "bandeja", "Bandeja"
+
+
+def sincronizar_codigo_barra_principal(producto_id: int) -> str:
+    """Sincroniza `Producto.codigo_barra` con el código principal activo del producto."""
+    principal = (
+        ProductoCodigoBarra.objects.filter(producto_id=producto_id, activo=True)
+        .order_by("-es_principal", "id")
+        .first()
+    )
+    codigo = principal.codigo if principal is not None else ""
+    Producto.objects.filter(pk=producto_id).update(codigo_barra=codigo)
+    return codigo
+
+
+class ProductoCodigoBarra(models.Model):
+    producto = models.ForeignKey(
+        Producto,
+        verbose_name="producto",
+        related_name="codigos_barra",
+        on_delete=models.CASCADE,
+    )
+    codigo = models.CharField("código de barra", max_length=64, unique=True, db_index=True)
+    tipo_empaque = models.CharField(
+        "tipo de empaque",
+        max_length=20,
+        choices=TipoEmpaque.choices,
+        default=TipoEmpaque.UNIDAD,
+    )
+    factor_conversion = models.DecimalField(
+        "factor de conversión",
+        max_digits=10,
+        decimal_places=3,
+        default=Decimal("1.000"),
+    )
+    es_principal = models.BooleanField("es principal", default=False)
+    activo = models.BooleanField("activo", default=True)
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+
+    class Meta:
+        ordering = ["-es_principal", "-activo", "id"]
+        verbose_name = "código de barra de producto"
+        verbose_name_plural = "códigos de barra de productos"
+
+    def __str__(self):
+        return f"{self.codigo} → {self.producto.nombre} ({self.get_tipo_empaque_display()})"
+
+    def save(self, *args, **kwargs):
+        self.codigo = (self.codigo or "").strip()
+        super().save(*args, **kwargs)
+        if self.es_principal:
+            ProductoCodigoBarra.objects.filter(producto_id=self.producto_id, es_principal=True).exclude(
+                pk=self.pk
+            ).update(es_principal=False)
+        sincronizar_codigo_barra_principal(self.producto_id)
+
+    def delete(self, *args, **kwargs):
+        producto_id = self.producto_id
+        result = super().delete(*args, **kwargs)
+        sincronizar_codigo_barra_principal(producto_id)
+        return result
+
+
+class ReglaCodigoPesoVariable(models.Model):
+    producto = models.ForeignKey(
+        Producto,
+        verbose_name="producto",
+        related_name="reglas_peso_variable",
+        on_delete=models.CASCADE,
+    )
+    nombre = models.CharField("nombre", max_length=80, blank=True, default="")
+    prefijo = models.CharField("prefijo", max_length=32, db_index=True)
+    longitud_total = models.PositiveSmallIntegerField("longitud total", null=True, blank=True)
+    peso_inicio = models.PositiveSmallIntegerField("inicio del peso (0-based)")
+    peso_longitud = models.PositiveSmallIntegerField("longitud del peso")
+    peso_decimales = models.PositiveSmallIntegerField("decimales del peso", default=2)
+    activo = models.BooleanField("activo", default=True)
+
+    class Meta:
+        ordering = ["producto__nombre", "prefijo", "id"]
+        verbose_name = "regla de código con peso variable"
+        verbose_name_plural = "reglas de códigos con peso variable"
+
+    def __str__(self):
+        return f"{self.nombre or self.prefijo} → {self.producto.nombre}"
+
+    def save(self, *args, **kwargs):
+        self.nombre = (self.nombre or "").strip()
+        self.prefijo = (self.prefijo or "").strip()
+        super().save(*args, **kwargs)

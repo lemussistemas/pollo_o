@@ -4,7 +4,17 @@ from rest_framework import serializers
 
 from clientes.models import Cliente
 
-from .models import Categoria, NivelPrecio, PrecioCliente, PrecioEspecialCliente, Producto, UnidadMedida
+from .models import (
+    Categoria,
+    NivelPrecio,
+    PrecioCliente,
+    PrecioEspecialCliente,
+    Producto,
+    ProductoCodigoBarra,
+    ReglaCodigoPesoVariable,
+    TipoEmpaque,
+    UnidadMedida,
+)
 
 
 def precios_visibles(user, producto):
@@ -106,6 +116,137 @@ class PrecioEspecialClienteSerializer(serializers.ModelSerializer):
         return obj.actualizado_por.get_full_name().strip() or obj.actualizado_por.username
 
 
+class ProductoCodigoBarraSerializer(serializers.ModelSerializer):
+    producto_id = serializers.IntegerField(read_only=True)
+    tipo_empaque_label = serializers.CharField(source="get_tipo_empaque_display", read_only=True)
+
+    class Meta:
+        model = ProductoCodigoBarra
+        fields = [
+            "id",
+            "producto_id",
+            "codigo",
+            "tipo_empaque",
+            "tipo_empaque_label",
+            "factor_conversion",
+            "es_principal",
+            "activo",
+            "creado_en",
+        ]
+
+
+class ProductoCodigoBarraWriteSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ProductoCodigoBarra
+        fields = ["codigo", "tipo_empaque", "factor_conversion", "es_principal", "activo"]
+        extra_kwargs = {
+            "tipo_empaque": {"required": False},
+            "factor_conversion": {"required": False},
+            "es_principal": {"required": False},
+            "activo": {"required": False},
+        }
+
+    def validate_codigo(self, value):
+        cleaned = (value or "").strip()
+        if not cleaned:
+            raise serializers.ValidationError("El código de barra es obligatorio.")
+        if len(cleaned) > 64:
+            raise serializers.ValidationError("El código de barra no puede superar 64 caracteres.")
+        qs = ProductoCodigoBarra.objects.filter(codigo__iexact=cleaned)
+        if self.instance is not None:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError(f"Ya existe un producto registrado con el código de barra '{cleaned}'.")
+        producto_id = self.context.get("producto_id") or (self.instance.producto_id if self.instance else None)
+        qs_prod = Producto.objects.filter(codigo_barra__iexact=cleaned)
+        if producto_id is not None:
+            qs_prod = qs_prod.exclude(pk=producto_id)
+        if qs_prod.exists():
+            raise serializers.ValidationError(f"Ya existe un producto registrado con el código de barra '{cleaned}'.")
+        return cleaned
+
+    def validate_tipo_empaque(self, value):
+        if value not in TipoEmpaque.values:
+            raise serializers.ValidationError("Tipo de empaque inválido.")
+        return value
+
+    def validate_factor_conversion(self, value):
+        if value is None or value <= Decimal("0"):
+            raise serializers.ValidationError("El factor de conversión debe ser mayor que cero.")
+        return value
+
+
+class ReglaCodigoPesoVariableSerializer(serializers.ModelSerializer):
+    producto_id = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = ReglaCodigoPesoVariable
+        fields = [
+            "id",
+            "producto_id",
+            "nombre",
+            "prefijo",
+            "longitud_total",
+            "peso_inicio",
+            "peso_longitud",
+            "peso_decimales",
+            "activo",
+        ]
+
+
+class ReglaCodigoPesoVariableWriteSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ReglaCodigoPesoVariable
+        fields = [
+            "nombre",
+            "prefijo",
+            "longitud_total",
+            "peso_inicio",
+            "peso_longitud",
+            "peso_decimales",
+            "activo",
+        ]
+        extra_kwargs = {
+            "nombre": {"required": False, "allow_blank": True},
+            "longitud_total": {"required": False, "allow_null": True},
+            "peso_decimales": {"required": False},
+            "activo": {"required": False},
+        }
+
+    def validate_prefijo(self, value):
+        cleaned = (value or "").strip()
+        if not cleaned:
+            raise serializers.ValidationError("El prefijo es obligatorio.")
+        return cleaned
+
+    def validate_peso_longitud(self, value):
+        if value is None or value < 1:
+            raise serializers.ValidationError("La longitud del peso debe ser al menos 1 dígito.")
+        return value
+
+    def validate_peso_decimales(self, value):
+        if value is None or value < 0 or value > 6:
+            raise serializers.ValidationError("Los decimales del peso deben estar entre 0 y 6.")
+        return value
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        prefijo = attrs.get("prefijo", self.instance.prefijo if self.instance else "")
+        longitud_total = attrs.get("longitud_total", self.instance.longitud_total if self.instance else None)
+        peso_inicio = attrs.get("peso_inicio", self.instance.peso_inicio if self.instance else 0)
+        peso_longitud = attrs.get("peso_longitud", self.instance.peso_longitud if self.instance else 1)
+        if longitud_total is not None:
+            if longitud_total < len(prefijo):
+                raise serializers.ValidationError(
+                    {"longitud_total": "La longitud total no puede ser menor que la longitud del prefijo."}
+                )
+            if peso_inicio + peso_longitud > longitud_total:
+                raise serializers.ValidationError(
+                    {"peso_longitud": "El rango del peso excede la longitud total configurada."}
+                )
+        return attrs
+
+
 class ProductoSerializer(serializers.ModelSerializer):
     unidad_label = serializers.CharField(source="get_unidad_display", read_only=True)
     unidad_codigo = serializers.CharField(read_only=True)
@@ -127,6 +268,8 @@ class ProductoSerializer(serializers.ModelSerializer):
     descuento_maximo_porcentaje = serializers.SerializerMethodField()
     precios_niveles = serializers.SerializerMethodField()
     precios = serializers.SerializerMethodField()
+    codigos_barra = ProductoCodigoBarraSerializer(many=True, read_only=True)
+    reglas_peso_variable = ReglaCodigoPesoVariableSerializer(many=True, read_only=True)
 
     class Meta:
         model = Producto
@@ -134,6 +277,8 @@ class ProductoSerializer(serializers.ModelSerializer):
             "id",
             "codigo",
             "codigo_barra",
+            "codigos_barra",
+            "reglas_peso_variable",
             "nombre",
             "categoria_id",
             "categoria_nombre",
@@ -264,6 +409,22 @@ class ProductoWriteSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Ya existe un producto con ese código exacto.")
         return cleaned
 
+    def validate_codigo_barra(self, value):
+        cleaned = (value or "").strip()
+        if not cleaned:
+            return ""
+        qs_cb = ProductoCodigoBarra.objects.filter(codigo__iexact=cleaned)
+        if self.instance is not None:
+            qs_cb = qs_cb.exclude(producto_id=self.instance.pk)
+        if qs_cb.exists():
+            raise serializers.ValidationError(f"Ya existe otro producto con el código de barra '{cleaned}'.")
+        qs_prod = Producto.objects.filter(codigo_barra__iexact=cleaned)
+        if self.instance is not None:
+            qs_prod = qs_prod.exclude(pk=self.instance.pk)
+        if qs_prod.exists():
+            raise serializers.ValidationError(f"Ya existe otro producto con el código de barra '{cleaned}'.")
+        return cleaned
+
     def validate_unidad(self, value):
         if value not in UnidadMedida.values:
             raise serializers.ValidationError("La unidad es unidad o libra.")
@@ -367,19 +528,47 @@ class ProductoWriteSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("El stock máximo no puede ser negativo.")
         return value
 
+    def _sincronizar_codigo_principal(self, product, codigo_barra_in_payload: bool):
+        if not codigo_barra_in_payload:
+            return
+        cb = (product.codigo_barra or "").strip()
+        if cb:
+            existente = ProductoCodigoBarra.objects.filter(codigo__iexact=cb).first()
+            if existente is not None and existente.producto_id == product.id:
+                existente.es_principal = True
+                existente.activo = True
+                existente.save()
+            elif existente is None:
+                ProductoCodigoBarra.objects.create(
+                    producto=product,
+                    codigo=cb,
+                    tipo_empaque=TipoEmpaque.UNIDAD,
+                    factor_conversion=Decimal("1.000"),
+                    es_principal=True,
+                    activo=True,
+                )
+        else:
+            ProductoCodigoBarra.objects.filter(producto=product, es_principal=True).update(es_principal=False)
+
     def update(self, instance, validated_data):
+        codigo_barra_in_payload = "codigo_barra" in validated_data
         if "categoria" in validated_data:
             cat = validated_data["categoria"]
             if cat is not None and "categoria_confirmada" not in validated_data:
                 validated_data["categoria_confirmada"] = True
             elif cat is None:
                 validated_data["categoria_confirmada"] = False
-        return super().update(instance, validated_data)
+        product = super().update(instance, validated_data)
+        self._sincronizar_codigo_principal(product, codigo_barra_in_payload)
+        return product
 
     def create(self, validated_data):
+        codigo_barra_in_payload = "codigo_barra" in validated_data and bool((validated_data.get("codigo_barra") or "").strip())
         if validated_data.get("categoria") is not None and "categoria_confirmada" not in validated_data:
             validated_data["categoria_confirmada"] = True
-        return super().create(validated_data)
+        product = super().create(validated_data)
+        self._sincronizar_codigo_principal(product, codigo_barra_in_payload)
+        return product
 
 
 class PrecioWriteSerializer(serializers.ModelSerializer):
