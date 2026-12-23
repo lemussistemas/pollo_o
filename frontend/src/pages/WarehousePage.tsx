@@ -8,6 +8,7 @@ import { ConteoFisicoPanel } from "../components/ConteoFisicoPanel.tsx"
 import { ErrorAlert } from "../components/ErrorAlert.tsx"
 import type { ErrorAlertValue } from "../components/ErrorAlert.tsx"
 import { IngresoRapidoCajasPanel } from "../components/IngresoRapidoCajasPanel.tsx"
+import { ProductCombobox } from "../components/ProductCombobox.tsx"
 import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
 import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
 import { TableFullscreenContainer } from "../components/TableFullscreenContainer.tsx"
@@ -1036,9 +1037,11 @@ export function WarehousePage() {
                       ))}
                     </select>
                   </label>
-                  <label>
-                    Producto *
-                    <label>
+                  <div style={{ display: "grid", gap: "0.3rem" }}>
+                    <label htmlFor="warehouse-individual-product">
+                      Producto *
+                    </label>
+                    <label style={{ fontSize: "0.82rem", fontWeight: 600 }}>
                       Escanear código de barras (USB/Bluetooth)
                       <input
                         value={barcodeScan}
@@ -1066,16 +1069,15 @@ export function WarehousePage() {
                         placeholder="Escanear código de barras..."
                       />
                     </label>
-                    <select value={productoId} onChange={(e) => onSelectProduct(e.target.value)} required>
-                      <option value="">Selecciona un producto…</option>
-                      {productos.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.codigo ? `[${p.codigo}] ` : ""}
-                          {p.nombre} ({p.unidad === "libra" ? "LB" : "UN"})
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                    <ProductCombobox
+                      id="warehouse-individual-product"
+                      productos={productos}
+                      value={productoId}
+                      onChange={(nextId) => onSelectProduct(nextId)}
+                      placeholder="Buscar por código, nombre o código de barras…"
+                      required
+                    />
+                  </div>
                   <label>
                     Cantidad {selectedProd ? `(${selectedProd.unidad === "libra" ? "Libras" : "Unidades"})` : ""} *
                     <input

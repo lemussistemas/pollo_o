@@ -3246,6 +3246,142 @@ select {
   color: #64748b;
 }
 
+/* ProductCombobox */
+.product-combobox {
+  position: relative;
+  width: 100%;
+}
+
+.product-combobox-control {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.product-combobox-input {
+  width: 100%;
+  padding-right: 2.1rem;
+  text-overflow: ellipsis;
+}
+
+.product-combobox-input.has-clear {
+  padding-right: 3.6rem;
+}
+
+.product-combobox-clear,
+.product-combobox-toggle {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: #64748b;
+  cursor: pointer;
+  padding: 0;
+  line-height: 1;
+}
+
+.product-combobox-clear {
+  right: 1.9rem;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.product-combobox-clear:hover {
+  background: #e2e8f0;
+  color: #0f172a;
+}
+
+.product-combobox-toggle {
+  right: 0.45rem;
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+}
+
+.product-combobox-toggle:hover:not(:disabled) {
+  color: #0f172a;
+}
+
+.product-combobox-toggle:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.product-combobox-dropdown {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  z-index: 90;
+  margin-top: 4px;
+  border-radius: 10px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.16);
+}
+
+.product-combobox-list {
+  max-height: 280px;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: 0.25rem 0;
+  font-size: 0.875rem;
+}
+
+.product-combobox-empty {
+  padding: 0.6rem 0.75rem;
+  text-align: center;
+  font-size: 0.82rem;
+  color: #64748b;
+}
+
+.product-combobox-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.45rem 0.75rem;
+  cursor: pointer;
+  color: #1e293b;
+  line-height: 1.35;
+}
+
+.product-combobox-option:hover,
+.product-combobox-option.is-highlighted {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.product-combobox-option.is-selected {
+  background: #eff6ff;
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.product-combobox-opt-label {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.product-combobox-opt-barcode {
+  flex-shrink: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.72rem;
+  color: #64748b;
+}
+
 /* Modal Card sólido blanco */
 .modal-card {
   position: relative;

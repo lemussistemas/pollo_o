@@ -4,6 +4,7 @@ import type { KeyboardEvent } from "react"
 import { api, resolveError } from "../api.ts"
 import { ErrorAlert } from "./ErrorAlert.tsx"
 import type { ErrorAlertValue } from "./ErrorAlert.tsx"
+import { ProductCombobox } from "./ProductCombobox.tsx"
 import type { BodegaUbicacion, EstadoTemperatura, IngresoRapidoLoteResponse } from "../types.ts"
 
 export type OpcionProductoBodega = {
@@ -78,6 +79,11 @@ export function IngresoRapidoCajasPanel({
     const found = productos.find((p) => String(p.id) === nextId)
     if (found?.bodega_asignada_id) {
       setBodegaId(String(found.bodega_asignada_id))
+    }
+    if (nextId) {
+      window.setTimeout(() => {
+        scanInputRef.current?.focus()
+      }, 0)
     }
   }
 
@@ -227,18 +233,17 @@ export function IngresoRapidoCajasPanel({
           </select>
         </label>
 
-        <label>
-          Producto *
-          <select value={productoId} onChange={(e) => handleSelectProduct(e.target.value)} required>
-            <option value="">Selecciona un producto…</option>
-            {productos.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.codigo ? `[${p.codigo}] ` : ""}
-                {p.nombre} ({p.unidad === "libra" ? "LB" : "UN"})
-              </option>
-            ))}
-          </select>
-        </label>
+        <div style={{ display: "grid", gap: "0.3rem" }}>
+          <label htmlFor="warehouse-rapido-product">Producto *</label>
+          <ProductCombobox
+            id="warehouse-rapido-product"
+            productos={productos}
+            value={productoId}
+            onChange={(nextId) => handleSelectProduct(nextId)}
+            placeholder="Buscar por código, nombre o código de barras…"
+            required
+          />
+        </div>
 
         <label>
           Estado térmico
