@@ -166,6 +166,18 @@ export function CajaChicaPanel() {
 
   async function onCreateFondo(e: FormEvent) {
     e.preventDefault()
+    if (!fondoNombre.trim()) {
+      setError("Ingresa el nombre del fondo de caja chica.")
+      return
+    }
+    if (!fondoResponsableId) {
+      setError("Selecciona el responsable del fondo.")
+      return
+    }
+    if (!fondoMontoFijo.trim() || Number(fondoMontoFijo) <= 0) {
+      setError("Ingresa un monto fijo mayor a cero.")
+      return
+    }
     setSaving(true)
     setError("")
     setSuccess("")
@@ -194,7 +206,19 @@ export function CajaChicaPanel() {
   async function onCreateEgreso(e: FormEvent) {
     e.preventDefault()
     if (!egresoFondo) return
+    if (!egresoFecha) {
+      setError("Selecciona la fecha del egreso.")
+      return
+    }
+    if (!egresoConcepto.trim()) {
+      setError("Ingresa el concepto del egreso.")
+      return
+    }
     const montoNum = Number(egresoMonto || 0)
+    if (!egresoMonto.trim() || !Number.isFinite(montoNum) || montoNum <= 0) {
+      setError("Ingresa un monto de egreso mayor a cero.")
+      return
+    }
     if (montoNum > Number(egresoFondo.saldo_actual)) {
       setError(`El egreso (${money(montoNum)}) excede el saldo disponible (${money(egresoFondo.saldo_actual)}).`)
       return
@@ -582,7 +606,7 @@ export function CajaChicaPanel() {
       </section>
 
       <Modal open={showFondoModal} onClose={() => setShowFondoModal(false)} title="Nuevo fondo de caja chica" maxWidthClass="max-w-md">
-        <form onSubmit={onCreateFondo} className="stack">
+        <form onSubmit={onCreateFondo} noValidate className="stack">
           <div className="field">
             <label>Nombre del fondo</label>
             <input
@@ -642,7 +666,7 @@ export function CajaChicaPanel() {
         title={egresoFondo ? `Registrar egreso · ${egresoFondo.nombre}` : "Registrar egreso"}
         maxWidthClass="max-w-md"
       >
-        <form onSubmit={onCreateEgreso} className="stack">
+        <form onSubmit={onCreateEgreso} noValidate className="stack">
           {egresoFondo ? (
             <p className="perm-help">
               Saldo disponible: <strong>{money(egresoFondo.saldo_actual)}</strong>
@@ -710,7 +734,7 @@ export function CajaChicaPanel() {
         title={repFondo ? `Solicitar reposición · ${repFondo.nombre}` : "Solicitar reposición"}
         maxWidthClass="max-w-md"
       >
-        <form onSubmit={onSolicitarReposicion} className="stack">
+        <form onSubmit={onSolicitarReposicion} noValidate className="stack">
           {repFondo ? (
             <p className="perm-help">
               Se repondrán <strong>{repFondo.egresos_pendientes_count} egresos</strong> por un total de{" "}

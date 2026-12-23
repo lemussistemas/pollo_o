@@ -4,6 +4,7 @@ import { Navigate, useSearchParams } from "react-router-dom"
 
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import { SmartNumberInput } from "../components/SmartNumberInput.tsx"
 import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
 import { TableFullscreenContainer } from "../components/TableFullscreenContainer.tsx"
 
@@ -207,9 +208,30 @@ export function ReturnPage() {
   async function onSubmitReturn(event: FormEvent) {
     event.preventDefault()
     if (!detalle?.carga) return
-    setSaving(true)
     setError("")
     setSuccess("")
+    for (const l of detalle.carga.lineas ?? []) {
+      const raw = counts[l.id] ?? ""
+      const val = Number(raw)
+      const maxFisico = Math.max(0, Number(l.pendiente))
+      if (String(raw).trim() === "" || !Number.isFinite(val) || val < 0 || val > maxFisico) {
+        setError(`Verifica la cantidad devuelta para "${l.producto_nombre}" (debe estar entre 0 y ${maxFisico}).`)
+        return
+      }
+    }
+    if (efectivoEntregado.trim() === "" || !Number.isFinite(Number(efectivoEntregado)) || Number(efectivoEntregado) < 0) {
+      setError("Ingresa el efectivo entregado (0 o mayor).")
+      return
+    }
+    if (
+      transferenciasReportadas.trim() === "" ||
+      !Number.isFinite(Number(transferenciasReportadas)) ||
+      Number(transferenciasReportadas) < 0
+    ) {
+      setError("Ingresa el monto de transferencias reportadas (0 o mayor).")
+      return
+    }
+    setSaving(true)
     try {
       const lineas = (detalle.carga?.lineas ?? []).map((l) => ({
         linea_id: l.id,
@@ -320,7 +342,7 @@ export function ReturnPage() {
                 </div>
               ) : null}
 
-              <form onSubmit={onSubmitReturn} className="stack">
+              <form onSubmit={onSubmitReturn} noValidate className="stack">
                 <div className="table-scroll">
                   <table>
                     <thead>
@@ -369,14 +391,13 @@ export function ReturnPage() {
                               {detalle.retorno || !canOperate ? (
                                 <strong>{fmtQty(l.regresado ?? 0, l.unidad)}</strong>
                               ) : (
-                                <input
-                                  type="number"
-                                  step="0.001"
-                                  min="0"
+                                <SmartNumberInput
+                                  decimals={3}
+                                  min={0}
                                   max={maxFisico}
                                   style={{ width: "110px", textAlign: "right" }}
                                   value={counts[l.id] ?? "0"}
-                                  onChange={(e) => setCounts({ ...counts, [l.id]: e.target.value })}
+                                  onChange={(val) => setCounts({ ...counts, [l.id]: val })}
                                   required
                                 />
                               )}
@@ -414,23 +435,21 @@ export function ReturnPage() {
                       <div className="filter-grid">
                         <label>
                           Efectivo entregado (L) *
-                          <input
-                            type="number"
-                            step="0.01"
-                            min="0"
+                          <SmartNumberInput
+                            decimals={2}
+                            min={0}
                             value={efectivoEntregado}
-                            onChange={(e) => setEfectivoEntregado(e.target.value)}
+                            onChange={setEfectivoEntregado}
                             required
                           />
                         </label>
                         <label>
                           Transferencias reportadas (L) *
-                          <input
-                            type="number"
-                            step="0.01"
-                            min="0"
+                          <SmartNumberInput
+                            decimals={2}
+                            min={0}
                             value={transferenciasReportadas}
-                            onChange={(e) => setTransferenciasReportadas(e.target.value)}
+                            onChange={setTransferenciasReportadas}
                             required
                           />
                         </label>

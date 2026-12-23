@@ -3,6 +3,8 @@ import type { FormEvent } from "react"
 
 import { ApiError, api } from "../api.ts"
 import { getLocalDateISO } from "../date.ts"
+import { SearchableSelect } from "./SearchableSelect.tsx"
+import { SmartNumberInput } from "./SmartNumberInput.tsx"
 
 export type SolicitudLinea = {
   id: number
@@ -187,6 +189,18 @@ export function SolicitudesCargaPanel({ onUpdated }: { onUpdated: () => Promise<
 
   async function onCreateSolicitud(e: FormEvent) {
     e.preventDefault()
+    if (!vehiculoId) {
+      setError("Selecciona un vehículo para la solicitud.")
+      return
+    }
+    if (!fechaSol) {
+      setError("Selecciona la fecha solicitada.")
+      return
+    }
+    if (draftLines.length === 0 && modalidad !== "encargo_gerencia") {
+      setError("Agrega al menos un producto a la solicitud.")
+      return
+    }
     setSaving(true)
     setError("")
     setSuccess("")
@@ -304,7 +318,7 @@ export function SolicitudesCargaPanel({ onUpdated }: { onUpdated: () => Promise<
       {data.puede_solicitar ? (
         <section className="panel">
           <h2>Nueva solicitud de carga (no descuenta bodega hasta chequeo físico)</h2>
-          <form onSubmit={onCreateSolicitud} style={{ display: "grid", gap: "0.75rem" }}>
+          <form onSubmit={onCreateSolicitud} noValidate style={{ display: "grid", gap: "0.75rem" }}>
             <div className="filters-row">
               <label className="field">
                 <span>Vehículo</span>
@@ -347,18 +361,29 @@ export function SolicitudesCargaPanel({ onUpdated }: { onUpdated: () => Promise<
             <div className="filters-row" style={{ alignItems: "flex-end" }}>
               <label className="field" style={{ flex: 2 }}>
                 <span>Producto (stock actual en bodega)</span>
-                <select value={selProdId} onChange={(e) => setSelProdId(e.target.value)}>
-                  <option value="">Selecciona un producto...</option>
-                  {stockConExistencia.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.codigo ? `[${p.codigo}] ` : ""}{p.nombre} — Disp: {fmtQty(p.stock_disponible, p.unidad)}
-                    </option>
-                  ))}
-                </select>
+                <SearchableSelect
+                  value={selProdId}
+                  onChange={setSelProdId}
+                  placeholder="Selecciona un producto..."
+                  searchPlaceholder="Buscar por código o nombre…"
+                  options={stockConExistencia.map((p) => ({
+                    value: String(p.id),
+                    label: `${p.codigo ? `[${p.codigo}] ` : ""}${p.nombre}`,
+                    sublabel: `Disp: ${fmtQty(p.stock_disponible, p.unidad)}`,
+                    keywords: p.codigo ?? "",
+                  }))}
+                />
               </label>
               <label className="field" style={{ maxWidth: 160 }}>
                 <span>Cantidad</span>
-                <input type="number" step="0.001" min="0.001" value={selCant} onChange={(e) => setSelCant(e.target.value)} placeholder="0" />
+                <SmartNumberInput
+                  decimals={3}
+                  min={0.001}
+                  value={selCant}
+                  onChange={setSelCant}
+                  placeholder="0"
+                  onEnter={addDraftLine}
+                />
               </label>
               <button type="button" className="secondary" onClick={addDraftLine}>
                 + Agregar producto
@@ -533,12 +558,11 @@ export function SolicitudesCargaPanel({ onUpdated }: { onUpdated: () => Promise<
                         <td>{l.producto_nombre}</td>
                         <td>{fmtQty(l.cantidad_solicitada, l.unidad)}</td>
                         <td>
-                          <input
-                            type="number"
-                            step="0.001"
-                            min="0"
+                          <SmartNumberInput
+                            decimals={3}
+                            min={0}
                             value={revQtys[l.producto_id] ?? ""}
-                            onChange={(e) => setRevQtys((prev) => ({ ...prev, [l.producto_id]: e.target.value }))}
+                            onChange={(val) => setRevQtys((prev) => ({ ...prev, [l.producto_id]: val }))}
                             style={{ width: 110 }}
                           />
                         </td>
@@ -573,7 +597,7 @@ export function SolicitudesCargaPanel({ onUpdated }: { onUpdated: () => Promise<
                 Cerrar
               </button>
             </div>
-            <form onSubmit={submitBodegaCheck} className="modal-body-blocking" style={{ display: "grid", gap: "0.85rem" }}>
+            <form onSubmit={submitBodegaCheck} noValidate className="modal-body-blocking" style={{ display: "grid", gap: "0.85rem" }}>
               <p className="perm-help">
                 Al aprobar esta salida, el inventario se descontará de Bodega, se transferirá al camión y la ruta quedará habilitada.
               </p>
@@ -592,12 +616,11 @@ export function SolicitudesCargaPanel({ onUpdated }: { onUpdated: () => Promise<
                         <td>{l.producto_nombre}</td>
                         <td>{fmtQty(l.cantidad_aprobada ?? l.cantidad_solicitada, l.unidad)}</td>
                         <td>
-                          <input
-                            type="number"
-                            step="0.001"
-                            min="0"
+                          <SmartNumberInput
+                            decimals={3}
+                            min={0}
                             value={bodegaQtys[l.id] ?? ""}
-                            onChange={(e) => setBodegaQtys((prev) => ({ ...prev, [l.id]: e.target.value }))}
+                            onChange={(val) => setBodegaQtys((prev) => ({ ...prev, [l.id]: val }))}
                             style={{ width: 110 }}
                           />
                         </td>
@@ -658,6 +681,18 @@ export function EncargosGerenciaPanel({ onUpdated }: { onUpdated: () => Promise<
 
   async function onCreate(e: FormEvent) {
     e.preventDefault()
+    if (!asunto.trim()) {
+      setError("Indica el asunto del encargo.")
+      return
+    }
+    if (!vendedorId) {
+      setError("Selecciona el vendedor responsable.")
+      return
+    }
+    if (!fechaPrevista) {
+      setError("Selecciona la fecha prevista del encargo.")
+      return
+    }
     setSaving(true)
     setError("")
     setSuccess("")
@@ -716,7 +751,7 @@ export function EncargosGerenciaPanel({ onUpdated }: { onUpdated: () => Promise<
       {data.puede_crear ? (
         <section className="panel">
           <h2>Asignar nuevo encargo de Gerencia</h2>
-          <form onSubmit={onCreate} style={{ display: "grid", gap: "0.75rem" }}>
+          <form onSubmit={onCreate} noValidate style={{ display: "grid", gap: "0.75rem" }}>
             <div className="filters-row">
               <label className="field" style={{ flex: 2 }}>
                 <span>Asunto del encargo</span>

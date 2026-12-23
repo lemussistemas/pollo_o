@@ -501,7 +501,7 @@ export function InvoiceSheet({
         ) : null}
 
         {abierta && saldo > 0 ? (
-          <form className="invoice-actions" onSubmit={abonar}>
+          <form className="invoice-actions" noValidate onSubmit={abonar}>
             <h3>Abono (Saldo: {lempiras(factura.saldo)})</h3>
             <label>
               Forma
@@ -530,7 +530,7 @@ export function InvoiceSheet({
         ) : null}
 
         {abierta && saldo > 0 ? (
-          <form className="invoice-actions" onSubmit={acreditar}>
+          <form className="invoice-actions" noValidate onSubmit={acreditar}>
             <h3>Nota de crédito</h3>
             <p className="perm-help">
               Devuelve cantidad a lo pendiente y baja el saldo. No puede dejar el documento por debajo de lo cobrado.

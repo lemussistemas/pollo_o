@@ -10,6 +10,7 @@ import { Modal } from "../components/Modal.tsx"
 import { ClientesMap } from "../components/ClientesMap.tsx"
 import { PreciosEspecialesPanel } from "../components/PreciosEspecialesPanel.tsx"
 import { SearchableSelect } from "../components/SearchableSelect.tsx"
+import { SmartNumberInput } from "../components/SmartNumberInput.tsx"
 import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
 import { TableFullscreenContainer } from "../components/TableFullscreenContainer.tsx"
 import type { Cliente, ClienteOpciones, Paginated, SolicitudCredito } from "../types.ts"
@@ -84,6 +85,7 @@ export function ClientsPage() {
   const [opciones, setOpciones] = useState<ClienteOpciones | null>(null)
   const [pageData, setPageData] = useState<Paginated<Cliente> | null>(null)
   const [solicitudes, setSolicitudes] = useState<SolicitudCredito[]>([])
+  const [allCreditClients, setAllCreditClients] = useState<Cliente[]>([])
   const [page, setPage] = useState(1)
 
   // Filters
@@ -173,6 +175,25 @@ export function ClientsPage() {
     setSolicitudes(data)
   }, [])
 
+  const loadAllCreditClients = useCallback(async () => {
+    const first = await api<Paginated<Cliente>>("/api/clientes/?page=1")
+    const collected = [...(first.results ?? [])]
+    const total = first.count ?? collected.length
+    const pageSize = collected.length || 25
+    const pages = Math.ceil(total / pageSize)
+    if (pages > 1) {
+      const rest = await Promise.all(
+        Array.from({ length: pages - 1 }, (_, idx) =>
+          api<Paginated<Cliente>>(`/api/clientes/?page=${idx + 2}`),
+        ),
+      )
+      for (const r of rest) {
+        collected.push(...(r.results ?? []))
+      }
+    }
+    setAllCreditClients(collected)
+  }, [])
+
   useEffect(() => {
     if (!allowed) return
     void loadOpciones().catch((e: unknown) =>
@@ -191,6 +212,11 @@ export function ClientsPage() {
     if (!allowed) return
     void loadSolicitudes().catch(() => {})
   }, [allowed, loadSolicitudes])
+
+  useEffect(() => {
+    if (!allowed || !canManage) return
+    void loadAllCreditClients().catch(() => {})
+  }, [allowed, canManage, loadAllCreditClients])
 
   const { sortedItems: sortedClientes, sortConfig: cliSort, requestSort: sortCli } = useSortableData(
     pageData?.results ?? [],
@@ -374,7 +400,15 @@ export function ClientsPage() {
 
   async function onAssignClientPrice(e: FormEvent) {
     e.preventDefault()
-    if (!editing || !priceProdId || !priceManual) return
+    if (!editing) return
+    if (!priceProdId) {
+      setPriceError("Selecciona un producto.")
+      return
+    }
+    if (!priceManual.trim() || !Number.isFinite(Number(priceManual)) || Number(priceManual) <= 0) {
+      setPriceError("Ingresa un precio especial mayor a cero.")
+      return
+    }
     setPriceSaving(true)
     setPriceError("")
     try {
@@ -435,10 +469,40 @@ export function ClientsPage() {
 
   async function onSaveClient(event: FormEvent) {
     event.preventDefault()
-    setSaving(true)
     setError(null)
     setWarning("")
     setSuccess("")
+    if (!nombre.trim()) {
+      setError("Ingresa el nombre del cliente.")
+      return
+    }
+    if (!editing && !telefono.trim()) {
+      setError("Ingresa el teléfono del cliente (obligatorio para clientes nuevos).")
+      return
+    }
+    if (!zona) {
+      setError("Selecciona la zona del cliente.")
+      return
+    }
+    if (!ruta) {
+      setError("Selecciona la ruta del cliente.")
+      return
+    }
+    if (!puntoId) {
+      setError("Selecciona el punto de venta del cliente.")
+      return
+    }
+    if (canCredit && creditoHab) {
+      if (!limiteCredito.trim() || !Number.isFinite(Number(limiteCredito)) || Number(limiteCredito) <= 0) {
+        setError("Ingresa un límite de crédito mayor a cero.")
+        return
+      }
+      if (!diasCredito.trim() || !Number.isFinite(Number(diasCredito)) || Number(diasCredito) < 1) {
+        setError("Ingresa los días de crédito (mínimo 1 día).")
+        return
+      }
+    }
+    setSaving(true)
     try {
       const payload: Record<string, unknown> = {
         nombre: nombre.trim(),
@@ -512,7 +576,7 @@ export function ClientsPage() {
       }
       setShowForm(false)
       setEditing(null)
-      await Promise.all([loadClients(), loadOpciones()])
+      await Promise.all([loadClients(), loadOpciones(), loadAllCreditClients()])
     } catch (cause: unknown) {
       setError(resolveError(cause, "No se pudo guardar el cliente."))
     } finally {
@@ -522,9 +586,17 @@ export function ClientsPage() {
 
   async function onCreateCreditRequest(event: FormEvent) {
     event.preventDefault()
-    setSaving(true)
     setError(null)
     setSuccess("")
+    if (!reqClienteId) {
+      setError("Selecciona un cliente para solicitar crédito.")
+      return
+    }
+    if (!reqMonto.trim() || !Number.isFinite(Number(reqMonto)) || Number(reqMonto) <= 0) {
+      setError("Ingresa un monto solicitado mayor a cero.")
+      return
+    }
+    setSaving(true)
     try {
       await api<SolicitudCredito>("/api/clientes/creditos/solicitudes/", {
         method: "POST",
@@ -731,7 +803,7 @@ export function ClientsPage() {
             title={editing ? `Editar cliente: ${editing.nombre}` : "Registrar cliente nuevo"}
             maxWidthClass="max-w-3xl"
           >
-            <form className="stack" onSubmit={onSaveClient}>
+            <form className="stack" onSubmit={onSaveClient} noValidate>
                 <div className="filter-grid">
                   <label>
                     Nombre del cliente *
@@ -833,24 +905,23 @@ export function ClientsPage() {
                       <>
                         <label>
                           Límite de crédito (L)
-                          <input
-                            type="number"
-                            step="0.01"
-                            min="0.01"
+                          <SmartNumberInput
+                            decimals={2}
+                            min={0.01}
                             value={limiteCredito}
-                            onChange={(e) => setLimiteCredito(e.target.value)}
+                            onChange={setLimiteCredito}
+                            placeholder="0.00"
                             required
                           />
                         </label>
                         <label>
                           Días de crédito
-                          <input
-                            type="number"
-                            step="1"
-                            min="1"
-                            max="365"
+                          <SmartNumberInput
+                            decimals={0}
+                            min={1}
+                            max={365}
                             value={diasCredito}
-                            onChange={(e) => setDiasCredito(e.target.value)}
+                            onChange={setDiasCredito}
                             required
                           />
                         </label>
@@ -876,21 +947,21 @@ export function ClientsPage() {
                   </label>
                   <label>
                     Latitud (GPS opcional)
-                    <input
-                      type="number"
-                      step="0.000001"
+                    <SmartNumberInput
+                      decimals={6}
+                      allowNegative
                       value={latitud}
-                      onChange={(e) => setLatitud(e.target.value)}
+                      onChange={setLatitud}
                       placeholder="Ej. 15.481000"
                     />
                   </label>
                   <label>
                     Longitud (GPS opcional)
-                    <input
-                      type="number"
-                      step="0.000001"
+                    <SmartNumberInput
+                      decimals={6}
+                      allowNegative
                       value={longitud}
-                      onChange={(e) => setLongitud(e.target.value)}
+                      onChange={setLongitud}
                       placeholder="Ej. -86.570000"
                     />
                   </label>
@@ -1072,21 +1143,21 @@ export function ClientsPage() {
                       <div className="filter-grid">
                         <label>
                           Latitud del equipo (opcional)
-                          <input
-                            type="number"
-                            step="0.000001"
+                          <SmartNumberInput
+                            decimals={6}
+                            allowNegative
                             value={equipoLatitud}
-                            onChange={(e) => setEquipoLatitud(e.target.value)}
+                            onChange={setEquipoLatitud}
                             placeholder="Ej. 15.481000"
                           />
                         </label>
                         <label>
                           Longitud del equipo (opcional)
-                          <input
-                            type="number"
-                            step="0.000001"
+                          <SmartNumberInput
+                            decimals={6}
+                            allowNegative
                             value={equipoLongitud}
-                            onChange={(e) => setEquipoLongitud(e.target.value)}
+                            onChange={setEquipoLongitud}
                             placeholder="Ej. -86.570000"
                           />
                         </label>
@@ -1118,6 +1189,7 @@ export function ClientsPage() {
                   {canPrice ? (
                     <form
                       onSubmit={onAssignClientPrice}
+                      noValidate
                       style={{
                         display: "grid",
                         gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 160px), 1fr))",
@@ -1156,13 +1228,12 @@ export function ClientsPage() {
                       </label>
                       <label style={{ margin: 0 }}>
                         Precio (L)
-                        <input
-                          type="number"
-                          step="0.01"
-                          min="0.01"
+                        <SmartNumberInput
+                          decimals={2}
+                          min={0.01}
                           value={priceManual}
-                          onChange={(e) => {
-                            setPriceManual(e.target.value)
+                          onChange={(val) => {
+                            setPriceManual(val)
                             setPriceTier("manual")
                           }}
                           placeholder="0.00"
@@ -1414,28 +1485,32 @@ export function ClientsPage() {
               <p className="perm-help" style={{ marginBottom: "0.75rem" }}>
                 Los vendedores y puntos de venta no pueden autorizar crédito por su cuenta. Toda solicitud queda pendiente hasta que Gerencia la apruebe o rechace. Ruta foránea es estrictamente de contado.
               </p>
-              <form className="filter-grid" onSubmit={onCreateCreditRequest}>
+              <form className="filter-grid" onSubmit={onCreateCreditRequest} noValidate>
                 <label>
                   Cliente *
-                  <select value={reqClienteId} onChange={(e) => setReqClienteId(e.target.value)} required>
-                    <option value="">Selecciona un cliente…</option>
-                    {pageData?.results
+                  <SearchableSelect
+                    value={reqClienteId}
+                    onChange={setReqClienteId}
+                    placeholder="Selecciona un cliente…"
+                    searchPlaceholder="Buscar cliente por código, nombre, teléfono o RTN…"
+                    options={(allCreditClients.length > 0 ? allCreditClients : pageData?.results ?? [])
                       .filter((c) => c.punto.code !== "ruta_foranea")
-                      .map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.codigo} · {c.nombre} ({c.punto.name})
-                        </option>
-                      ))}
-                  </select>
+                      .map((c) => ({
+                        value: String(c.id),
+                        label: `${c.codigo} · ${c.nombre}`,
+                        sublabel: c.punto.name,
+                        keywords: `${c.telefono ?? ""} ${c.rtn ?? ""}`,
+                      }))}
+                  />
                 </label>
                 <label>
                   Monto solicitado (L) *
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0.01"
+                  <SmartNumberInput
+                    decimals={2}
+                    min={0.01}
                     value={reqMonto}
-                    onChange={(e) => setReqMonto(e.target.value)}
+                    onChange={setReqMonto}
+                    placeholder="0.00"
                     required
                   />
                 </label>
@@ -1504,15 +1579,14 @@ export function ClientsPage() {
                           {sol.estado === "pendiente" && canCredit ? (
                             <div className="stack">
                               <div className="actions">
-                                <input
-                                  type="number"
-                                  step="0.01"
-                                  min="0.01"
+                                <SmartNumberInput
+                                  decimals={2}
+                                  min={0.01}
                                   placeholder="Límite L"
                                   style={{ width: "110px" }}
                                   value={resolveAmount[sol.id] ?? sol.monto_solicitado}
-                                  onChange={(e) =>
-                                    setResolveAmount({ ...resolveAmount, [sol.id]: e.target.value })
+                                  onChange={(val) =>
+                                    setResolveAmount({ ...resolveAmount, [sol.id]: val })
                                   }
                                 />
                                 <input

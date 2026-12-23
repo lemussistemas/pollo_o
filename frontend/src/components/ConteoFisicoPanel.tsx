@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react"
 
 import { ApiError, api } from "../api.ts"
+import { SmartNumberInput } from "./SmartNumberInput.tsx"
 
 type UbicacionOption = {
   id: number
@@ -263,7 +264,7 @@ export function ConteoFisicoPanel({
             <h2>Nuevo Conteo Físico</h2>
           </div>
         </div>
-        <form className="filter-grid" onSubmit={onCrearConteo}>
+        <form className="filter-grid" onSubmit={onCrearConteo} noValidate>
           <label>
             Ubicación / Bodega
             <select value={ubicacionId} onChange={(e) => setUbicacionId(e.target.value)} required>
@@ -401,12 +402,11 @@ export function ConteoFisicoPanel({
                           {!selected.ciego_activo ? <td className="num">{l.existencia_sistema ?? "—"}</td> : null}
                           <td className="num" style={{ minWidth: 110 }}>
                             {editable ? (
-                              <input
-                                type="number"
-                                step="0.001"
-                                min="0"
+                              <SmartNumberInput
+                                decimals={3}
+                                min={0}
                                 value={capturas[l.id] ?? ""}
-                                onChange={(e) => setCapturas((prev) => ({ ...prev, [l.id]: e.target.value }))}
+                                onChange={(val) => setCapturas((prev) => ({ ...prev, [l.id]: val }))}
                                 placeholder="0.000"
                                 style={{ width: "100%", textAlign: "right" }}
                               />

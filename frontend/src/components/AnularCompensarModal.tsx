@@ -88,7 +88,7 @@ export function AnularCompensarModal({
             : "Esta acción afecta el inventario (Kárdex), CxC y el Cierre Diario de la fecha de emisión."}
         </div>
 
-        <form onSubmit={handleSubmit} className="stack-sm">
+        <form onSubmit={handleSubmit} noValidate className="stack-sm">
           <div className="stack-xs">
             <label
               style={{

@@ -1,4 +1,5 @@
 import { formatMoneyBlur, sanitizeMoneyInput } from "../money.ts"
+import { SmartNumberInput } from "./SmartNumberInput.tsx"
 
 export const DENOMINACIONES = ["500", "200", "100", "50", "20", "10", "5", "2", "1"] as const
 
@@ -81,14 +82,13 @@ export function BillDenominationInputs({ label, value, onChange, available, comp
                 <span>L {denom}</span>
                 {disp !== null ? <span className="bill-sub">Disp: {disp}</span> : null}
               </span>
-              <input
-                type="number"
-                min="0"
-                step="1"
+              <SmartNumberInput
+                decimals={0}
+                min={0}
                 value={value[denom] || ""}
                 placeholder="0"
                 style={{ width: "100%", textAlign: "right", padding: "0.25rem 0.4rem" }}
-                onChange={(e) => setBill(denom, e.target.value)}
+                onChange={(val) => setBill(denom, val)}
               />
             </label>
           )
@@ -103,6 +103,7 @@ export function BillDenominationInputs({ label, value, onChange, available, comp
             value={value.monedas === "0.00" ? "" : value.monedas}
             placeholder="0.00"
             style={{ width: "100%", textAlign: "right", padding: "0.25rem 0.4rem" }}
+            onFocus={(e) => e.currentTarget.select()}
             onChange={(e) => onChange({ ...value, monedas: sanitizeMoneyInput(e.target.value) })}
             onBlur={() => onChange({ ...value, monedas: formatMoneyBlur(value.monedas) || "0.00" })}
           />

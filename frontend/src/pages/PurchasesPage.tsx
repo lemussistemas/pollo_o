@@ -10,6 +10,7 @@ import { BANCOS_HONDURAS, TIPOS_PAGO_BANCO } from "../constants/bancos.ts"
 import { Modal } from "../components/Modal.tsx"
 import { ProgramacionPagosCxPPanel } from "../components/ProgramacionPagosCxPPanel.tsx"
 import { SearchableSelect } from "../components/SearchableSelect.tsx"
+import { SmartNumberInput } from "../components/SmartNumberInput.tsx"
 import { formatMoneyBlur, sanitizeMoneyInput } from "../money.ts"
 
 type Proveedor = {
@@ -169,7 +170,7 @@ export function PurchasesPage() {
   // Modal: Nueva compra
   const [showCompraModal, setShowCompraModal] = useState(false)
   const [compraError, setCompraError] = useState("")
-  const provRef = useRef<HTMLSelectElement>(null)
+  const provRef = useRef<HTMLButtonElement>(null)
   const numFacturaRef = useRef<HTMLInputElement>(null)
   const prodRef = useRef<HTMLSelectElement>(null)
   const cantRef = useRef<HTMLInputElement>(null)
@@ -180,7 +181,7 @@ export function PurchasesPage() {
   const [fechaCompra, setFechaCompra] = useState(() => getLocalDateISO())
   const [condicion, setCondicion] = useState("credito")
   const [ubicacionId, setUbicacionId] = useState("")
-  const [cestasFacturadas, setCestasFacturadas] = useState("0")
+  const [cestasFacturadas, setCestasFacturadas] = useState("")
   const [totalFacturaDeclarado, setTotalFacturaDeclarado] = useState("")
   const [tipoRetencion, setTipoRetencion] = useState("ninguna")
   const [pctRetencion, setPctRetencion] = useState("0")
@@ -600,7 +601,7 @@ export function PurchasesPage() {
       )
       setShowCompraModal(false)
       setNumFactura("")
-      setCestasFacturadas("0")
+      setCestasFacturadas("")
       setTotalFacturaDeclarado("")
       setNotaCompra("")
       setLineas([])
@@ -618,6 +619,10 @@ export function PurchasesPage() {
 
   async function onCreateProveedor(e: FormEvent) {
     e.preventDefault()
+    if (!pNombre.trim()) {
+      setError("Ingresa el nombre o razón social del proveedor.")
+      return
+    }
     setSaving(true)
     setError("")
     setSuccess("")
@@ -704,6 +709,10 @@ export function PurchasesPage() {
   async function onSaveAbono(e: FormEvent) {
     e.preventDefault()
     if (!abonoTarget) return
+    if (!abonoMonto.trim() || !Number.isFinite(Number(abonoMonto)) || Number(abonoMonto) <= 0) {
+      setError("Ingresa un monto a pagar mayor a cero.")
+      return
+    }
     setSaving(true)
     setError("")
     setSuccess("")
@@ -1229,14 +1238,19 @@ export function PurchasesPage() {
                 <div className="filter-grid">
                   <label>
                     Proveedor *
-                    <select ref={provRef} value={provId} onChange={(e) => handleSelectProveedor(e.target.value)}>
-                      <option value="">Selecciona proveedor…</option>
-                      {(data.proveedores ?? []).map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.nombre} {p.condicion_pago === "contado" ? "(Solo Contado)" : ""}
-                        </option>
-                      ))}
-                    </select>
+                    <SearchableSelect
+                      ref={provRef}
+                      value={provId}
+                      onChange={handleSelectProveedor}
+                      placeholder="Selecciona proveedor…"
+                      searchPlaceholder="Buscar proveedor por nombre o RTN…"
+                      options={(data.proveedores ?? []).map((p) => ({
+                        value: String(p.id),
+                        label: p.nombre,
+                        sublabel: p.condicion_pago === "contado" ? "Solo Contado" : undefined,
+                        keywords: p.rtn ?? "",
+                      }))}
+                    />
                   </label>
                   <label>
                     Número de factura / guía *
@@ -1269,12 +1283,11 @@ export function PurchasesPage() {
                   </label>
                   <label>
                     Cestas facturadas
-                    <input
-                      type="number"
-                      min="0"
-                      step="1"
+                    <SmartNumberInput
+                      decimals={0}
+                      min={0}
                       value={cestasFacturadas}
-                      onChange={(e) => setCestasFacturadas(e.target.value)}
+                      onChange={setCestasFacturadas}
                       placeholder="0"
                     />
                   </label>
@@ -1321,38 +1334,35 @@ export function PurchasesPage() {
                     </label>
                     <label>
                       Cantidad (Kárdex)
-                      <input
+                      <SmartNumberInput
                         ref={cantRef}
-                        type="number"
-                        step="0.001"
-                        min="0.001"
+                        decimals={3}
+                        min={0.001}
                         autoComplete="off"
                         value={selCant}
-                        onChange={(e) => setSelCant(e.target.value)}
+                        onChange={setSelCant}
                         placeholder="0"
                       />
                     </label>
                     <label>
                       Unidades
-                      <input
-                        type="number"
-                        step="0.001"
-                        min="0"
+                      <SmartNumberInput
+                        decimals={3}
+                        min={0}
                         autoComplete="off"
                         value={selUnidades}
-                        onChange={(e) => setSelUnidades(e.target.value)}
+                        onChange={setSelUnidades}
                         placeholder="Opcional"
                       />
                     </label>
                     <label>
                       Peso (Libras)
-                      <input
-                        type="number"
-                        step="0.001"
-                        min="0"
+                      <SmartNumberInput
+                        decimals={3}
+                        min={0}
                         autoComplete="off"
                         value={selPesoLb}
-                        onChange={(e) => setSelPesoLb(e.target.value)}
+                        onChange={setSelPesoLb}
                         placeholder="Opcional"
                       />
                     </label>
@@ -1513,14 +1523,12 @@ export function PurchasesPage() {
                       <>
                         <label>
                           Porcentaje (%)
-                          <input
-                            type="number"
-                            step="0.01"
-                            min="0"
-                            max="100"
+                          <SmartNumberInput
+                            decimals={2}
+                            min={0}
+                            max={100}
                             value={pctRetencion}
-                            onChange={(e) => {
-                              const pct = e.target.value
+                            onChange={(pct) => {
                               setPctRetencion(pct)
                               const sub = lineas.reduce((acc, l) => acc + Number(l.cantidad || 0) * Number(l.costo_unitario || 0), 0)
                               const isv = lineas.reduce(
@@ -1639,7 +1647,7 @@ export function PurchasesPage() {
         title="Nuevo proveedor"
         maxWidthClass="max-w-2xl"
       >
-        <form className="stack" onSubmit={onCreateProveedor}>
+        <form className="stack" onSubmit={onCreateProveedor} noValidate>
                 <div className="filter-grid">
                   <label>
                     Nombre o razón social *
@@ -1666,7 +1674,7 @@ export function PurchasesPage() {
                   </label>
                   <label>
                     Días de crédito
-                    <input type="number" min="0" value={pDias} onChange={(e) => setPDias(e.target.value)} />
+                    <SmartNumberInput decimals={0} min={0} value={pDias} onChange={setPDias} />
                   </label>
                 </div>
                 <div className="actions" style={{ justifyContent: "flex-end" }}>
@@ -1693,7 +1701,7 @@ export function PurchasesPage() {
               <p className="perm-help" style={{ marginBottom: "0.75rem" }}>
                 Factura <strong>{abonoTarget.numero_factura}</strong> · Saldo pendiente: <strong>{money(abonoTarget.saldo_pendiente)}</strong>
               </p>
-              <form className="stack" onSubmit={onSaveAbono}>
+              <form className="stack" onSubmit={onSaveAbono} noValidate>
                 <label>
                   Monto a pagar (L) *
                   <input
@@ -1763,13 +1771,12 @@ export function PurchasesPage() {
                     <div className="filter-grid" style={{ marginTop: "0.4rem" }}>
                       <label>
                         % Retención
-                        <input
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          max="100"
+                        <SmartNumberInput
+                          decimals={2}
+                          min={0}
+                          max={100}
                           value={abonoPctRet}
-                          onChange={(e) => setAbonoPctRet(e.target.value)}
+                          onChange={setAbonoPctRet}
                         />
                       </label>
                       <label>
@@ -1810,7 +1817,7 @@ export function PurchasesPage() {
         title={editProvTarget ? `Editar proveedor: ${editProvTarget.nombre}` : "Editar proveedor"}
         maxWidthClass="max-w-lg"
       >
-        <form className="stack" onSubmit={onSaveEditProveedor}>
+        <form className="stack" onSubmit={onSaveEditProveedor} noValidate>
           {editProvError ? <p className="error-banner">{editProvError}</p> : null}
           <div className="filter-grid">
             <label>
@@ -1823,12 +1830,12 @@ export function PurchasesPage() {
             {editProvCondicion === "credito" ? (
               <label>
                 Días de crédito
-                <input
-                  type="number"
-                  min="0"
-                  max="365"
+                <SmartNumberInput
+                  decimals={0}
+                  min={0}
+                  max={365}
                   value={editProvDias}
-                  onChange={(e) => setEditProvDias(e.target.value)}
+                  onChange={setEditProvDias}
                 />
               </label>
             ) : null}
@@ -1864,8 +1871,17 @@ export function PurchasesPage() {
         {devolucionTarget ? (
           <form
             className="stack"
+            noValidate
             onSubmit={async (e) => {
               e.preventDefault()
+              if (!devNotaProv.trim()) {
+                setDevError("Ingresa el N° de Nota de Crédito / Débito del proveedor.")
+                return
+              }
+              if (!devMotivo.trim()) {
+                setDevError("Ingresa el motivo de la devolución.")
+                return
+              }
               const lineas = (devolucionTarget.lineas ?? [])
                 .filter((l) => Number(devCantidades[l.id] || 0) > 0)
                 .map((l) => ({ compra_linea_id: l.id, cantidad: devCantidades[l.id] }))
@@ -1939,13 +1955,12 @@ export function PurchasesPage() {
                       <td className="num">{l.cantidad_recibida ?? l.cantidad}</td>
                       <td className="num">{money(l.costo_unitario)}</td>
                       <td className="num" style={{ minWidth: 120 }}>
-                        <input
-                          type="number"
-                          step="0.001"
-                          min="0"
+                        <SmartNumberInput
+                          decimals={3}
+                          min={0}
                           max={l.cantidad_recibida ?? l.cantidad}
                           value={devCantidades[l.id] ?? ""}
-                          onChange={(e) => setDevCantidades((prev) => ({ ...prev, [l.id]: e.target.value }))}
+                          onChange={(val) => setDevCantidades((prev) => ({ ...prev, [l.id]: val }))}
                           placeholder="0.000"
                           style={{ width: "100%", textAlign: "right" }}
                         />

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react"
 
 import { ApiError, api } from "../api.ts"
 import { getLocalDateISO } from "../date.ts"
+import { SmartNumberInput } from "./SmartNumberInput.tsx"
 
 type CompraPendiente = {
   id: number
@@ -102,6 +103,10 @@ export function ProgramacionPagosCxPPanel({
 
   async function onCrearProgramacion(e: React.FormEvent) {
     e.preventDefault()
+    if (!fechaProg) {
+      setError("Selecciona la fecha programada.")
+      return
+    }
     const lineas = facturasPendientes
       .filter((c) => seleccion[c.id]?.checked)
       .map((c) => ({
@@ -193,7 +198,7 @@ export function ProgramacionPagosCxPPanel({
             </div>
             <strong>Total seleccionado: {money(totalSeleccionado)}</strong>
           </div>
-          <form className="stack" onSubmit={onCrearProgramacion}>
+          <form className="stack" onSubmit={onCrearProgramacion} noValidate>
             <div className="filter-grid">
               <label>
                 Fecha programada
@@ -263,17 +268,16 @@ export function ProgramacionPagosCxPPanel({
                           <td>{c.fecha_vencimiento || "—"}</td>
                           <td className="num">{money(c.saldo_pendiente)}</td>
                           <td className="num" style={{ minWidth: 130 }}>
-                            <input
-                              type="number"
-                              step="0.01"
-                              min="0.01"
+                            <SmartNumberInput
+                              decimals={2}
+                              min={0.01}
                               max={c.saldo_pendiente}
                               disabled={!sel?.checked}
                               value={sel?.monto ?? c.saldo_pendiente}
-                              onChange={(e) =>
+                              onChange={(val) =>
                                 setSeleccion((prev) => ({
                                   ...prev,
-                                  [c.id]: { checked: true, monto: e.target.value },
+                                  [c.id]: { checked: true, monto: val },
                                 }))
                               }
                               style={{ width: "100%", textAlign: "right" }}

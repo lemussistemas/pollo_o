@@ -10,6 +10,7 @@ import type { ErrorAlertValue } from "../components/ErrorAlert.tsx"
 import { IngresoRapidoCajasPanel } from "../components/IngresoRapidoCajasPanel.tsx"
 import { ProductCombobox } from "../components/ProductCombobox.tsx"
 import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
+import { SmartNumberInput } from "../components/SmartNumberInput.tsx"
 import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
 import { TableFullscreenContainer } from "../components/TableFullscreenContainer.tsx"
 import { useAuth } from "../auth/useAuth.ts"
@@ -516,6 +517,10 @@ export function WarehousePage() {
   async function onSaveEdit(event: FormEvent) {
     event.preventDefault()
     if (!editing) return
+    if (!editQty.trim() || !Number.isFinite(Number(editQty)) || Number(editQty) < 0) {
+      setError("Ingresa una cantidad corregida válida (0 o mayor).")
+      return
+    }
     setSaving(true)
     setError(null)
     setSuccess("")
@@ -574,6 +579,10 @@ export function WarehousePage() {
   async function onConfirmReception(event: FormEvent) {
     event.preventDefault()
     if (!verifyingCompra) return
+    if (verifyCestas.trim() === "" || !Number.isFinite(Number(verifyCestas)) || Number(verifyCestas) < 0) {
+      setError("Ingresa la cantidad de cestas recibidas físicamente.")
+      return
+    }
     setSaving(true)
     setError(null)
     setSuccess("")
@@ -718,7 +727,11 @@ export function WarehousePage() {
   async function onSaveStockMinimo(event: FormEvent) {
     event.preventDefault()
     if (!stockMinTarget) return
-    const minVal = stockMinTarget.stockMinimo.trim() === "" ? "0" : stockMinTarget.stockMinimo.trim()
+    if (stockMinTarget.stockMinimo.trim() === "") {
+      setError("Ingresa el stock mínimo.")
+      return
+    }
+    const minVal = stockMinTarget.stockMinimo.trim()
     const maxVal = stockMinTarget.stockMaximo.trim()
     if (maxVal !== "" && Number(maxVal) < Number(minVal)) {
       setError("El stock máximo debe ser mayor o igual al stock mínimo.")
@@ -750,9 +763,21 @@ export function WarehousePage() {
 
   async function onSubmitManifiesto(event: FormEvent) {
     event.preventDefault()
-    setSavingManifiesto(true)
     setError(null)
     setSuccess("")
+    if (!manNumero.trim()) {
+      setError("Ingresa el número de manifiesto.")
+      return
+    }
+    if (!manFecha) {
+      setError("Selecciona la fecha del manifiesto.")
+      return
+    }
+    if (!manProveedor.trim()) {
+      setError("Ingresa el proveedor u origen del manifiesto.")
+      return
+    }
+    setSavingManifiesto(true)
     try {
       const lineasPayload = manLineas
         .filter((l) => l.producto_id && Number(l.cantidad) > 0)
@@ -1080,12 +1105,11 @@ export function WarehousePage() {
                   </div>
                   <label>
                     Cantidad {selectedProd ? `(${selectedProd.unidad === "libra" ? "Libras" : "Unidades"})` : ""} *
-                    <input
-                      type="number"
-                      step="0.001"
-                      min="0.001"
+                    <SmartNumberInput
+                      decimals={3}
+                      min={0.001}
                       value={cantidad}
-                      onChange={(e) => setCantidad(e.target.value)}
+                      onChange={setCantidad}
                       placeholder="Ej. 25"
                       required
                     />
@@ -1153,16 +1177,15 @@ export function WarehousePage() {
               </button>
             </div>
             <div className="modal-body-blocking">
-              <form className="stack" onSubmit={onSaveEdit}>
+              <form className="stack" onSubmit={onSaveEdit} noValidate>
                 <div className="filter-grid">
                   <label>
                     Cantidad corregida ({editing.unidad === "libra" ? "LB" : "UN"}) *
-                    <input
-                      type="number"
-                      step="0.001"
-                      min="0"
+                    <SmartNumberInput
+                      decimals={3}
+                      min={0}
                       value={editQty}
-                      onChange={(e) => setEditQty(e.target.value)}
+                      onChange={setEditQty}
                       required
                     />
                   </label>
@@ -1236,7 +1259,7 @@ export function WarehousePage() {
                 </div>
               ) : null}
 
-              <form className="stack" onSubmit={onConfirmReception}>
+              <form className="stack" onSubmit={onConfirmReception} noValidate>
                 <div
                   className="filter-grid"
                   style={{
@@ -1260,12 +1283,11 @@ export function WarehousePage() {
                   </div>
                   <label>
                     Cestas recibidas físicamente *
-                    <input
-                      type="number"
-                      min="0"
-                      step="1"
+                    <SmartNumberInput
+                      decimals={0}
+                      min={0}
                       value={verifyCestas}
-                      onChange={(e) => setVerifyCestas(e.target.value)}
+                      onChange={setVerifyCestas}
                       required
                     />
                   </label>
@@ -1307,22 +1329,20 @@ export function WarehousePage() {
                               </div>
                             </td>
                             <td>
-                              <input
-                                type="number"
-                                step="0.001"
-                                min="0"
+                              <SmartNumberInput
+                                decimals={3}
+                                min={0}
                                 value={row.unidades_recibidas}
-                                onChange={(e) => updateVerifyLine(idx, { unidades_recibidas: e.target.value })}
+                                onChange={(val) => updateVerifyLine(idx, { unidades_recibidas: val })}
                                 style={{ minWidth: 85 }}
                               />
                             </td>
                             <td>
-                              <input
-                                type="number"
-                                step="0.001"
-                                min="0"
+                              <SmartNumberInput
+                                decimals={3}
+                                min={0}
                                 value={row.peso_libras_recibido}
-                                onChange={(e) => updateVerifyLine(idx, { peso_libras_recibido: e.target.value })}
+                                onChange={(val) => updateVerifyLine(idx, { peso_libras_recibido: val })}
                                 style={{ minWidth: 95 }}
                               />
                             </td>
@@ -1389,7 +1409,7 @@ export function WarehousePage() {
             </p>
           </div>
           {canOperate ? (
-            <form className="stack" onSubmit={onSubmitManifiesto} style={{ padding: "0.85rem", background: "#f8fafc", borderRadius: 8, border: "1px solid var(--line)" }}>
+            <form className="stack" onSubmit={onSubmitManifiesto} noValidate style={{ padding: "0.85rem", background: "#f8fafc", borderRadius: 8, border: "1px solid var(--line)" }}>
               <div className="filter-grid">
                 <label>
                   Número de manifiesto *
@@ -1442,50 +1462,45 @@ export function WarehousePage() {
                 </div>
                 {manLineas.map((lin, idx) => (
                   <div key={idx} className="filter-grid" style={{ alignItems: "end" }}>
-                    <label>
-                      Producto *
-                      <select
+                    <div style={{ display: "grid", gap: "0.3rem" }}>
+                      <label htmlFor={`manifiesto-prod-${idx}`}>Producto *</label>
+                      <ProductCombobox
+                        id={`manifiesto-prod-${idx}`}
+                        productos={productos}
                         value={lin.producto_id}
-                        onChange={(e) =>
+                        onChange={(nextId) =>
                           setManLineas((prev) =>
-                            prev.map((row, i) => (i === idx ? { ...row, producto_id: e.target.value } : row)),
+                            prev.map((row, i) => (i === idx ? { ...row, producto_id: nextId } : row)),
                           )
                         }
+                        placeholder="Buscar por código, nombre o código de barras…"
                         required
-                      >
-                        <option value="">Selecciona producto…</option>
-                        {productos.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.codigo ? `[${p.codigo}] ` : ""}{p.nombre} ({p.unidad === "libra" ? "LB" : "UN"})
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                      />
+                    </div>
                     <label>
                       Cantidad *
-                      <input
-                        type="number"
-                        step="0.001"
-                        min="0.001"
+                      <SmartNumberInput
+                        decimals={3}
+                        min={0.001}
                         value={lin.cantidad}
-                        onChange={(e) =>
+                        onChange={(val) =>
                           setManLineas((prev) =>
-                            prev.map((row, i) => (i === idx ? { ...row, cantidad: e.target.value } : row)),
+                            prev.map((row, i) => (i === idx ? { ...row, cantidad: val } : row)),
                           )
                         }
+                        placeholder="0.000"
                         required
                       />
                     </label>
                     <label>
                       Costo unit. (opcional)
-                      <input
-                        type="number"
-                        step="0.0001"
-                        min="0"
+                      <SmartNumberInput
+                        decimals={4}
+                        min={0}
                         value={lin.costo_unitario}
-                        onChange={(e) =>
+                        onChange={(val) =>
                           setManLineas((prev) =>
-                            prev.map((row, i) => (i === idx ? { ...row, costo_unitario: e.target.value } : row)),
+                            prev.map((row, i) => (i === idx ? { ...row, costo_unitario: val } : row)),
                           )
                         }
                         placeholder="Usa costo actual"
@@ -1578,32 +1593,30 @@ export function WarehousePage() {
               </button>
             </div>
             <div className="modal-body-blocking">
-              <form className="stack" onSubmit={onSaveStockMinimo}>
+              <form className="stack" onSubmit={onSaveStockMinimo} noValidate>
                 <p style={{ margin: 0 }}>
                   Producto: <strong>{stockMinTarget.productoNombre}</strong>
                 </p>
                 <label>
                   Stock mínimo en {stockMinTarget.ubicacionNombre} *
-                  <input
-                    type="number"
-                    step="0.001"
-                    min="0"
+                  <SmartNumberInput
+                    decimals={3}
+                    min={0}
                     value={stockMinTarget.stockMinimo}
-                    onChange={(e) =>
-                      setStockMinTarget((prev) => (prev ? { ...prev, stockMinimo: e.target.value } : null))
+                    onChange={(val) =>
+                      setStockMinTarget((prev) => (prev ? { ...prev, stockMinimo: val } : null))
                     }
                     required
                   />
                 </label>
                 <label>
                   Stock máximo (opcional)
-                  <input
-                    type="number"
-                    step="0.001"
-                    min="0"
+                  <SmartNumberInput
+                    decimals={3}
+                    min={0}
                     value={stockMinTarget.stockMaximo}
-                    onChange={(e) =>
-                      setStockMinTarget((prev) => (prev ? { ...prev, stockMaximo: e.target.value } : null))
+                    onChange={(val) =>
+                      setStockMinTarget((prev) => (prev ? { ...prev, stockMaximo: val } : null))
                     }
                     placeholder="Opcional"
                   />
@@ -1635,7 +1648,7 @@ export function WarehousePage() {
               </button>
             </div>
             <div className="modal-body-blocking">
-              <form className="stack" onSubmit={onSubmitTransfer}>
+              <form className="stack" onSubmit={onSubmitTransfer} noValidate>
                 <div
                   className="filter-grid"
                   style={{
@@ -1683,13 +1696,12 @@ export function WarehousePage() {
                 </label>
                 <label>
                   Cantidad a trasladar ({transferTarget.unidad === "libra" ? "Libras" : "Unidades"}) *
-                  <input
-                    type="number"
-                    step="0.001"
-                    min="0.001"
+                  <SmartNumberInput
+                    decimals={3}
+                    min={0.001}
                     max={Number(transferTarget.cantidad)}
                     value={transferQty}
-                    onChange={(e) => setTransferQty(e.target.value)}
+                    onChange={setTransferQty}
                     placeholder={`Máx. ${Number(transferTarget.cantidad)}`}
                     required
                   />
@@ -1774,13 +1786,12 @@ export function WarehousePage() {
                 </div>
                 <label>
                   Cantidad de merma / pérdida ({mermaTarget.unidad === "libra" ? "Libras" : "Unidades"}) *
-                  <input
-                    type="number"
-                    step="0.001"
-                    min="0.001"
+                  <SmartNumberInput
+                    decimals={3}
+                    min={0.001}
                     max={Number(mermaTarget.cantidad)}
                     value={mermaQty}
-                    onChange={(e) => setMermaQty(e.target.value)}
+                    onChange={setMermaQty}
                     placeholder={`Máx. ${Number(mermaTarget.cantidad)}`}
                     required
                   />

@@ -7,6 +7,8 @@ import { useAuth } from "../auth/useAuth.ts"
 import { ErrorAlert } from "../components/ErrorAlert.tsx"
 import type { ErrorAlertValue } from "../components/ErrorAlert.tsx"
 import { Modal } from "../components/Modal.tsx"
+import { SearchableSelect } from "../components/SearchableSelect.tsx"
+import { SmartNumberInput } from "../components/SmartNumberInput.tsx"
 import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
 import { TableFullscreenContainer } from "../components/TableFullscreenContainer.tsx"
 import type { Categoria, Paginated, Producto } from "../types.ts"
@@ -285,6 +287,14 @@ export function ProductsPage() {
 
   async function onSaveProduct(event: FormEvent) {
     event.preventDefault()
+    if (!form.nombre.trim()) {
+      setError("Ingresa la descripción o nombre del producto.")
+      return
+    }
+    if (!form.precio_base.trim() || !Number.isFinite(Number(form.precio_base)) || Number(form.precio_base) < 0) {
+      setError("Ingresa un precio de venta válido.")
+      return
+    }
     const stockMinVal = form.stock_minimo.trim() === "" ? "0.00" : form.stock_minimo.trim()
     const stockMaxVal = form.stock_maximo.trim()
     if (stockMaxVal !== "" && Number(stockMaxVal) < Number(stockMinVal)) {
@@ -363,6 +373,14 @@ export function ProductsPage() {
   async function onSaveCustomerPrice(event: FormEvent) {
     event.preventDefault()
     if (!pricingProduct) return
+    if (!priceClientId) {
+      setError("Selecciona un cliente.")
+      return
+    }
+    if (!priceValue.trim() || !Number.isFinite(Number(priceValue)) || Number(priceValue) <= 0) {
+      setError("Ingresa un precio especial mayor a cero.")
+      return
+    }
     setSaving(true)
     setError(null)
     try {
@@ -396,6 +414,10 @@ export function ProductsPage() {
 
   async function onSaveCategory(event: FormEvent) {
     event.preventDefault()
+    if (!catNombre.trim()) {
+      setError("Ingresa el nombre de la categoría.")
+      return
+    }
     setSaving(true)
     setError(null)
     setSuccess("")
@@ -566,7 +588,7 @@ export function ProductsPage() {
             title={editing ? `Editar artículo: ${editing.nombre}` : "Ingreso de artículo nuevo"}
             maxWidthClass="max-w-3xl"
           >
-            <form className="stack" onSubmit={onSaveProduct} style={{ gap: "1rem" }}>
+            <form className="stack" onSubmit={onSaveProduct} noValidate style={{ gap: "1rem" }}>
               {/* Sección 1: Identificación */}
               <div
                 style={{
@@ -659,60 +681,57 @@ export function ProductsPage() {
               >
                 <label>
                   Precio de costo (L)
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
+                  <SmartNumberInput
+                    decimals={2}
+                    min={0}
                     value={form.costo_ultimo}
-                    onChange={(e) => setForm({ ...form, costo_ultimo: e.target.value })}
+                    onChange={(val) => setForm({ ...form, costo_ultimo: val })}
                     placeholder="0.00"
                   />
                   <span className="perm-help">Se actualiza con compras.</span>
                 </label>
                 <label>
                   Precio de venta (L) *
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
+                  <SmartNumberInput
+                    decimals={2}
+                    min={0}
                     value={form.precio_base}
-                    onChange={(e) => setForm({ ...form, precio_base: e.target.value })}
+                    onChange={(val) => setForm({ ...form, precio_base: val })}
+                    placeholder="0.00"
                     required
                   />
                   <span className="perm-help">Precio normal de lista.</span>
                 </label>
                 <label>
                   Margen mín. ganancia (%)
-                  <input
-                    type="number"
-                    step="0.5"
-                    min="0"
-                    max="500"
+                  <SmartNumberInput
+                    decimals={2}
+                    min={0}
+                    max={500}
                     value={form.margen_minimo_porcentaje}
-                    onChange={(e) => setForm({ ...form, margen_minimo_porcentaje: e.target.value })}
+                    onChange={(val) => setForm({ ...form, margen_minimo_porcentaje: val })}
+                    placeholder="0.00"
                   />
                   <span className="perm-help">Piso protegido sobre costo.</span>
                 </label>
                 <label>
                   Precio mínimo manual (L)
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
+                  <SmartNumberInput
+                    decimals={2}
+                    min={0}
                     value={form.precio_minimo}
-                    onChange={(e) => setForm({ ...form, precio_minimo: e.target.value })}
+                    onChange={(val) => setForm({ ...form, precio_minimo: val })}
                     placeholder="Automático"
                   />
                   <span className="perm-help">Vacío = cálculo automático.</span>
                 </label>
                 <label>
                   Precio mínimo de ganancia (L)
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
+                  <SmartNumberInput
+                    decimals={2}
+                    min={0}
                     value={form.precio_minimo_ganancia}
-                    onChange={(e) => setForm({ ...form, precio_minimo_ganancia: e.target.value })}
+                    onChange={(val) => setForm({ ...form, precio_minimo_ganancia: val })}
                     placeholder="Costo + margen mín."
                   />
                   <span className="perm-help">Dispara alerta a Gerencia si se vende por debajo.</span>
@@ -777,22 +796,21 @@ export function ProductsPage() {
                 </label>
                 <label>
                   Stock mínimo
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
+                  <SmartNumberInput
+                    decimals={2}
+                    min={0}
                     value={form.stock_minimo}
-                    onChange={(e) => setForm({ ...form, stock_minimo: e.target.value, minima: e.target.value })}
+                    onChange={(val) => setForm({ ...form, stock_minimo: val, minima: val })}
+                    placeholder="0.00"
                   />
                 </label>
                 <label>
                   Stock máximo (opcional)
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
+                  <SmartNumberInput
+                    decimals={2}
+                    min={0}
                     value={form.stock_maximo}
-                    onChange={(e) => setForm({ ...form, stock_maximo: e.target.value })}
+                    onChange={(val) => setForm({ ...form, stock_maximo: val })}
                     placeholder="Opcional"
                   />
                 </label>
@@ -1119,6 +1137,7 @@ export function ProductsPage() {
               {canPrice ? (
                 <form
                   onSubmit={onSaveCustomerPrice}
+                  noValidate
                   style={{
                     display: "grid",
                     gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 170px), 1fr))",
@@ -1133,23 +1152,25 @@ export function ProductsPage() {
                 >
                   <label style={{ margin: 0 }}>
                     Cliente
-                    <select value={priceClientId} onChange={(e) => setPriceClientId(e.target.value)} required>
-                      <option value="">Selecciona un cliente…</option>
-                      {opciones?.clientes?.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.codigo} · {c.nombre}
-                        </option>
-                      ))}
-                    </select>
+                    <SearchableSelect
+                      value={priceClientId}
+                      onChange={setPriceClientId}
+                      placeholder="Selecciona un cliente…"
+                      searchPlaceholder="Buscar por código o nombre…"
+                      options={(opciones?.clientes ?? []).map((c) => ({
+                        value: String(c.id),
+                        label: `${c.codigo ? `${c.codigo} · ` : ""}${c.nombre}`,
+                        keywords: c.codigo ?? "",
+                      }))}
+                    />
                   </label>
                   <label style={{ margin: 0 }}>
                     Precio especial (L)
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0.01"
+                    <SmartNumberInput
+                      decimals={2}
+                      min={0.01}
                       value={priceValue}
-                      onChange={(e) => setPriceValue(e.target.value)}
+                      onChange={setPriceValue}
                       placeholder="0.00"
                       required
                     />
@@ -1454,7 +1475,7 @@ export function ProductsPage() {
             title={catEditId ? `Editar categoría: ${catNombre}` : "Nueva categoría"}
             maxWidthClass="max-w-lg"
           >
-            <form className="stack" onSubmit={onSaveCategory}>
+            <form className="stack" onSubmit={onSaveCategory} noValidate>
               <label>
                 Nombre de la categoría *
                 <input
@@ -1653,17 +1674,16 @@ export function ProductsPage() {
                         />
                       </td>
                       <td className="num">
-                        <input
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          max="90"
+                        <SmartNumberInput
+                          decimals={2}
+                          min={0}
+                          max={90}
                           style={{ width: "95px", textAlign: "right" }}
                           value={draft.descuento_porcentaje}
-                          onChange={(e) =>
+                          onChange={(val) =>
                             setTierDrafts({
                               ...tierDrafts,
-                              [n.id]: { ...draft, descuento_porcentaje: e.target.value },
+                              [n.id]: { ...draft, descuento_porcentaje: val },
                             })
                           }
                         />

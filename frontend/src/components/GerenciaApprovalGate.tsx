@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react"
 
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import { SmartNumberInput } from "./SmartNumberInput.tsx"
 
 type PendingItem = {
   tipo:
@@ -426,13 +427,12 @@ export function GerenciaApprovalGate() {
 
           {modifyMode ? (
                         <td className="num">
-                          <input
-                            type="number"
-                            step={l.unidad === "libra" ? "0.5" : "1"}
-                            min="0"
+                          <SmartNumberInput
+                            decimals={3}
+                            min={0}
                             style={{ width: 100, textAlign: "right" }}
                             value={qtys[l.producto_id] ?? ""}
-                            onChange={(e) => setQtys((prev) => ({ ...prev, [l.producto_id]: e.target.value }))}
+                            onChange={(val) => setQtys((prev) => ({ ...prev, [l.producto_id]: val }))}
                           />
                         </td>
                       ) : null}
@@ -517,13 +517,13 @@ export function GerenciaApprovalGate() {
               {current.tipo === "solicitud_credito" ? (
                 <label>
                   Monto de crédito aprobado (L)
-                  <input type="number" step="0.01" min="0" value={montoEdit} onChange={(e) => setMontoEdit(e.target.value)} />
+                  <SmartNumberInput decimals={2} min={0} value={montoEdit} onChange={setMontoEdit} />
                 </label>
               ) : null}
               {current.tipo === "ajuste_inventario" ? (
                 <label>
                   Cantidad aprobada para inventario
-                  <input type="number" step="0.001" min="0" value={montoEdit} onChange={(e) => setMontoEdit(e.target.value)} />
+                  <SmartNumberInput decimals={3} min={0} value={montoEdit} onChange={setMontoEdit} />
                 </label>
               ) : null}
               <label>

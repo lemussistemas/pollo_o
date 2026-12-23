@@ -4,6 +4,7 @@ import type { FormEvent } from "react"
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { Modal } from "./Modal.tsx"
+import { SmartNumberInput } from "./SmartNumberInput.tsx"
 
 type SolicitudProductoEspecial = {
   id: number
@@ -92,6 +93,10 @@ export function SolicitudesProductosPanel({ onCountChange }: { onCountChange?: (
   async function onSubmitAction(e: FormEvent) {
     e.preventDefault()
     if (!modalSol) return
+    if (modalAction === "PROGRAMADO" && !fechaDisp) {
+      setError("Selecciona la fecha estimada de disponibilidad.")
+      return
+    }
     setSaving(true)
     setError("")
     setSuccess("")
@@ -231,7 +236,7 @@ export function SolicitudesProductosPanel({ onCountChange }: { onCountChange?: (
           }
           onClose={() => setModalSol(null)}
         >
-          <form onSubmit={onSubmitAction}>
+          <form onSubmit={onSubmitAction} noValidate>
             <p style={{ marginTop: 0 }}>
               <strong>{modalSol.producto_nombre}</strong> · Solicitado por {modalSol.vendedor_nombre} (
               {Number(modalSol.cantidad_solicitada).toLocaleString("es-HN", { maximumFractionDigits: 3 })})
@@ -240,12 +245,11 @@ export function SolicitudesProductosPanel({ onCountChange }: { onCountChange?: (
             {modalAction === "DISPONIBLE_EN_BODEGA" && modalSol.producto_id ? (
               <label>
                 Cantidad a ingresar en Bodega Principal (opcional si ya ingresó)
-                <input
-                  type="number"
-                  step="0.001"
-                  min="0"
+                <SmartNumberInput
+                  decimals={3}
+                  min={0}
                   value={cantidadIngreso}
-                  onChange={(e) => setCantidadIngreso(e.target.value)}
+                  onChange={setCantidadIngreso}
                   placeholder="0.000"
                 />
               </label>

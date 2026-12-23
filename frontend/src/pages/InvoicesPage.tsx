@@ -13,6 +13,7 @@ import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
 import { getLocalDateISO } from "../date.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { SearchableSelect } from "../components/SearchableSelect.tsx"
+import { SmartNumberInput } from "../components/SmartNumberInput.tsx"
 import {
   emptyDesglose,
   hasAnyDesglose,
@@ -621,7 +622,32 @@ export function InvoicesPage() {
 
   async function onSaveRange(event: FormEvent) {
     event.preventDefault()
-    if (!puntoId) return
+    if (!puntoId) {
+      setError("Selecciona un punto de venta.")
+      return
+    }
+    if (!/^\d{3}-\d{3}-\d{2}$/.test(rangoSerie.trim())) {
+      setError("Formato de serie SAR inválido. Usa XXX-XXX-XX (ej. 000-001-01).")
+      return
+    }
+    if (!rangoCai.trim()) {
+      setError("Ingresa el código CAI.")
+      return
+    }
+    if (!rangoLimite) {
+      setError("Selecciona la fecha límite de emisión.")
+      return
+    }
+    const desdeNum = Number(rangoDesde)
+    const hastaNum = Number(rangoHasta)
+    if (!rangoDesde.trim() || !Number.isFinite(desdeNum) || desdeNum < 1) {
+      setError("Ingresa el número inicial del rango (Desde).")
+      return
+    }
+    if (!rangoHasta.trim() || !Number.isFinite(hastaNum) || hastaNum < desdeNum) {
+      setError("El número final (Hasta) debe ser mayor o igual al inicial.")
+      return
+    }
     setSaving(true)
     setError("")
     setSuccess("")
@@ -1311,15 +1337,14 @@ export function InvoicesPage() {
                               ) : null}
                             </td>
                             <td className="num">
-                              <input
-                                type="number"
-                                step={item.unidad === "libra" ? "0.5" : "1"}
-                                min="0"
+                              <SmartNumberInput
+                                decimals={item.unidad === "libra" ? 3 : 0}
+                                min={0}
                                 max={avail}
                                 style={{ width: "110px", textAlign: "right" }}
                                 value={qtys[itemKey] ?? ""}
                                 placeholder="0"
-                                onChange={(e) => setQtys({ ...qtys, [itemKey]: e.target.value })}
+                                onChange={(val) => setQtys({ ...qtys, [itemKey]: val })}
                               />
                             </td>
                             <td className="num">{money(base)}</td>
@@ -1480,7 +1505,7 @@ export function InvoicesPage() {
                 Formato SAR obligatorio: serie <strong>XXX-XXX-XX</strong> (ej. <code>000-001-01</code>) para generar correlativos{" "}
                 <code>XXX-XXX-XX-00000000</code>.
               </p>
-              <form className="filter-grid" style={{ marginTop: "0.85rem" }} onSubmit={onSaveRange}>
+              <form className="filter-grid" style={{ marginTop: "0.85rem" }} onSubmit={onSaveRange} noValidate>
                 <label>
                   Tipo
                   <select value={rangoTipo} onChange={(e) => setRangoTipo(e.target.value)}>
@@ -1510,11 +1535,11 @@ export function InvoicesPage() {
                 </label>
                 <label>
                   Desde *
-                  <input type="number" min="1" value={rangoDesde} onChange={(e) => setRangoDesde(e.target.value)} required />
+                  <SmartNumberInput decimals={0} min={1} value={rangoDesde} onChange={setRangoDesde} required />
                 </label>
                 <label>
                   Hasta *
-                  <input type="number" min="1" value={rangoHasta} onChange={(e) => setRangoHasta(e.target.value)} required />
+                  <SmartNumberInput decimals={0} min={1} value={rangoHasta} onChange={setRangoHasta} required />
                 </label>
                 <button type="submit" className="button button-quiet" disabled={saving}>
                   Guardar rango CAI
@@ -1536,7 +1561,7 @@ export function InvoicesPage() {
                   </button>
                 </div>
                 <div className="modal-body">
-                  <form className="stack" onSubmit={onSubmitReabastecimiento}>
+                  <form className="stack" onSubmit={onSubmitReabastecimiento} noValidate>
                     <p className="perm-help" style={{ margin: 0 }}>
                       Selecciona del catálogo general de Bodega los productos y cantidades que necesitas. Gerencia recibirá la alerta inmediata para aprobar y trasladar el inventario desde Bodega Principal.
                     </p>
@@ -1590,15 +1615,14 @@ export function InvoicesPage() {
                                     </span>
                                   </td>
                                   <td className="num">
-                                    <input
-                                      type="number"
-                                      step={prod.unidad === "libra" ? "0.5" : "1"}
-                                      min="0"
+                                    <SmartNumberInput
+                                      decimals={prod.unidad === "libra" ? 3 : 0}
+                                      min={0}
                                       style={{ width: "110px", textAlign: "right" }}
                                       placeholder="0"
                                       value={reabQtys[prod.id] ?? ""}
-                                      onChange={(e) =>
-                                        setReabQtys((prev) => ({ ...prev, [prod.id]: e.target.value }))
+                                      onChange={(val) =>
+                                        setReabQtys((prev) => ({ ...prev, [prod.id]: val }))
                                       }
                                     />
                                   </td>

@@ -9,6 +9,7 @@ import { ConciliacionBancariaPanel } from "../components/ConciliacionBancariaPan
 import { VouchersBancosPanel } from "../components/VouchersBancosPanel.tsx"
 import { BANCOS_HONDURAS, TIPOS_PAGO_BANCO } from "../constants/bancos.ts"
 import { formatMoneyBlur, sanitizeMoneyInput } from "../money.ts"
+import { SmartNumberInput } from "../components/SmartNumberInput.tsx"
 import {
   BillDenominationInputs,
   DENOMINACIONES,
@@ -182,6 +183,10 @@ export function CashPage() {
 
   async function onOpenCaja(e: FormEvent) {
     e.preventDefault()
+    if (!puntoId) {
+      setError("Selecciona un punto de venta.")
+      return
+    }
     setSaving(true)
     setError("")
     setSuccess("")
@@ -210,6 +215,11 @@ export function CashPage() {
   async function onCloseCaja(e: FormEvent) {
     e.preventDefault()
     if (!closeTarget) return
+    const usaDesgloseCheck = hasAnyDesglose(desgloseCierre)
+    if (!usaDesgloseCheck && (!efectivoContado.trim() || !Number.isFinite(Number(efectivoContado)) || Number(efectivoContado) < 0)) {
+      setError("Ingresa el efectivo físico contado total.")
+      return
+    }
     setSaving(true)
     setError("")
     setSuccess("")
@@ -271,6 +281,15 @@ export function CashPage() {
   async function onEgresoCaja(e: FormEvent) {
     e.preventDefault()
     if (!egresoTarget) return
+    if (!egresoNota.trim()) {
+      setError("Ingresa el motivo del egreso.")
+      return
+    }
+    const usaDesgloseCheck = hasAnyDesglose(egresoDesglose)
+    if (!usaDesgloseCheck && (!egresoMonto.trim() || !Number.isFinite(Number(egresoMonto)) || Number(egresoMonto) <= 0)) {
+      setError("Ingresa un monto en efectivo mayor a cero.")
+      return
+    }
     setSaving(true)
     setError("")
     setSuccess("")
@@ -362,6 +381,11 @@ export function CashPage() {
   async function onAbonoCxC(e: FormEvent) {
     e.preventDefault()
     if (!abonoTarget) return
+    const totalExtra = abonoPagosExtra.reduce((acc, p) => acc + (Number(p.monto) || 0), 0)
+    if ((Number(abonoMonto) || 0) <= 0 && totalExtra <= 0) {
+      setError("Ingresa un monto recibido mayor a cero.")
+      return
+    }
     setSaving(true)
     setError("")
     setSuccess("")
@@ -848,7 +872,7 @@ export function CashPage() {
               </button>
             </div>
             <div className="modal-body-blocking">
-              <form className="stack" onSubmit={onOpenCaja}>
+              <form className="stack" onSubmit={onOpenCaja} noValidate>
                 <div className="filter-grid">
                   <label>
                     Punto de venta *
@@ -918,7 +942,7 @@ export function CashPage() {
                   <p className="kpi-value">{money(closeTarget.transferencias_verificadas)}</p>
                 </div>
               </div>
-              <form className="stack" onSubmit={onCloseCaja}>
+              <form className="stack" onSubmit={onCloseCaja} noValidate>
                 <BillDenominationInputs
                   label="Conteo físico de billetes al cierre"
                   value={desgloseCierre}
@@ -987,7 +1011,7 @@ export function CashPage() {
               </button>
             </div>
             <div className="modal-body-blocking">
-              <form className="stack" onSubmit={onEgresoCaja}>
+              <form className="stack" onSubmit={onEgresoCaja} noValidate>
                 <label>
                   Motivo del egreso *
                   <input
@@ -1045,7 +1069,7 @@ export function CashPage() {
               </button>
             </div>
             <div className="modal-body-blocking">
-              <form className="stack" onSubmit={onCambioSencillo}>
+              <form className="stack" onSubmit={onCambioSencillo} noValidate>
                 <p className="perm-help" style={{ margin: 0 }}>
                   Registra un intercambio de billetes (ej. sacar 1 billete de L 500 e ingresar 25 billetes de L 20). Los totales deben ser iguales.
                 </p>
@@ -1089,7 +1113,7 @@ export function CashPage() {
               </button>
             </div>
             <div className="modal-body-blocking">
-              <form className="stack" onSubmit={onSaveUmbrales}>
+              <form className="stack" onSubmit={onSaveUmbrales} noValidate>
                 <label>
                   Alcance de la regla
                   <select
@@ -1110,16 +1134,16 @@ export function CashPage() {
                   {DENOMINACIONES.map((denom) => (
                     <label key={denom} className="bill-card" style={{ margin: 0 }}>
                       <span className="bill-denom">L {denom}</span>
-                      <input
-                        type="number"
-                        min="0"
-                        step="1"
+                      <SmartNumberInput
+                        decimals={0}
+                        min={0}
                         style={{ width: "100%", textAlign: "right" }}
-                        value={umbralDraft[denom] ?? 0}
-                        onChange={(e) =>
+                        value={umbralDraft[denom] || ""}
+                        placeholder="0"
+                        onChange={(val) =>
                           setUmbralDraft((prev) => ({
                             ...prev,
-                            [denom]: Math.max(0, Math.floor(Number(e.target.value) || 0)),
+                            [denom]: Math.max(0, Math.floor(Number(val) || 0)),
                           }))
                         }
                       />
@@ -1163,7 +1187,7 @@ export function CashPage() {
               <p className="perm-help" style={{ marginBottom: "0.75rem" }}>
                 Factura <strong>{abonoTarget.numero_fiscal}</strong> · Saldo pendiente: <strong>{money(abonoTarget.saldo)}</strong>
               </p>
-              <form className="stack" onSubmit={onAbonoCxC}>
+              <form className="stack" onSubmit={onAbonoCxC} noValidate>
                 <label>
                   Monto recibido (L) *
                   <input

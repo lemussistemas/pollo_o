@@ -249,7 +249,7 @@ export function CheckoutModal({
           </p>
         ) : null}
 
-        <form onSubmit={onSubmit} className="stack">
+        <form onSubmit={onSubmit} noValidate className="stack">
           {/* Selector compacto: Tipo de documento y Condición */}
           <div className="filter-grid">
             <div>
@@ -310,6 +310,7 @@ export function CheckoutModal({
                 inputMode="decimal"
                 placeholder="0.00"
                 value={efectivo}
+                onFocus={(e) => e.currentTarget.select()}
                 onChange={(e) => onManualEfectivoChange(e.target.value)}
                 onBlur={() => setEfectivo(formatMoneyBlur(efectivo))}
               />
@@ -321,6 +322,7 @@ export function CheckoutModal({
                 inputMode="decimal"
                 placeholder="0.00"
                 value={transferencia}
+                onFocus={(e) => e.currentTarget.select()}
                 onChange={(e) => setTransferencia(sanitizeMoneyInput(e.target.value))}
                 onBlur={() => setTransferencia(formatMoneyBlur(transferencia))}
               />
@@ -394,6 +396,7 @@ export function CheckoutModal({
                       inputMode="decimal"
                       placeholder="0.00"
                       value={v.monto}
+                      onFocus={(e) => e.currentTarget.select()}
                       onChange={(e) => {
                         const next = [...vouchersExtra]
                         next[idx] = { ...v, monto: sanitizeMoneyInput(e.target.value) }
@@ -532,6 +535,7 @@ export function CheckoutModal({
                       placeholder="0.00"
                       value={desgloseSalida.monedas === "0.00" ? "" : desgloseSalida.monedas}
                       style={{ width: "100%", textAlign: "right", padding: "0.25rem 0.4rem" }}
+                      onFocus={(e) => e.currentTarget.select()}
                       onChange={(e) =>
                         setDesgloseSalida((prev) => ({ ...prev, monedas: sanitizeMoneyInput(e.target.value) }))
                       }

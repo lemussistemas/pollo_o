@@ -8,6 +8,7 @@ import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
 import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
 import { useAuth } from "../auth/useAuth.ts"
 import { SearchableSelect } from "../components/SearchableSelect.tsx"
+import { SmartNumberInput } from "../components/SmartNumberInput.tsx"
 import {
   EncargosGerenciaPanel,
   HistorialTransicionesPanel,
@@ -488,7 +489,18 @@ export function DispatchPage() {
 
   async function onDirectTransfer(event: FormEvent) {
     event.preventDefault()
-    if (!puntoId || !existenciaId || Number(cantidad) <= 0) return
+    if (!puntoId) {
+      setError("Selecciona el punto de venta destino.")
+      return
+    }
+    if (!existenciaId) {
+      setError("Selecciona un producto disponible en origen.")
+      return
+    }
+    if (!cantidad.trim() || !Number.isFinite(Number(cantidad)) || Number(cantidad) <= 0) {
+      setError("Ingresa una cantidad a trasladar mayor a cero.")
+      return
+    }
     setSaving(true)
     setError("")
     setSuccess("")
@@ -523,6 +535,18 @@ export function DispatchPage() {
   async function onDispatch(event: FormEvent) {
     event.preventDefault()
     if (!despachoData?.carga) return
+    if (!puntoId) {
+      setError("Selecciona el punto de venta destino.")
+      return
+    }
+    if (!lineaId) {
+      setError("Selecciona el producto sobrante en camión.")
+      return
+    }
+    if (!cantidad.trim() || !Number.isFinite(Number(cantidad)) || Number(cantidad) <= 0) {
+      setError("Ingresa una cantidad a enviar mayor a cero.")
+      return
+    }
     setSaving(true)
     setError("")
     setSuccess("")
@@ -1085,7 +1109,7 @@ export function DispatchPage() {
         {origenSel.startsWith("ub-") ? (
           <div className="stack">
             {canDirectTransfer ? (
-              <form className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-3 items-end" onSubmit={onDirectTransfer}>
+              <form className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-3 items-end" onSubmit={onDirectTransfer} noValidate>
                 <label className="min-w-0 lg:col-span-3">
                   Punto de venta destino *
                   <select className="w-full max-w-full min-w-0 truncate" value={puntoId} onChange={(e) => setPuntoId(e.target.value)} required>
@@ -1114,13 +1138,12 @@ export function DispatchPage() {
                 </label>
                 <label className="min-w-0 lg:col-span-2">
                   Cantidad a trasladar *
-                  <input
-                    type="number"
-                    step="0.001"
-                    min="0.001"
+                  <SmartNumberInput
+                    decimals={3}
+                    min={0.001}
                     max={selectedExistencia ? Number(selectedExistencia.cantidad) : undefined}
                     value={cantidad}
-                    onChange={(e) => setCantidad(e.target.value)}
+                    onChange={setCantidad}
                     placeholder="0"
                     required
                   />
@@ -1223,7 +1246,7 @@ export function DispatchPage() {
             </div>
 
             {canOperate && availableLines.length > 0 ? (
-              <form className="filter-grid" onSubmit={onDispatch}>
+              <form className="filter-grid" onSubmit={onDispatch} noValidate>
                 <label>
                   Punto de venta destino *
                   <select value={puntoId} onChange={(e) => setPuntoId(e.target.value)} required>
@@ -1237,23 +1260,25 @@ export function DispatchPage() {
                 </label>
                 <label>
                   Producto sobrante en camión *
-                  <select value={lineaId} onChange={(e) => setLineaId(e.target.value)} required>
-                    <option value="">Elige un producto…</option>
-                    {availableLines.map((l) => (
-                      <option key={l.id} value={l.id}>
-                        {l.producto_nombre} (Sobrante: {fmtQty(l.pendiente, l.unidad)})
-                      </option>
-                    ))}
-                  </select>
+                  <SearchableSelect
+                    value={lineaId}
+                    onChange={setLineaId}
+                    placeholder="Elige un producto…"
+                    searchPlaceholder="Buscar producto en camión…"
+                    options={availableLines.map((l) => ({
+                      value: String(l.id),
+                      label: l.producto_nombre,
+                      sublabel: `Sobrante: ${fmtQty(l.pendiente, l.unidad)}`,
+                    }))}
+                  />
                 </label>
                 <label>
                   Cantidad a enviar *
-                  <input
-                    type="number"
-                    step="0.001"
-                    min="0.001"
+                  <SmartNumberInput
+                    decimals={3}
+                    min={0.001}
                     value={cantidad}
-                    onChange={(e) => setCantidad(e.target.value)}
+                    onChange={setCantidad}
                     placeholder="0"
                     required
                   />
@@ -1321,6 +1346,7 @@ export function DispatchPage() {
 
               <form
                 className="stack"
+                noValidate
                 onSubmit={async (e) => {
                   e.preventDefault()
                   setRutaModalError("")

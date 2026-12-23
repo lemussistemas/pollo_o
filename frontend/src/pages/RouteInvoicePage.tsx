@@ -9,6 +9,8 @@ import { ErrorAlert } from "../components/ErrorAlert.tsx"
 import type { ErrorAlertValue } from "../components/ErrorAlert.tsx"
 import { InvoiceSheet } from "../components/InvoiceSheet.tsx"
 import type { Documento } from "../components/InvoiceSheet.tsx"
+import { SearchableSelect } from "../components/SearchableSelect.tsx"
+import { SmartNumberInput } from "../components/SmartNumberInput.tsx"
 import { TableFullscreenContainer } from "../components/TableFullscreenContainer.tsx"
 import type { Vehiculo } from "../types.ts"
 
@@ -144,6 +146,10 @@ export function RouteInvoicePage() {
     setSavingZona(true)
     setError(null)
     setNotice("")
+    if (!clienteId) {
+      setError("Selecciona un cliente antes de facturar.")
+      return
+    }
     try {
       const zonaToSave = zonaFilter === "all" ? "" : zonaFilter
       await api("/api/distribucion/mi-ruta/", {
@@ -203,6 +209,10 @@ export function RouteInvoicePage() {
     if (submittingRef.current) return
     setError(null)
     setNotice("")
+    if (!clienteId) {
+      setError("Selecciona un cliente antes de facturar.")
+      return
+    }
     const elegidas = lineas
       .filter((line) => Number(amounts[String(line.id)] || "0") > 0)
       .map((line) => ({ carga_linea_id: line.id, cantidad: amounts[String(line.id)] }))
@@ -257,6 +267,10 @@ export function RouteInvoicePage() {
   async function anular(facturaId: number, payload: AnularCompensarPayload) {
     setError(null)
     setNotice("")
+    if (!clienteId) {
+      setError("Selecciona un cliente antes de facturar.")
+      return
+    }
     try {
       const saved = await api<Dia>(`/api/facturacion/ruta/${facturaId}/anular/`, {
         method: "POST",
@@ -273,6 +287,10 @@ export function RouteInvoicePage() {
   async function abonar(facturaId: number, forma: string, monto: string, referencia: string) {
     setError(null)
     setNotice("")
+    if (!clienteId) {
+      setError("Selecciona un cliente antes de facturar.")
+      return
+    }
     try {
       const saved = await api<Dia>(`/api/facturacion/ruta/${facturaId}/abonos/`, {
         method: "POST",
@@ -289,6 +307,10 @@ export function RouteInvoicePage() {
   async function acreditar(facturaId: number, motivo: string, lineas: { factura_linea_id: number; cantidad: string }[]) {
     setError(null)
     setNotice("")
+    if (!clienteId) {
+      setError("Selecciona un cliente antes de facturar.")
+      return
+    }
     try {
       const saved = await api<Dia>(`/api/facturacion/facturas/${facturaId}/notas/`, {
         method: "POST",
@@ -316,7 +338,7 @@ export function RouteInvoicePage() {
       </header>
       <ErrorAlert error={error} onDismiss={() => setError(null)} />
       {notice ? <p className="ok">{notice}</p> : null}
-      <form className="filters" onSubmit={(event) => event.preventDefault()}>
+      <form className="filters" noValidate onSubmit={(event) => event.preventDefault()}>
         <label>
           Vehículo
           <select
@@ -385,16 +407,17 @@ export function RouteInvoicePage() {
         </label>
         <label>
           Cliente (ordenado por volumen/monto)
-          <select value={clienteId} onChange={(event) => setClienteId(event.target.value)}>
-            <option value="">Elige un cliente</option>
-            {(dia?.clientes ?? []).map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.es_top_cliente ? "★ TOP · " : item.etiqueta_prioridad ? `${item.etiqueta_prioridad} · ` : ""}
-                {item.nombre}
-                {Number(item.monto_promedio || 0) > 0 ? ` (Prom: ${lempiras(item.monto_promedio || 0)})` : ""}
-              </option>
-            ))}
-          </select>
+          <SearchableSelect
+            value={clienteId}
+            onChange={setClienteId}
+            placeholder="Elige un cliente…"
+            searchPlaceholder="Buscar cliente por nombre…"
+            options={(dia?.clientes ?? []).map((item) => ({
+              value: String(item.id),
+              label: `${item.es_top_cliente ? "★ TOP · " : item.etiqueta_prioridad ? `${item.etiqueta_prioridad} · ` : ""}${item.nombre}`,
+              sublabel: Number(item.monto_promedio || 0) > 0 ? `Prom: ${lempiras(item.monto_promedio || 0)}` : undefined,
+            }))}
+          />
         </label>
       </form>
       {(dia?.clientes ?? []).some((c) => Number(c.monto_ultimos_dias || 0) > 0) ? (
@@ -484,13 +507,15 @@ export function RouteInvoicePage() {
                     {canSell && !dia?.regreso ? (
                       <td className="money">
                         {Number(line.pendiente) > 0 ? (
-                          <input
+                          <SmartNumberInput
                             className="count-input"
-                            inputMode="decimal"
+                            decimals={line.unidad === "libra" ? 3 : 0}
+                            min={0}
+                            max={Number(line.pendiente)}
                             aria-label={`Cantidad ${line.producto_nombre}`}
                             value={amounts[String(line.id)] ?? ""}
-                            onChange={(event) =>
-                              setAmounts((current) => ({ ...current, [String(line.id)]: event.target.value }))
+                            onChange={(val) =>
+                              setAmounts((current) => ({ ...current, [String(line.id)]: val }))
                             }
                           />
                         ) : (
@@ -527,7 +552,7 @@ export function RouteInvoicePage() {
           ))}
         </section>
         {canSell && dia?.carga && !dia.regreso ? (
-          <form className="user-form" onSubmit={save}>
+          <form className="user-form" onSubmit={save} noValidate>
             <h2>Cobrar en ruta</h2>
             <div style={{ padding: "0.6rem 0.75rem", borderRadius: 6, border: "1px solid var(--border)", marginBottom: "0.5rem" }}>
               <p style={{ fontWeight: 700, fontSize: "0.88rem", marginBottom: "0.3rem" }}>¿La factura llevará CAI?</p>
@@ -548,14 +573,15 @@ export function RouteInvoicePage() {
             </p>
             <label>
               Efectivo
-              <input inputMode="decimal" value={efectivo} onChange={(event) => setEfectivo(event.target.value)} placeholder="0.00" />
+              <SmartNumberInput decimals={2} min={0} value={efectivo} onChange={setEfectivo} placeholder="0.00" />
             </label>
             <label>
               Transferencia
-              <input
-                inputMode="decimal"
+              <SmartNumberInput
+                decimals={2}
+                min={0}
                 value={transferencia}
-                onChange={(event) => setTransferencia(event.target.value)}
+                onChange={setTransferencia}
                 placeholder="0.00"
               />
             </label>

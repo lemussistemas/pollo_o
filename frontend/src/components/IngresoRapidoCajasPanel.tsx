@@ -5,6 +5,7 @@ import { api, resolveError } from "../api.ts"
 import { ErrorAlert } from "./ErrorAlert.tsx"
 import type { ErrorAlertValue } from "./ErrorAlert.tsx"
 import { ProductCombobox } from "./ProductCombobox.tsx"
+import { SmartNumberInput } from "./SmartNumberInput.tsx"
 import type { BodegaUbicacion, EstadoTemperatura, IngresoRapidoLoteResponse } from "../types.ts"
 
 export type OpcionProductoBodega = {
@@ -288,36 +289,33 @@ export function IngresoRapidoCajasPanel({
 
         <label>
           Peso etiqueta por caja (default)
-          <input
-            type="number"
-            step="0.001"
-            min="0"
+          <SmartNumberInput
+            decimals={3}
+            min={0}
             value={pesoEtiquetaDefault}
-            onChange={(e) => setPesoEtiquetaDefault(e.target.value)}
+            onChange={setPesoEtiquetaDefault}
             placeholder="Ej. 10"
           />
         </label>
 
         <label>
           Peso real por caja (opcional)
-          <input
-            type="number"
-            step="0.001"
-            min="0"
+          <SmartNumberInput
+            decimals={3}
+            min={0}
             value={pesoRealDefault}
-            onChange={(e) => setPesoRealDefault(e.target.value)}
+            onChange={setPesoRealDefault}
             placeholder="Vacío = usa peso etiqueta"
           />
         </label>
 
         <label>
           Meta de cajas esperada (opcional)
-          <input
-            type="number"
-            min="1"
-            step="1"
+          <SmartNumberInput
+            decimals={0}
+            min={1}
             value={metaCajas}
-            onChange={(e) => setMetaCajas(e.target.value)}
+            onChange={setMetaCajas}
             placeholder="Ej. 10"
           />
         </label>
@@ -419,12 +417,11 @@ export function IngresoRapidoCajasPanel({
                     </td>
                     <td>{toNum(item.peso_etiqueta).toFixed(2)}</td>
                     <td style={{ width: 110 }}>
-                      <input
-                        type="number"
-                        step="0.001"
-                        min="0.001"
+                      <SmartNumberInput
+                        decimals={3}
+                        min={0.001}
                         value={item.peso_real}
-                        onChange={(e) => updateItemPesoReal(idx, e.target.value)}
+                        onChange={(val) => updateItemPesoReal(idx, val)}
                         style={{ width: "95px", padding: "0.2rem 0.4rem" }}
                         aria-label={`Peso real de ${item.codigo_barra}`}
                       />

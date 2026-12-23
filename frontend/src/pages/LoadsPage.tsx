@@ -4,6 +4,8 @@ import { Navigate } from "react-router-dom"
 
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import { SearchableSelect } from "../components/SearchableSelect.tsx"
+import { SmartNumberInput } from "../components/SmartNumberInput.tsx"
 import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
 import type { Carga, Existencia, Vehiculo } from "../types.ts"
 
@@ -138,6 +140,14 @@ export function LoadsPage() {
     if (!load) return
     setError("")
     setNotice("")
+    if (!existenciaId) {
+      setError("Selecciona una existencia o lote de bodega.")
+      return
+    }
+    if (!amount.trim() || !Number.isFinite(Number(amount)) || Number(amount) <= 0) {
+      setError("Ingresa una cantidad mayor a cero.")
+      return
+    }
     try {
       const saved = await api<Carga>(`/api/distribucion/cargas/${load.id}/lineas/`, {
         method: "POST",
@@ -170,7 +180,7 @@ export function LoadsPage() {
         </p>
       ) : null}
       {notice ? <p className="ok">{notice}</p> : null}
-      <form className="filters">
+      <form className="filters" noValidate>
         <label>
           Vehículo
           <select value={vehicleId} onChange={(event) => setVehicleId(event.target.value)}>
@@ -262,23 +272,33 @@ export function LoadsPage() {
                 </button>
               </div>
             ) : (
-              <form className="user-form" onSubmit={addLine}>
+              <form className="user-form" onSubmit={addLine} noValidate>
                 <h2>Agregar de bodega (Carga #{load.id})</h2>
                 <label>
                   Existencia
-                  <select required value={existenciaId} onChange={(event) => setExistenciaId(event.target.value)}>
-                    <option value="">Elige un lote</option>
-                    {stock.map((row) => (
-                      <option key={row.id} value={row.id}>
-                        {row.producto_nombre}
-                        {row.lote ? ` · ${row.lote}` : ""} · {cantidad(row.cantidad, row.unidad)}
-                      </option>
-                    ))}
-                  </select>
+                  <SearchableSelect
+                    value={existenciaId}
+                    onChange={setExistenciaId}
+                    placeholder="Elige un lote…"
+                    searchPlaceholder="Buscar por producto o lote…"
+                    options={stock.map((row) => ({
+                      value: String(row.id),
+                      label: row.producto_nombre,
+                      sublabel: `${row.lote ? `Lote ${row.lote} · ` : ""}${cantidad(row.cantidad, row.unidad)}`,
+                      keywords: row.lote ?? "",
+                    }))}
+                  />
                 </label>
                 <label>
                   Cantidad
-                  <input required inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="0" />
+                  <SmartNumberInput
+                    decimals={3}
+                    min={0.001}
+                    value={amount}
+                    onChange={setAmount}
+                    placeholder="0"
+                    required
+                  />
                 </label>
                 <button type="submit" className="button">
                   Cargar

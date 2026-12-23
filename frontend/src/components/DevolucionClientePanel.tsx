@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react"
 
 import { ApiError, api } from "../api.ts"
 import { getLocalDateISO } from "../date.ts"
+import { SmartNumberInput } from "./SmartNumberInput.tsx"
 
 type FacturaResumen = {
   id: number
@@ -125,6 +126,10 @@ export function DevolucionClientePanel({
       setError("Selecciona una factura vigente.")
       return
     }
+    if (!motivo.trim()) {
+      setError("Indica el motivo de la devolución.")
+      return
+    }
     const lineas = facturaSel.lineas
       .filter((l) => Number(cantidades[l.id] || 0) > 0)
       .map((l) => ({ factura_linea_id: l.id, cantidad: cantidades[l.id] }))
@@ -207,7 +212,7 @@ export function DevolucionClientePanel({
           </div>
         </div>
 
-        <form className="stack" onSubmit={onCrearSolicitud}>
+        <form className="stack" onSubmit={onCrearSolicitud} noValidate>
           <div className="filter-grid">
             <label>
               Factura vigente
@@ -263,13 +268,12 @@ export function DevolucionClientePanel({
                       <td className="num">{l.cantidad}</td>
                       <td className="num">{money(l.importe)}</td>
                       <td className="num" style={{ minWidth: 120 }}>
-                        <input
-                          type="number"
-                          step="0.001"
-                          min="0"
+                        <SmartNumberInput
+                          decimals={3}
+                          min={0}
                           max={l.cantidad}
                           value={cantidades[l.id] ?? ""}
-                          onChange={(e) => setCantidades((prev) => ({ ...prev, [l.id]: e.target.value }))}
+                          onChange={(val) => setCantidades((prev) => ({ ...prev, [l.id]: val }))}
                           placeholder="0.000"
                           style={{ width: "100%", textAlign: "right" }}
                         />
@@ -396,12 +400,11 @@ export function DevolucionClientePanel({
                         </label>
                         <label>
                           Cantidad sustituto (vacío = auto cubrir {money(d.monto_devuelto)})
-                          <input
-                            type="number"
-                            step="0.001"
-                            min="0.001"
+                          <SmartNumberInput
+                            decimals={3}
+                            min={0.001}
                             value={cantReemplazo}
-                            onChange={(e) => setCantReemplazo(e.target.value)}
+                            onChange={setCantReemplazo}
                             placeholder="Auto"
                           />
                         </label>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react"
+import { forwardRef, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react"
 
 export interface SearchableSelectOption {
   value: string
@@ -20,17 +20,27 @@ export interface SearchableSelectProps {
   id?: string
 }
 
-export function SearchableSelect({
-  options,
-  value,
-  onChange,
-  placeholder = "Seleccionar...",
-  searchPlaceholder = "Buscar por nombre, código o RTN...",
-  disabled = false,
-  className = "",
-  emptyMessage = "Sin resultados",
-  id,
-}: SearchableSelectProps) {
+function normalizeSearch(text: string): string {
+  return text
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+}
+
+export const SearchableSelect = forwardRef<HTMLButtonElement, SearchableSelectProps>(function SearchableSelect(
+  {
+    options,
+    value,
+    onChange,
+    placeholder = "Seleccionar...",
+    searchPlaceholder = "Buscar por nombre, código o RTN...",
+    disabled = false,
+    className = "",
+    emptyMessage = "Sin resultados",
+    id,
+  },
+  ref,
+) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState("")
   const [highlightedIndex, setHighlightedIndex] = useState(0)
@@ -44,10 +54,10 @@ export function SearchableSelect({
   )
 
   const filteredOptions = useMemo(() => {
-    const q = query.trim().toLowerCase()
+    const q = normalizeSearch(query).trim()
     if (!q) return options
     return options.filter((opt) => {
-      const haystack = `${opt.label} ${opt.sublabel ?? ""} ${opt.keywords ?? ""}`.toLowerCase()
+      const haystack = normalizeSearch(`${opt.label} ${opt.sublabel ?? ""} ${opt.keywords ?? ""}`)
       return haystack.includes(q)
     })
   }, [options, query])
@@ -136,6 +146,7 @@ export function SearchableSelect({
   return (
     <div ref={containerRef} className={`searchable-select ${className}`} style={{ position: "relative" }}>
       <button
+        ref={ref}
         id={id}
         type="button"
         disabled={disabled}
@@ -252,4 +263,4 @@ export function SearchableSelect({
       ) : null}
     </div>
   )
-}
+})

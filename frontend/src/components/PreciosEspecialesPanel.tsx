@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react
 import { ApiError, api } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { SearchableSelect } from "./SearchableSelect.tsx"
+import { SmartNumberInput } from "./SmartNumberInput.tsx"
 import type { Cliente, Paginated, PrecioEspecialCliente, Producto } from "../types.ts"
 
 function money(val: string | number | null | undefined) {
@@ -129,7 +130,18 @@ export function PreciosEspecialesPanel() {
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault()
-    if (!clienteId || !productoId || !precioEspecial) return
+    if (!clienteId) {
+      setError("Selecciona un cliente.")
+      return
+    }
+    if (!productoId) {
+      setError("Selecciona un producto.")
+      return
+    }
+    if (!precioEspecial.trim() || Number(precioEspecial) <= 0) {
+      setError("Ingresa un precio especial mayor a cero.")
+      return
+    }
     setSaving(true)
     setError("")
     setSuccess("")
@@ -220,7 +232,7 @@ export function PreciosEspecialesPanel() {
             </p>
           </div>
 
-          <form className="stack" onSubmit={onSubmit}>
+          <form className="stack" onSubmit={onSubmit} noValidate>
             <div className="filter-grid">
               <label>
                 Cliente *
@@ -248,12 +260,11 @@ export function PreciosEspecialesPanel() {
               </label>
               <label>
                 Precio especial (L) *
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0.01"
+                <SmartNumberInput
+                  decimals={2}
+                  min={0.01}
                   value={precioEspecial}
-                  onChange={(e) => setPrecioEspecial(e.target.value)}
+                  onChange={setPrecioEspecial}
                   placeholder="0.00"
                   required
                 />
