@@ -1,9 +1,10 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react"
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { FormEvent } from "react"
 import { Navigate } from "react-router-dom"
 
-import { api, resolveError } from "../api.ts"
+import { api, resolveError, resolverCodigoBarra } from "../api.ts"
 import { getLocalDateISO } from "../date.ts"
+import { AsociarCodigoBarraModal, type ResolucionCodigoEncontrado } from "../components/AsociarCodigoBarraModal.tsx"
 import { ConteoFisicoPanel } from "../components/ConteoFisicoPanel.tsx"
 import { ErrorAlert } from "../components/ErrorAlert.tsx"
 import type { ErrorAlertValue } from "../components/ErrorAlert.tsx"
@@ -21,6 +22,13 @@ type OpcionProducto = {
   nombre: string
   codigo: string
   codigo_barra?: string
+  codigos_barra?: {
+    id: number
+    codigo: string
+    tipo_empaque: string
+    factor_conversion: string
+    es_principal: boolean
+  }[]
   unidad: string
   unidad_label: string
   controla_lote: boolean
@@ -190,6 +198,11 @@ export function WarehousePage() {
   const [productoId, setProductoId] = useState("")
   const [cantidad, setCantidad] = useState("")
   const [barcodeScan, setBarcodeScan] = useState("")
+  const [resolvingScan, setResolvingScan] = useState(false)
+  const [scanFeedback, setScanFeedback] = useState("")
+  const [unknownScanCode, setUnknownScanCode] = useState("")
+  const [showAsociarModal, setShowAsociarModal] = useState(false)
+  const barcodeScanRef = useRef<HTMLInputElement>(null)
   const [lote, setLote] = useState("")
   const [vence, setVence] = useState("")
   const [codigoBarra, setCodigoBarra] = useState("")
@@ -324,9 +337,9 @@ export function WarehousePage() {
 
   const selectedProd = productos.find((p) => String(p.id) === productoId) || null
 
-  function onSelectProduct(nextId: string) {
+  function onSelectProduct(nextId: string, fallbackProd?: OpcionProducto) {
     setProductoId(nextId)
-    const found = productos.find((p) => String(p.id) === nextId)
+    const found = productos.find((p) => String(p.id) === nextId) ?? fallbackProd
     if (found?.codigo_barra) {
       setCodigoBarra(found.codigo_barra)
     } else {
@@ -334,6 +347,113 @@ export function WarehousePage() {
     }
     if (found?.bodega_asignada_id) {
       setMovUbicacionId(String(found.bodega_asignada_id))
+    }
+  }
+
+  function formatScanQty(val: number): string {
+    const rounded = Math.round(val * 1000) / 1000
+    return Number.isInteger(rounded) ? String(rounded) : String(rounded)
+  }
+
+  function applyResolvedWarehouseScan(res: ResolucionCodigoEncontrado) {
+    const prodOption: OpcionProducto = {
+      id: res.producto.id,
+      nombre: res.producto.nombre,
+      codigo: res.producto.codigo,
+      codigo_barra: res.producto.codigo_barra || res.codigo,
+      codigos_barra: res.producto.codigos_barra?.map((cb) => ({
+        id: cb.id,
+        codigo: cb.codigo,
+        tipo_empaque: cb.tipo_empaque,
+        factor_conversion: cb.factor_conversion,
+        es_principal: cb.es_principal,
+      })),
+      unidad: res.producto.unidad,
+      unidad_label: res.producto.unidad_label,
+      controla_lote: res.producto.controla_lote,
+      bodega_asignada_id: res.producto.bodega_asignada_id,
+      bodega_asignada_nombre: res.producto.bodega_asignada_nombre,
+      bodega_asignada_tipo: res.producto.bodega_asignada_tipo,
+    }
+    setProductos((prev) => {
+      const idx = prev.findIndex((p) => p.id === prodOption.id)
+      if (idx === -1) return [...prev, prodOption]
+      return prev.map((p, i) => (i === idx ? { ...p, ...prodOption } : p))
+    })
+
+    const nextId = String(res.producto.id)
+    const sameProduct = productoId === nextId
+    onSelectProduct(nextId, prodOption)
+    if (res.codigo) {
+      setCodigoBarra(res.codigo)
+    }
+
+    const delta =
+      res.tipo_match === "peso_variable"
+        ? Number(res.peso_detectado || "0") || 0
+        : Number(res.factor_conversion || "1") || 1
+
+    setCantidad((prev) => {
+      const base = sameProduct ? Number(prev) || 0 : 0
+      return formatScanQty(base + delta)
+    })
+    setUnknownScanCode("")
+    setError(null)
+    setScanFeedback(
+      res.tipo_match === "peso_variable"
+        ? `Peso variable (${res.regla_nombre || "báscula"}): ${res.producto.nombre} +${formatScanQty(delta)}`
+        : `${res.producto.nombre} (${res.tipo_empaque}): +${formatScanQty(delta)}`,
+    )
+  }
+
+  async function handleIndividualBarcodeEnter() {
+    const code = barcodeScan.trim()
+    if (!code || resolvingScan) return
+    setBarcodeScan("")
+    setResolvingScan(true)
+    setUnknownScanCode("")
+    setScanFeedback("")
+    try {
+      const res = await resolverCodigoBarra(code)
+      if (res.encontrado) {
+        applyResolvedWarehouseScan(res)
+      } else {
+        setUnknownScanCode(code)
+      }
+    } catch {
+      const lower = code.toLowerCase()
+      let matchedProd: OpcionProducto | undefined
+      let matchedFactor = 1
+      let matchedEmpaque = "unidad"
+      for (const p of productos) {
+        const cbMatch = p.codigos_barra?.find((cb) => cb.codigo.toLowerCase() === lower)
+        if (cbMatch) {
+          matchedProd = p
+          matchedFactor = Number(cbMatch.factor_conversion || "1") || 1
+          matchedEmpaque = cbMatch.tipo_empaque || "unidad"
+          break
+        }
+        if ((p.codigo_barra || "").toLowerCase() === lower || (p.codigo || "").toLowerCase() === lower) {
+          matchedProd = p
+          break
+        }
+      }
+      if (matchedProd) {
+        const nextId = String(matchedProd.id)
+        const sameProduct = productoId === nextId
+        onSelectProduct(nextId, matchedProd)
+        setCodigoBarra(code)
+        setCantidad((prev) => formatScanQty((sameProduct ? Number(prev) || 0 : 0) + matchedFactor))
+        setError(null)
+        setScanFeedback(`${matchedProd.nombre} (${matchedEmpaque}): +${formatScanQty(matchedFactor)}`)
+      } else {
+        setUnknownScanCode(code)
+      }
+    } finally {
+      setResolvingScan(false)
+      window.setTimeout(() => {
+        barcodeScanRef.current?.focus()
+      }, 0)
     }
   }
 
@@ -381,6 +501,9 @@ export function WarehousePage() {
       setVence("")
       setCodigoBarra("")
       setNota("")
+      setBarcodeScan("")
+      setScanFeedback("")
+      setUnknownScanCode("")
       setShowAddModal(false)
       window.dispatchEvent(new Event("pollo:alertas-changed"))
       await loadAll()
@@ -849,6 +972,9 @@ export function WarehousePage() {
                 onClick={() => {
                   setError(null)
                   setSuccess("")
+                  setBarcodeScan("")
+                  setScanFeedback("")
+                  setUnknownScanCode("")
                   setShowAddModal(true)
                 }}
               >
@@ -1069,31 +1195,54 @@ export function WarehousePage() {
                     <label style={{ fontSize: "0.82rem", fontWeight: 600 }}>
                       Escanear código de barras (USB/Bluetooth)
                       <input
+                        ref={barcodeScanRef}
+                        autoFocus
                         value={barcodeScan}
                         onChange={(e) => setBarcodeScan(e.target.value)}
                         onKeyDown={(e) => {
                           if (e.key !== "Enter") return
                           e.preventDefault()
-                          const code = barcodeScan.trim().toLowerCase()
-                          if (!code) return
-                          const found = productos.find(
-                            (p) =>
-                              (p.codigo_barra || "").toLowerCase() === code ||
-                              (p.codigo || "").toLowerCase() === code,
-                          )
-                          if (!found) {
-                            setError(`Producto con código "${barcodeScan.trim()}" no encontrado.`)
-                            setBarcodeScan("")
-                            return
-                          }
-                          setError(null)
-                          onSelectProduct(String(found.id))
-                          setCantidad((prev) => String((Number(prev) || 0) + 1))
-                          setBarcodeScan("")
+                          e.stopPropagation()
+                          void handleIndividualBarcodeEnter()
                         }}
-                        placeholder="Escanear código de barras..."
+                        placeholder={resolvingScan ? "Buscando código…" : "Escanear código de barras (Enter)…"}
+                        autoComplete="off"
                       />
                     </label>
+                    {scanFeedback ? (
+                      <div style={{ fontSize: "0.8rem", color: "#15803d", fontWeight: 600 }}>
+                        ✓ {scanFeedback}
+                      </div>
+                    ) : null}
+                    {unknownScanCode ? (
+                      <div
+                        role="status"
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: "0.5rem",
+                          flexWrap: "wrap",
+                          padding: "0.45rem 0.65rem",
+                          borderRadius: 8,
+                          background: "#fffbeb",
+                          border: "1px solid #f59e0b",
+                          color: "#92400e",
+                          fontSize: "0.82rem",
+                        }}
+                      >
+                        <span>
+                          Código <strong>{unknownScanCode}</strong> no encontrado.
+                        </span>
+                        <button
+                          type="button"
+                          className="button button-quiet button-sm"
+                          onClick={() => setShowAsociarModal(true)}
+                        >
+                          Asociar código a un producto
+                        </button>
+                      </div>
+                    ) : null}
                     <ProductCombobox
                       id="warehouse-individual-product"
                       productos={productos}
@@ -1137,6 +1286,12 @@ export function WarehousePage() {
                     <input
                       value={codigoBarra}
                       onChange={(e) => setCodigoBarra(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault()
+                          e.stopPropagation()
+                        }
+                      }}
                       placeholder="Escanea o escribe el código"
                     />
                   </label>
@@ -1163,6 +1318,25 @@ export function WarehousePage() {
           </div>
         </div>
       ) : null}
+
+      <AsociarCodigoBarraModal
+        open={showAsociarModal}
+        codigo={unknownScanCode}
+        productos={productos}
+        onClose={() => {
+          setShowAsociarModal(false)
+          window.setTimeout(() => {
+            barcodeScanRef.current?.focus()
+          }, 0)
+        }}
+        onAsociado={(res) => {
+          applyResolvedWarehouseScan(res)
+          void loadAll()
+          window.setTimeout(() => {
+            barcodeScanRef.current?.focus()
+          }, 0)
+        }}
+      />
 
       {editing && canOperate ? (
         <div className="modal-backdrop-blocking" role="dialog" aria-modal="true">

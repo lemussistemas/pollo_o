@@ -1,18 +1,31 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import type { KeyboardEvent } from "react"
 
-import { api, resolveError } from "../api.ts"
+import { api, resolveError, resolverCodigoBarra } from "../api.ts"
 import { ErrorAlert } from "./ErrorAlert.tsx"
 import type { ErrorAlertValue } from "./ErrorAlert.tsx"
 import { ProductCombobox } from "./ProductCombobox.tsx"
 import { SmartNumberInput } from "./SmartNumberInput.tsx"
-import type { BodegaUbicacion, EstadoTemperatura, IngresoRapidoLoteResponse } from "../types.ts"
+import type {
+  BodegaUbicacion,
+  EstadoTemperatura,
+  IngresoRapidoLoteResponse,
+  ReglaCodigoPesoVariable,
+} from "../types.ts"
 
 export type OpcionProductoBodega = {
   id: number
   nombre: string
   codigo: string
   codigo_barra?: string
+  codigos_barra?: {
+    id: number
+    codigo: string
+    tipo_empaque: string
+    factor_conversion: string
+    es_principal: boolean
+  }[]
+  reglas_peso_variable?: ReglaCodigoPesoVariable[]
   unidad: string
   unidad_label: string
   controla_lote: boolean
@@ -61,6 +74,8 @@ export function IngresoRapidoCajasPanel({
 
   const [scanCode, setScanCode] = useState("")
   const [scanWarning, setScanWarning] = useState("")
+  const [scanInfo, setScanInfo] = useState("")
+  const [resolvingScan, setResolvingScan] = useState(false)
   const [items, setItems] = useState<CajaEscaneada[]>([])
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<ErrorAlertValue>(null)
@@ -105,24 +120,57 @@ export function IngresoRapidoCajasPanel({
     }
   }
 
-  function handleScanKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+  async function handleScanKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (event.key !== "Enter") return
     event.preventDefault()
     event.stopPropagation()
 
     const codigo = scanCode.trim()
-    if (!codigo) return
+    if (!codigo || resolvingScan) return
 
     if (items.some((item) => item.codigo_barra.toLowerCase() === codigo.toLowerCase())) {
       setScanWarning(`Código ya escaneado en este lote (${codigo}).`)
+      setScanInfo("")
       setScanCode("")
       scanInputRef.current?.focus()
       return
     }
 
-    const etqNum = toNum(pesoEtiquetaDefault)
-    const realRaw = pesoRealDefault.trim() !== "" ? pesoRealDefault.trim() : pesoEtiquetaDefault.trim()
-    const realNum = toNum(realRaw)
+    setScanCode("")
+    setScanWarning("")
+    setScanInfo("")
+    setError(null)
+    setResolvingScan(true)
+
+    let pesoEtiquetaItem = pesoEtiquetaDefault.trim()
+    let pesoRealItem = pesoRealDefault.trim() !== "" ? pesoRealDefault.trim() : pesoEtiquetaDefault.trim()
+    let infoMsg = ""
+
+    try {
+      const res = await resolverCodigoBarra(codigo)
+      if (
+        res.encontrado &&
+        res.tipo_match === "peso_variable" &&
+        res.peso_detectado &&
+        (!productoId || String(res.producto.id) === productoId)
+      ) {
+        if (!productoId) {
+          handleSelectProduct(String(res.producto.id))
+        }
+        pesoEtiquetaItem = res.peso_detectado
+        if (pesoRealDefault.trim() === "") {
+          pesoRealItem = res.peso_detectado
+        }
+        infoMsg = `Regla "${res.regla_nombre || "Peso variable"}": peso detectado ${Number(res.peso_detectado).toFixed(3)} ${res.producto.unidad === "libra" ? "lb" : "un"}.`
+      }
+    } catch {
+      // Si falla la resolución remota, continúa con los pesos por defecto del lote
+    } finally {
+      setResolvingScan(false)
+    }
+
+    const etqNum = toNum(pesoEtiquetaItem)
+    const realNum = toNum(pesoRealItem)
 
     if (realNum <= 0 && etqNum <= 0) {
       setScanWarning(
@@ -134,19 +182,24 @@ export function IngresoRapidoCajasPanel({
       return
     }
 
-    setScanWarning("")
-    setError(null)
-    setItems((prev) => [
-      {
-        codigo_barra: codigo,
-        peso_etiqueta: pesoEtiquetaDefault.trim() || "0",
-        peso_real: realRaw || "0",
-        estado_temperatura: isSeco ? null : estadoTemperatura,
-      },
-      ...prev,
-    ])
-    setScanCode("")
-    scanInputRef.current?.focus()
+    setScanInfo(infoMsg)
+    setItems((prev) => {
+      if (prev.some((item) => item.codigo_barra.toLowerCase() === codigo.toLowerCase())) {
+        return prev
+      }
+      return [
+        {
+          codigo_barra: codigo,
+          peso_etiqueta: pesoEtiquetaItem || "0",
+          peso_real: pesoRealItem || "0",
+          estado_temperatura: isSeco ? null : estadoTemperatura,
+        },
+        ...prev,
+      ]
+    })
+    window.setTimeout(() => {
+      scanInputRef.current?.focus()
+    }, 0)
   }
 
   function updateItemPesoReal(index: number, nextVal: string) {
@@ -376,6 +429,11 @@ export function IngresoRapidoCajasPanel({
             style={{ marginTop: "0.35rem", fontSize: "1.05rem" }}
           />
         </label>
+        {scanInfo ? (
+          <p style={{ color: "#15803d", fontWeight: 600, margin: "0.4rem 0 0", fontSize: "0.875rem" }}>
+            ✓ {scanInfo}
+          </p>
+        ) : null}
         {scanWarning ? (
           <p style={{ color: "#dc2626", fontWeight: 600, margin: "0.4rem 0 0", fontSize: "0.875rem" }}>
             {scanWarning}

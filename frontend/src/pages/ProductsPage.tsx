@@ -1,8 +1,16 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import type { FormEvent } from "react"
 import { Navigate } from "react-router-dom"
 
-import { api, resolveError } from "../api.ts"
+import {
+  actualizarCodigoBarraProducto,
+  api,
+  crearCodigoBarraProducto,
+  crearReglaPesoProducto,
+  eliminarCodigoBarraProducto,
+  eliminarReglaPesoProducto,
+  resolveError,
+} from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { ErrorAlert } from "../components/ErrorAlert.tsx"
 import type { ErrorAlertValue } from "../components/ErrorAlert.tsx"
@@ -11,7 +19,7 @@ import { SearchableSelect } from "../components/SearchableSelect.tsx"
 import { SmartNumberInput } from "../components/SmartNumberInput.tsx"
 import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
 import { TableFullscreenContainer } from "../components/TableFullscreenContainer.tsx"
-import type { Categoria, Paginated, Producto } from "../types.ts"
+import { TIPO_EMPAQUE_OPTIONS, type Categoria, type Paginated, type Producto, type TipoEmpaque } from "../types.ts"
 
 type NivelPrecio = {
   id: number
@@ -134,6 +142,26 @@ export function ProductsPage() {
   const [showForm, setShowForm] = useState(false)
   const [form, setForm] = useState(EMPTY_FORM)
 
+  // Múltiples códigos de barra y peso variable
+  const newBarcodeInputRef = useRef<HTMLInputElement>(null)
+  const [newBarcodeCode, setNewBarcodeCode] = useState("")
+  const [newBarcodeEmpaque, setNewBarcodeEmpaque] = useState<TipoEmpaque>("unidad")
+  const [newBarcodeFactor, setNewBarcodeFactor] = useState("1")
+  const [newBarcodePrincipal, setNewBarcodePrincipal] = useState(false)
+  const [barcodeBusy, setBarcodeBusy] = useState(false)
+  const [barcodeError, setBarcodeError] = useState<ErrorAlertValue>(null)
+  const [barcodeSuccess, setBarcodeSuccess] = useState("")
+
+  const [reglaNombre, setReglaNombre] = useState("")
+  const [reglaPrefijo, setReglaPrefijo] = useState("")
+  const [reglaLongitudTotal, setReglaLongitudTotal] = useState("")
+  const [reglaPesoInicio, setReglaPesoInicio] = useState("")
+  const [reglaPesoLongitud, setReglaPesoLongitud] = useState("")
+  const [reglaPesoDecimales, setReglaPesoDecimales] = useState("2")
+  const [reglaBusy, setReglaBusy] = useState(false)
+  const [reglaError, setReglaError] = useState<ErrorAlertValue>(null)
+  const [reglaSuccess, setReglaSuccess] = useState("")
+
   // Customer prices panel
   const [pricingProduct, setPricingProduct] = useState<Producto | null>(null)
   const [priceClientId, setPriceClientId] = useState("")
@@ -243,9 +271,27 @@ export function ProductsPage() {
 
   if (!allowed) return <Navigate to="/" replace />
 
+  function resetBarcodeAndRuleForms() {
+    setNewBarcodeCode("")
+    setNewBarcodeEmpaque("unidad")
+    setNewBarcodeFactor("1")
+    setNewBarcodePrincipal(false)
+    setBarcodeError(null)
+    setBarcodeSuccess("")
+    setReglaNombre("")
+    setReglaPrefijo("")
+    setReglaLongitudTotal("")
+    setReglaPesoInicio("")
+    setReglaPesoLongitud("")
+    setReglaPesoDecimales("2")
+    setReglaError(null)
+    setReglaSuccess("")
+  }
+
   function openNewProduct() {
     setEditing(null)
     setForm(EMPTY_FORM)
+    resetBarcodeAndRuleForms()
     setShowForm(true)
     setError(null)
     setSuccess("")
@@ -280,9 +326,166 @@ export function ProductsPage() {
       activo: prod.activo,
       notas: prod.notas || "",
     })
+    resetBarcodeAndRuleForms()
     setShowForm(true)
     setError(null)
     setSuccess("")
+  }
+
+  async function refreshEditingProduct(productoId: number) {
+    const fresh = await api<Producto>(`/api/productos/${productoId}/`)
+    setEditing(fresh)
+    setForm((prev) => ({
+      ...prev,
+      codigo_barra: fresh.codigo_barra || "",
+    }))
+    await loadProducts()
+  }
+
+  async function onAddCodigoBarra() {
+    if (!editing || barcodeBusy) return
+    setBarcodeError(null)
+    setBarcodeSuccess("")
+    const codigo = newBarcodeCode.trim()
+    if (!codigo) {
+      setBarcodeError("Escanea o escribe el código de barras.")
+      newBarcodeInputRef.current?.focus()
+      return
+    }
+    const factorNum = Number(newBarcodeFactor)
+    if (!newBarcodeFactor.trim() || !Number.isFinite(factorNum) || factorNum <= 0) {
+      setBarcodeError("El factor de conversión debe ser mayor que cero.")
+      return
+    }
+    setBarcodeBusy(true)
+    try {
+      await crearCodigoBarraProducto(editing.id, {
+        codigo,
+        tipo_empaque: newBarcodeEmpaque,
+        factor_conversion: factorNum.toFixed(3),
+        es_principal: newBarcodePrincipal,
+        activo: true,
+      })
+      setNewBarcodeCode("")
+      setNewBarcodeEmpaque("unidad")
+      setNewBarcodeFactor("1")
+      setNewBarcodePrincipal(false)
+      setBarcodeSuccess(`Código "${codigo}" agregado correctamente.`)
+      await refreshEditingProduct(editing.id)
+      window.setTimeout(() => {
+        newBarcodeInputRef.current?.focus()
+      }, 0)
+    } catch (cause: unknown) {
+      setBarcodeError(resolveError(cause, "No se pudo agregar el código de barras."))
+    } finally {
+      setBarcodeBusy(false)
+    }
+  }
+
+  async function onSetPrincipalCodigoBarra(codigoId: number) {
+    if (!editing || barcodeBusy) return
+    setBarcodeError(null)
+    setBarcodeSuccess("")
+    setBarcodeBusy(true)
+    try {
+      await actualizarCodigoBarraProducto(editing.id, codigoId, { es_principal: true, activo: true })
+      setBarcodeSuccess("Código principal actualizado.")
+      await refreshEditingProduct(editing.id)
+    } catch (cause: unknown) {
+      setBarcodeError(resolveError(cause, "No se pudo marcar como principal."))
+    } finally {
+      setBarcodeBusy(false)
+    }
+  }
+
+  async function onDeleteCodigoBarra(codigoId: number, codigoTxt: string) {
+    if (!editing || barcodeBusy) return
+    if (!window.confirm(`¿Eliminar el código de barras "${codigoTxt}"?`)) return
+    setBarcodeError(null)
+    setBarcodeSuccess("")
+    setBarcodeBusy(true)
+    try {
+      await eliminarCodigoBarraProducto(editing.id, codigoId)
+      setBarcodeSuccess(`Código "${codigoTxt}" eliminado.`)
+      await refreshEditingProduct(editing.id)
+    } catch (cause: unknown) {
+      setBarcodeError(resolveError(cause, "No se pudo eliminar el código de barras."))
+    } finally {
+      setBarcodeBusy(false)
+    }
+  }
+
+  async function onAddReglaPeso(event?: FormEvent) {
+    event?.preventDefault()
+    if (!editing || reglaBusy) return
+    setReglaError(null)
+    setReglaSuccess("")
+    const prefijo = reglaPrefijo.trim()
+    if (!prefijo) {
+      setReglaError("Ingresa el prefijo del código de peso variable.")
+      return
+    }
+    const inicioNum = Number(reglaPesoInicio)
+    if (reglaPesoInicio.trim() === "" || !Number.isInteger(inicioNum) || inicioNum < 0) {
+      setReglaError("Indica el índice inicial del peso (0 o mayor).")
+      return
+    }
+    const longNum = Number(reglaPesoLongitud)
+    if (reglaPesoLongitud.trim() === "" || !Number.isInteger(longNum) || longNum < 1) {
+      setReglaError("La longitud del peso debe ser al menos 1 dígito.")
+      return
+    }
+    const decNum = Number(reglaPesoDecimales)
+    if (reglaPesoDecimales.trim() === "" || !Number.isInteger(decNum) || decNum < 0 || decNum > 6) {
+      setReglaError("Los decimales deben estar entre 0 y 6.")
+      return
+    }
+    const totalNum = reglaLongitudTotal.trim() === "" ? null : Number(reglaLongitudTotal)
+    if (totalNum !== null && (!Number.isInteger(totalNum) || totalNum < prefijo.length)) {
+      setReglaError("La longitud total debe ser un entero mayor o igual a la longitud del prefijo.")
+      return
+    }
+    setReglaBusy(true)
+    try {
+      await crearReglaPesoProducto(editing.id, {
+        nombre: reglaNombre.trim(),
+        prefijo,
+        longitud_total: totalNum,
+        peso_inicio: inicioNum,
+        peso_longitud: longNum,
+        peso_decimales: decNum,
+        activo: true,
+      })
+      setReglaNombre("")
+      setReglaPrefijo("")
+      setReglaLongitudTotal("")
+      setReglaPesoInicio("")
+      setReglaPesoLongitud("")
+      setReglaPesoDecimales("2")
+      setReglaSuccess("Regla de peso variable agregada.")
+      await refreshEditingProduct(editing.id)
+    } catch (cause: unknown) {
+      setReglaError(resolveError(cause, "No se pudo agregar la regla de peso variable."))
+    } finally {
+      setReglaBusy(false)
+    }
+  }
+
+  async function onDeleteReglaPeso(reglaId: number) {
+    if (!editing || reglaBusy) return
+    if (!window.confirm("¿Eliminar esta regla de peso variable?")) return
+    setReglaError(null)
+    setReglaSuccess("")
+    setReglaBusy(true)
+    try {
+      await eliminarReglaPesoProducto(editing.id, reglaId)
+      setReglaSuccess("Regla de peso variable eliminada.")
+      await refreshEditingProduct(editing.id)
+    } catch (cause: unknown) {
+      setReglaError(resolveError(cause, "No se pudo eliminar la regla de peso variable."))
+    } finally {
+      setReglaBusy(false)
+    }
   }
 
   async function onSaveProduct(event: FormEvent) {
@@ -610,6 +813,12 @@ export function ProductsPage() {
                   <input
                     value={form.codigo_barra}
                     onChange={(e) => setForm({ ...form, codigo_barra: e.target.value })}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault()
+                        e.stopPropagation()
+                      }
+                    }}
                     placeholder="Escanea o escribe…"
                   />
                 </label>
@@ -1046,6 +1255,336 @@ export function ProductsPage() {
                   </button>
                 </div>
               </form>
+
+              {editing ? (
+                <details
+                  key={`prod-barcodes-${editing.id}`}
+                  open
+                  style={{
+                    marginTop: "1rem",
+                    border: "1px solid var(--line)",
+                    borderRadius: 8,
+                    padding: "0.85rem",
+                    background: "#f8fafc",
+                  }}
+                >
+                  <summary style={{ cursor: "pointer", fontWeight: 700 }}>
+                    Códigos de barras y peso variable (
+                    {(editing.codigos_barra ?? []).length} código
+                    {(editing.codigos_barra ?? []).length === 1 ? "" : "s"} ·{" "}
+                    {(editing.reglas_peso_variable ?? []).length} regla
+                    {(editing.reglas_peso_variable ?? []).length === 1 ? "" : "s"})
+                  </summary>
+
+                  <div className="stack" style={{ marginTop: "0.85rem", gap: "1rem" }}>
+                    {/* Sub-sección 1: Múltiples códigos de barras */}
+                    <div
+                      className="stack"
+                      style={{
+                        gap: "0.6rem",
+                        padding: "0.75rem",
+                        background: "#fff",
+                        borderRadius: 8,
+                        border: "1px solid var(--line)",
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem" }}>
+                        <strong>Códigos de barras asociados</strong>
+                        <span className="perm-help">Escanea con pistola + Enter para agregar sin cerrar.</span>
+                      </div>
+
+                      <ErrorAlert error={barcodeError} onDismiss={() => setBarcodeError(null)} />
+                      {barcodeSuccess ? (
+                        <p style={{ margin: 0, fontSize: "0.84rem", color: "#15803d", fontWeight: 600 }}>
+                          ✓ {barcodeSuccess}
+                        </p>
+                      ) : null}
+
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))",
+                          gap: "0.6rem",
+                          alignItems: "end",
+                        }}
+                      >
+                        <label style={{ margin: 0 }}>
+                          Código (Enter) *
+                          <input
+                            ref={newBarcodeInputRef}
+                            value={newBarcodeCode}
+                            onChange={(e) => setNewBarcodeCode(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key !== "Enter") return
+                              e.preventDefault()
+                              e.stopPropagation()
+                              void onAddCodigoBarra()
+                            }}
+                            placeholder="Escanea o escribe…"
+                            autoComplete="off"
+                          />
+                        </label>
+                        <label style={{ margin: 0 }}>
+                          Empaque
+                          <select
+                            value={newBarcodeEmpaque}
+                            onChange={(e) => setNewBarcodeEmpaque(e.target.value as TipoEmpaque)}
+                          >
+                            {TIPO_EMPAQUE_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label style={{ margin: 0 }}>
+                          Factor conv.
+                          <SmartNumberInput
+                            decimals={3}
+                            min={0.001}
+                            value={newBarcodeFactor}
+                            onChange={setNewBarcodeFactor}
+                            onEnter={() => void onAddCodigoBarra()}
+                            placeholder="1"
+                          />
+                        </label>
+                        <label className="checkbox-inline" style={{ margin: 0, paddingBottom: "0.35rem" }}>
+                          <input
+                            type="checkbox"
+                            checked={newBarcodePrincipal}
+                            onChange={(e) => setNewBarcodePrincipal(e.target.checked)}
+                          />
+                          Principal
+                        </label>
+                        <div>
+                          <button
+                            type="button"
+                            className="button button-sm"
+                            disabled={barcodeBusy}
+                            onClick={() => void onAddCodigoBarra()}
+                          >
+                            {barcodeBusy ? "Agregando…" : "+ Agregar código"}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="table-scroll">
+                        <table className="table-compact">
+                          <thead>
+                            <tr>
+                              <th>Código</th>
+                              <th>Empaque</th>
+                              <th className="num">Factor</th>
+                              <th>Estado</th>
+                              <th>Acciones</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {(editing.codigos_barra ?? []).length === 0 ? (
+                              <tr>
+                                <td colSpan={5} className="muted">
+                                  No hay códigos de barras adicionales registrados.
+                                </td>
+                              </tr>
+                            ) : (
+                              (editing.codigos_barra ?? []).map((cb) => (
+                                <tr key={cb.id}>
+                                  <td className="code-mono">
+                                    <strong>{cb.codigo}</strong>
+                                  </td>
+                                  <td>{cb.tipo_empaque_label || cb.tipo_empaque}</td>
+                                  <td className="num">{Number(cb.factor_conversion)}</td>
+                                  <td>
+                                    {cb.es_principal ? (
+                                      <span className="badge-pill badge-ok">Principal</span>
+                                    ) : (
+                                      <span className="badge-pill badge-muted">Alterno</span>
+                                    )}
+                                  </td>
+                                  <td>
+                                    <div className="table-actions">
+                                      {!cb.es_principal ? (
+                                        <button
+                                          type="button"
+                                          className="button button-quiet button-sm"
+                                          disabled={barcodeBusy}
+                                          onClick={() => void onSetPrincipalCodigoBarra(cb.id)}
+                                        >
+                                          Principal
+                                        </button>
+                                      ) : null}
+                                      <button
+                                        type="button"
+                                        className="button button-danger button-sm"
+                                        disabled={barcodeBusy}
+                                        onClick={() => void onDeleteCodigoBarra(cb.id, cb.codigo)}
+                                      >
+                                        Eliminar
+                                      </button>
+                                    </div>
+                                  </td>
+                                </tr>
+                              ))
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+
+                    {/* Sub-sección 2: Reglas de peso variable */}
+                    <div
+                      className="stack"
+                      style={{
+                        gap: "0.6rem",
+                        padding: "0.75rem",
+                        background: "#fff",
+                        borderRadius: 8,
+                        border: "1px solid var(--line)",
+                      }}
+                    >
+                      <div>
+                        <strong>Reglas de código con peso variable (báscula / etiquetas)</strong>
+                        <p className="perm-help" style={{ margin: "0.15rem 0 0" }}>
+                          Extrae automáticamente el peso de códigos de barras por prefijo y posición (índice base 0).
+                        </p>
+                      </div>
+
+                      <ErrorAlert error={reglaError} onDismiss={() => setReglaError(null)} />
+                      {reglaSuccess ? (
+                        <p style={{ margin: 0, fontSize: "0.84rem", color: "#15803d", fontWeight: 600 }}>
+                          ✓ {reglaSuccess}
+                        </p>
+                      ) : null}
+
+                      <form
+                        onSubmit={onAddReglaPeso}
+                        noValidate
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))",
+                          gap: "0.6rem",
+                          alignItems: "end",
+                        }}
+                      >
+                        <label style={{ margin: 0 }}>
+                          Nombre
+                          <input
+                            value={reglaNombre}
+                            onChange={(e) => setReglaNombre(e.target.value)}
+                            placeholder="Ej. Báscula EAN13"
+                          />
+                        </label>
+                        <label style={{ margin: 0 }}>
+                          Prefijo *
+                          <input
+                            value={reglaPrefijo}
+                            onChange={(e) => setReglaPrefijo(e.target.value)}
+                            placeholder="Ej. 20"
+                          />
+                        </label>
+                        <label style={{ margin: 0 }}>
+                          Long. total
+                          <SmartNumberInput
+                            decimals={0}
+                            min={1}
+                            value={reglaLongitudTotal}
+                            onChange={setReglaLongitudTotal}
+                            placeholder="Opcional"
+                          />
+                        </label>
+                        <label style={{ margin: 0 }}>
+                          Peso inicio *
+                          <SmartNumberInput
+                            decimals={0}
+                            min={0}
+                            value={reglaPesoInicio}
+                            onChange={setReglaPesoInicio}
+                            placeholder="Ej. 7"
+                          />
+                        </label>
+                        <label style={{ margin: 0 }}>
+                          Peso long. *
+                          <SmartNumberInput
+                            decimals={0}
+                            min={1}
+                            value={reglaPesoLongitud}
+                            onChange={setReglaPesoLongitud}
+                            placeholder="Ej. 5"
+                          />
+                        </label>
+                        <label style={{ margin: 0 }}>
+                          Decimales *
+                          <SmartNumberInput
+                            decimals={0}
+                            min={0}
+                            max={6}
+                            value={reglaPesoDecimales}
+                            onChange={setReglaPesoDecimales}
+                            placeholder="2"
+                          />
+                        </label>
+                        <div>
+                          <button type="submit" className="button button-sm" disabled={reglaBusy}>
+                            {reglaBusy ? "Guardando…" : "+ Agregar regla"}
+                          </button>
+                        </div>
+                      </form>
+
+                      <div className="table-scroll">
+                        <table className="table-compact">
+                          <thead>
+                            <tr>
+                              <th>Nombre</th>
+                              <th>Prefijo</th>
+                              <th className="num">Long. total</th>
+                              <th className="num">Inicio</th>
+                              <th className="num">Long. peso</th>
+                              <th className="num">Decimales</th>
+                              <th>Acciones</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {(editing.reglas_peso_variable ?? []).length === 0 ? (
+                              <tr>
+                                <td colSpan={7} className="muted">
+                                  No hay reglas de peso variable configuradas.
+                                </td>
+                              </tr>
+                            ) : (
+                              (editing.reglas_peso_variable ?? []).map((r) => (
+                                <tr key={r.id}>
+                                  <td>{r.nombre || "—"}</td>
+                                  <td className="code-mono">
+                                    <strong>{r.prefijo}</strong>
+                                  </td>
+                                  <td className="num">{r.longitud_total ?? "Libre"}</td>
+                                  <td className="num">{r.peso_inicio}</td>
+                                  <td className="num">{r.peso_longitud}</td>
+                                  <td className="num">{r.peso_decimales}</td>
+                                  <td>
+                                    <button
+                                      type="button"
+                                      className="button button-danger button-sm"
+                                      disabled={reglaBusy}
+                                      onClick={() => void onDeleteReglaPeso(r.id)}
+                                    >
+                                      Eliminar
+                                    </button>
+                                  </td>
+                                </tr>
+                              ))
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
+                </details>
+              ) : (
+                <p className="perm-help" style={{ marginTop: "0.75rem", marginBottom: 0 }}>
+                  Guarda el artículo primero para asociar múltiples códigos de barra y reglas de peso variable.
+                </p>
+              )}
           </Modal>
 
           {pricingProduct ? (
@@ -1360,6 +1899,20 @@ export function ProductsPage() {
                       </td>
                       <td>
                         <strong>{prod.nombre}</strong>
+                        {(prod.codigos_barra?.length ?? 0) > 0 || (prod.reglas_peso_variable?.length ?? 0) > 0 ? (
+                          <div className="perm-help" style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap", marginTop: "0.15rem" }}>
+                            {(prod.codigos_barra?.length ?? 0) > 0 ? (
+                              <span className="badge-pill badge-muted" style={{ fontSize: "0.7rem" }}>
+                                {prod.codigos_barra!.length} cód. barra
+                              </span>
+                            ) : null}
+                            {(prod.reglas_peso_variable?.length ?? 0) > 0 ? (
+                              <span className="badge-pill badge-info" style={{ fontSize: "0.7rem" }}>
+                                {prod.reglas_peso_variable!.length} peso var.
+                              </span>
+                            ) : null}
+                          </div>
+                        ) : null}
                         {prod.requiere_revision ? (
                           <div>
                             <span className="badge-pill badge-danger">Revisar</span>{" "}

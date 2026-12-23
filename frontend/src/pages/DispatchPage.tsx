@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import type { FormEvent } from "react"
 import { Link, Navigate, useSearchParams } from "react-router-dom"
 
-import { ApiError, api } from "../api.ts"
+import { ApiError, api, resolverCodigoBarra } from "../api.ts"
 import { getLocalDateISO } from "../date.ts"
+import { AsociarCodigoBarraModal, type ResolucionCodigoEncontrado } from "../components/AsociarCodigoBarraModal.tsx"
 import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
 import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
 import { useAuth } from "../auth/useAuth.ts"
@@ -122,6 +123,10 @@ type DespachoPayload = {
     fecha: string
     lineas: {
       id: number
+      producto_id?: number
+      producto_codigo?: string
+      codigo_barra?: string
+      codigos_barra?: Array<string | { codigo: string }>
       producto_nombre: string
       unidad: string
       lote: string
@@ -163,6 +168,8 @@ type TrasladoPuntoPayload = {
     id: number
     producto_id: number
     producto_codigo: string
+    codigo_barra?: string
+    codigos_barra?: Array<string | { codigo: string }>
     producto_nombre: string
     unidad: string
     lote: string
@@ -207,6 +214,14 @@ export function DispatchPage() {
   const [existenciaId, setExistenciaId] = useState("")
   const [cantidad, setCantidad] = useState("")
   const [notaTraslado, setNotaTraslado] = useState("")
+
+  const dispatchScanRef = useRef<HTMLInputElement>(null)
+  const dispatchQtyRef = useRef<HTMLInputElement>(null)
+  const [scanCode, setScanCode] = useState("")
+  const [resolvingScan, setResolvingScan] = useState(false)
+  const [scanFeedback, setScanFeedback] = useState("")
+  const [unknownScanCode, setUnknownScanCode] = useState("")
+  const [showAsociarModal, setShowAsociarModal] = useState(false)
 
   const [error, setError] = useState("")
   const [success, setSuccess] = useState("")
@@ -487,8 +502,8 @@ export function DispatchPage() {
     }
   }
 
-  async function onDirectTransfer(event: FormEvent) {
-    event.preventDefault()
+  async function onDirectTransfer(event?: FormEvent) {
+    event?.preventDefault()
     if (!puntoId) {
       setError("Selecciona el punto de venta destino.")
       return
@@ -521,10 +536,14 @@ export function DispatchPage() {
       setCantidad("")
       setExistenciaId("")
       setNotaTraslado("")
+      setScanFeedback("")
       setSuccess(
         `Traslado directo completado: ${res.producto_nombre} (${res.cantidad_trasladada}) enviado a ${res.punto_nombre}. Ya está listo para facturar.`,
       )
       await loadTrasladoBodega(origenSel.startsWith("ub-") ? origenSel.slice(3) : undefined)
+      window.setTimeout(() => {
+        dispatchScanRef.current?.focus()
+      }, 0)
     } catch (cause: unknown) {
       setError(cause instanceof ApiError ? cause.message : "No se pudo realizar el traslado directo.")
     } finally {
@@ -532,8 +551,8 @@ export function DispatchPage() {
     }
   }
 
-  async function onDispatch(event: FormEvent) {
-    event.preventDefault()
+  async function onDispatch(event?: FormEvent) {
+    event?.preventDefault()
     if (!despachoData?.carga) return
     if (!puntoId) {
       setError("Selecciona el punto de venta destino.")
@@ -563,12 +582,142 @@ export function DispatchPage() {
       setDespachoData(updated)
       setCantidad("")
       setLineaId("")
+      setScanFeedback("")
       setSuccess("Mercadería enviada al punto de venta correctamente.")
       await loadChequeos()
+      window.setTimeout(() => {
+        dispatchScanRef.current?.focus()
+      }, 0)
     } catch (cause: unknown) {
       setError(cause instanceof ApiError ? cause.message : "No se pudo registrar el despacho.")
     } finally {
       setSaving(false)
+    }
+  }
+
+  function formatScanQty(val: number): string {
+    return String(Math.round(val * 1000) / 1000)
+  }
+
+  function applyDispatchResolvedScan(res: ResolucionCodigoEncontrado) {
+    const prod = res.producto
+    const delta =
+      res.tipo_match === "peso_variable"
+        ? Number(res.peso_detectado || "0") || 0
+        : Number(res.factor_conversion || "1") || 1
+
+    if (origenSel.startsWith("ub-")) {
+      const exList = (trasladoData?.existencias ?? []).filter((ex) => ex.producto_id === prod.id)
+      if (exList.length === 0) {
+        setError(`"${prod.nombre}" no tiene existencias disponibles en el origen seleccionado.`)
+        setScanFeedback("")
+        setUnknownScanCode("")
+        return
+      }
+      const match = exList.find((ex) => Number(ex.cantidad) >= delta) ?? exList[0]
+      const nextId = String(match.id)
+      const sameItem = existenciaId === nextId
+      setExistenciaId(nextId)
+      setCantidad((prev) => formatScanQty((sameItem ? Number(prev) || 0 : 0) + delta))
+      setError("")
+      setUnknownScanCode("")
+      setScanFeedback(
+        res.tipo_match === "peso_variable"
+          ? `${prod.nombre}: +${formatScanQty(delta)} (${res.regla_nombre || "peso variable"})`
+          : `${prod.nombre} (${res.tipo_empaque}): +${formatScanQty(delta)}`,
+      )
+      window.setTimeout(() => dispatchQtyRef.current?.focus(), 0)
+      return
+    }
+
+    const lines = (despachoData?.carga?.lineas ?? []).filter((l) => Number(l.pendiente) > 0)
+    const prodNameLower = prod.nombre.trim().toLowerCase()
+    const lineCandidates = lines.filter(
+      (l) =>
+        (l.producto_id !== undefined && l.producto_id === prod.id) ||
+        l.producto_nombre.trim().toLowerCase() === prodNameLower,
+    )
+    if (lineCandidates.length === 0) {
+      setError(`"${prod.nombre}" no tiene sobrante disponible en este camión.`)
+      setScanFeedback("")
+      setUnknownScanCode("")
+      return
+    }
+    const match = lineCandidates.find((l) => Number(l.pendiente) >= delta) ?? lineCandidates[0]
+    const nextId = String(match.id)
+    const sameLine = lineaId === nextId
+    setLineaId(nextId)
+    setCantidad((prev) => formatScanQty((sameLine ? Number(prev) || 0 : 0) + delta))
+    setError("")
+    setUnknownScanCode("")
+    setScanFeedback(
+      res.tipo_match === "peso_variable"
+        ? `${prod.nombre}: +${formatScanQty(delta)} (${res.regla_nombre || "peso variable"})`
+        : `${prod.nombre} (${res.tipo_empaque}): +${formatScanQty(delta)}`,
+    )
+    window.setTimeout(() => dispatchQtyRef.current?.focus(), 0)
+  }
+
+  async function handleDispatchBarcodeEnter() {
+    const code = scanCode.trim()
+    if (!code || resolvingScan) return
+    setScanCode("")
+    setResolvingScan(true)
+    setScanFeedback("")
+    setUnknownScanCode("")
+    try {
+      const res = await resolverCodigoBarra(code)
+      if (res.encontrado) {
+        applyDispatchResolvedScan(res)
+      } else {
+        setError("")
+        setUnknownScanCode(code)
+        window.setTimeout(() => dispatchScanRef.current?.focus(), 0)
+      }
+    } catch {
+      const lower = code.toLowerCase()
+      if (origenSel.startsWith("ub-")) {
+        const match = (trasladoData?.existencias ?? []).find(
+          (ex) =>
+            (ex.producto_codigo || "").toLowerCase() === lower ||
+            (ex.codigo_barra || "").toLowerCase() === lower ||
+            (ex.codigos_barra ?? []).some((cb) => (typeof cb === "string" ? cb : cb.codigo).toLowerCase() === lower),
+        )
+        if (match) {
+          const nextId = String(match.id)
+          const sameItem = existenciaId === nextId
+          setExistenciaId(nextId)
+          setCantidad((prev) => formatScanQty((sameItem ? Number(prev) || 0 : 0) + 1))
+          setError("")
+          setScanFeedback(`${match.producto_nombre}: +1`)
+          window.setTimeout(() => dispatchQtyRef.current?.focus(), 0)
+        } else {
+          setUnknownScanCode(code)
+          window.setTimeout(() => dispatchScanRef.current?.focus(), 0)
+        }
+      } else {
+        const lines = (despachoData?.carga?.lineas ?? []).filter((l) => Number(l.pendiente) > 0)
+        const match = lines.find(
+          (l) =>
+            (l.producto_codigo || "").toLowerCase() === lower ||
+            (l.codigo_barra || "").toLowerCase() === lower ||
+            (l.codigos_barra ?? []).some((cb) => (typeof cb === "string" ? cb : cb.codigo).toLowerCase() === lower),
+        )
+        if (match) {
+          const nextId = String(match.id)
+          const sameLine = lineaId === nextId
+          setLineaId(nextId)
+          setCantidad((prev) => formatScanQty((sameLine ? Number(prev) || 0 : 0) + 1))
+          setError("")
+          setScanFeedback(`${match.producto_nombre}: +1`)
+          window.setTimeout(() => dispatchQtyRef.current?.focus(), 0)
+        } else {
+          setUnknownScanCode(code)
+          window.setTimeout(() => dispatchScanRef.current?.focus(), 0)
+        }
+      }
+    } finally {
+      setResolvingScan(false)
     }
   }
 
@@ -1110,6 +1259,59 @@ export function DispatchPage() {
           <div className="stack">
             {canDirectTransfer ? (
               <form className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-3 items-end" onSubmit={onDirectTransfer} noValidate>
+                <div className="min-w-0 lg:col-span-12" style={{ gridColumn: "1 / -1" }}>
+                  <label style={{ display: "block", fontSize: "0.85rem", fontWeight: 600 }}>
+                    Escanear código de barras (Enter)
+                    <input
+                      ref={dispatchScanRef}
+                      value={scanCode}
+                      onChange={(e) => setScanCode(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key !== "Enter") return
+                        e.preventDefault()
+                        e.stopPropagation()
+                        void handleDispatchBarcodeEnter()
+                      }}
+                      placeholder={resolvingScan ? "Buscando código…" : "Escanea código de barras y presiona Enter…"}
+                      autoComplete="off"
+                    />
+                  </label>
+                  {scanFeedback ? (
+                    <p style={{ margin: "0.3rem 0 0", fontSize: "0.82rem", color: "#15803d", fontWeight: 600 }}>
+                      ✓ {scanFeedback} (presiona Enter en Cantidad para confirmar)
+                    </p>
+                  ) : null}
+                  {unknownScanCode ? (
+                    <div
+                      role="status"
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: "0.5rem",
+                        flexWrap: "wrap",
+                        marginTop: "0.4rem",
+                        padding: "0.45rem 0.65rem",
+                        borderRadius: 8,
+                        background: "#fffbeb",
+                        border: "1px solid #f59e0b",
+                        color: "#92400e",
+                        fontSize: "0.84rem",
+                      }}
+                    >
+                      <span>
+                        Código <strong>{unknownScanCode}</strong> no encontrado.
+                      </span>
+                      <button
+                        type="button"
+                        className="button button-quiet button-sm"
+                        onClick={() => setShowAsociarModal(true)}
+                      >
+                        Asociar código a un producto
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
                 <label className="min-w-0 lg:col-span-3">
                   Punto de venta destino *
                   <select className="w-full max-w-full min-w-0 truncate" value={puntoId} onChange={(e) => setPuntoId(e.target.value)} required>
@@ -1127,23 +1329,27 @@ export function DispatchPage() {
                     value={existenciaId}
                     onChange={(val) => setExistenciaId(val)}
                     placeholder="Elige un producto…"
-                    searchPlaceholder="Buscar por nombre o código…"
+                    searchPlaceholder="Buscar por nombre, código o código de barras…"
                     options={(trasladoData?.existencias ?? []).map((ex) => ({
                       value: String(ex.id),
                       label: ex.producto_nombre,
                       sublabel: `${ex.lote ? `Lote ${ex.lote} · ` : ""}Disp: ${fmtQty(ex.cantidad, ex.unidad)}`,
-                      keywords: ex.producto_codigo ?? "",
+                      keywords: `${ex.producto_codigo ?? ""} ${ex.codigo_barra ?? ""} ${(ex.codigos_barra ?? [])
+                        .map((cb) => (typeof cb === "string" ? cb : cb.codigo))
+                        .join(" ")}`,
                     }))}
                   />
                 </label>
                 <label className="min-w-0 lg:col-span-2">
                   Cantidad a trasladar *
                   <SmartNumberInput
+                    ref={dispatchQtyRef}
                     decimals={3}
                     min={0.001}
                     max={selectedExistencia ? Number(selectedExistencia.cantidad) : undefined}
                     value={cantidad}
                     onChange={setCantidad}
+                    onEnter={() => void onDirectTransfer()}
                     placeholder="0"
                     required
                   />
@@ -1247,6 +1453,59 @@ export function DispatchPage() {
 
             {canOperate && availableLines.length > 0 ? (
               <form className="filter-grid" onSubmit={onDispatch} noValidate>
+                <div style={{ gridColumn: "1 / -1" }}>
+                  <label style={{ display: "block", fontSize: "0.85rem", fontWeight: 600 }}>
+                    Escanear código de barras (Enter)
+                    <input
+                      ref={dispatchScanRef}
+                      value={scanCode}
+                      onChange={(e) => setScanCode(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key !== "Enter") return
+                        e.preventDefault()
+                        e.stopPropagation()
+                        void handleDispatchBarcodeEnter()
+                      }}
+                      placeholder={resolvingScan ? "Buscando código…" : "Escanea código de barras y presiona Enter…"}
+                      autoComplete="off"
+                    />
+                  </label>
+                  {scanFeedback ? (
+                    <p style={{ margin: "0.3rem 0 0", fontSize: "0.82rem", color: "#15803d", fontWeight: 600 }}>
+                      ✓ {scanFeedback} (presiona Enter en Cantidad para confirmar)
+                    </p>
+                  ) : null}
+                  {unknownScanCode ? (
+                    <div
+                      role="status"
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: "0.5rem",
+                        flexWrap: "wrap",
+                        marginTop: "0.4rem",
+                        padding: "0.45rem 0.65rem",
+                        borderRadius: 8,
+                        background: "#fffbeb",
+                        border: "1px solid #f59e0b",
+                        color: "#92400e",
+                        fontSize: "0.84rem",
+                      }}
+                    >
+                      <span>
+                        Código <strong>{unknownScanCode}</strong> no encontrado.
+                      </span>
+                      <button
+                        type="button"
+                        className="button button-quiet button-sm"
+                        onClick={() => setShowAsociarModal(true)}
+                      >
+                        Asociar código a un producto
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
                 <label>
                   Punto de venta destino *
                   <select value={puntoId} onChange={(e) => setPuntoId(e.target.value)} required>
@@ -1264,21 +1523,26 @@ export function DispatchPage() {
                     value={lineaId}
                     onChange={setLineaId}
                     placeholder="Elige un producto…"
-                    searchPlaceholder="Buscar producto en camión…"
+                    searchPlaceholder="Buscar por nombre, código o código de barras…"
                     options={availableLines.map((l) => ({
                       value: String(l.id),
                       label: l.producto_nombre,
                       sublabel: `Sobrante: ${fmtQty(l.pendiente, l.unidad)}`,
+                      keywords: `${l.producto_codigo ?? ""} ${l.codigo_barra ?? ""} ${(l.codigos_barra ?? [])
+                        .map((cb) => (typeof cb === "string" ? cb : cb.codigo))
+                        .join(" ")}`,
                     }))}
                   />
                 </label>
                 <label>
                   Cantidad a enviar *
                   <SmartNumberInput
+                    ref={dispatchQtyRef}
                     decimals={3}
                     min={0.001}
                     value={cantidad}
                     onChange={setCantidad}
+                    onEnter={() => void onDispatch()}
                     placeholder="0"
                     required
                   />
@@ -1548,6 +1812,24 @@ export function DispatchPage() {
           </div>
         </div>
       ) : null}
+      <AsociarCodigoBarraModal
+        open={showAsociarModal}
+        codigo={unknownScanCode}
+        onClose={() => {
+          setShowAsociarModal(false)
+          window.setTimeout(() => {
+            dispatchScanRef.current?.focus()
+          }, 0)
+        }}
+        onAsociado={async (res) => {
+          applyDispatchResolvedScan(res)
+          if (origenSel.startsWith("ub-")) {
+            await loadTrasladoBodega(origenSel.slice(3))
+          } else {
+            await loadDespacho()
+          }
+        }}
+      />
     </div>
   )
 }

@@ -1,4 +1,10 @@
-import type { LoginResponse } from "./types.ts"
+import type {
+  LoginResponse,
+  ProductoCodigoBarra,
+  ReglaCodigoPesoVariable,
+  TipoEmpaque,
+  Producto,
+} from "./types.ts"
 
 export const ACCESS_KEY = "pollo_access"
 export const REFRESH_KEY = "pollo_refresh"
@@ -24,6 +30,14 @@ const FIELD_LABELS: Record<string, string> = {
   is_active: "Estado",
   nombre: "Nombre",
   codigo: "Código",
+  codigo_barra: "Código de barra",
+  tipo_empaque: "Tipo de empaque",
+  factor_conversion: "Factor de conversión",
+  prefijo: "Prefijo",
+  longitud_total: "Longitud total",
+  peso_inicio: "Inicio del peso",
+  peso_longitud: "Longitud del peso",
+  peso_decimales: "Decimales del peso",
   rtn: "RTN",
   telefono: "Teléfono",
   zona: "Zona",
@@ -1207,5 +1221,99 @@ export function savePuntoRangoSAR(puntoId: number, payload: GuardarRangoSARPaylo
   return api<GuardarRangoSARResponse>(`/api/facturacion/configuracion-fiscal/puntos/${puntoId}/`, {
     method: "PUT",
     body: JSON.stringify(payload),
+  })
+}
+
+export type ResolucionCodigoBarra =
+  | {
+      encontrado: false
+      codigo: string
+      tipo_match?: undefined
+      producto?: undefined
+      tipo_empaque?: undefined
+      factor_conversion?: undefined
+      peso_detectado?: undefined
+      regla_nombre?: undefined
+    }
+  | {
+      encontrado: true
+      tipo_match: "exacto" | "peso_variable"
+      codigo: string
+      producto: Producto
+      tipo_empaque: TipoEmpaque
+      factor_conversion: string
+      peso_detectado: string | null
+      regla_nombre?: string
+    }
+
+export async function resolverCodigoBarra(codigo: string): Promise<ResolucionCodigoBarra> {
+  const cleaned = codigo.trim()
+  if (!cleaned) {
+    return { encontrado: false, codigo: "" }
+  }
+  const params = new URLSearchParams({ codigo: cleaned })
+  return api<ResolucionCodigoBarra>(`/api/productos/resolver-codigo/?${params.toString()}`)
+}
+
+export function crearCodigoBarraProducto(
+  productoId: number,
+  payload: {
+    codigo: string
+    tipo_empaque: TipoEmpaque
+    factor_conversion: string
+    es_principal?: boolean
+    activo?: boolean
+  },
+) {
+  return api<ProductoCodigoBarra>(`/api/productos/${productoId}/codigos-barra/`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export function actualizarCodigoBarraProducto(
+  productoId: number,
+  codigoId: number,
+  payload: Partial<{
+    codigo: string
+    tipo_empaque: TipoEmpaque
+    factor_conversion: string
+    es_principal: boolean
+    activo: boolean
+  }>,
+) {
+  return api<ProductoCodigoBarra>(`/api/productos/${productoId}/codigos-barra/${codigoId}/`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  })
+}
+
+export function eliminarCodigoBarraProducto(productoId: number, codigoId: number) {
+  return api<void>(`/api/productos/${productoId}/codigos-barra/${codigoId}/`, {
+    method: "DELETE",
+  })
+}
+
+export function crearReglaPesoProducto(
+  productoId: number,
+  payload: {
+    nombre: string
+    prefijo: string
+    longitud_total: number | null
+    peso_inicio: number
+    peso_longitud: number
+    peso_decimales: number
+    activo?: boolean
+  },
+) {
+  return api<ReglaCodigoPesoVariable>(`/api/productos/${productoId}/reglas-peso/`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export function eliminarReglaPesoProducto(productoId: number, reglaId: number) {
+  return api<void>(`/api/productos/${productoId}/reglas-peso/${reglaId}/`, {
+    method: "DELETE",
   })
 }

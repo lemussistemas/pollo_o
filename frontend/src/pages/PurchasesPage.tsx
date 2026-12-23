@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { ChangeEvent, FormEvent } from "react"
 
-import { ApiError, api } from "../api.ts"
+import { ApiError, api, resolverCodigoBarra } from "../api.ts"
 import { getLocalDateISO } from "../date.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import { AsociarCodigoBarraModal, type ResolucionCodigoEncontrado } from "../components/AsociarCodigoBarraModal.tsx"
 import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
 import { VouchersBancosPanel } from "../components/VouchersBancosPanel.tsx"
 import { BANCOS_HONDURAS, TIPOS_PAGO_BANCO } from "../constants/bancos.ts"
@@ -81,6 +82,8 @@ type ComprasPayload = {
   productos: {
     id: number
     codigo: string
+    codigo_barra?: string
+    codigos_barra?: Array<string | { codigo: string }>
     nombre: string
     unidad: string
     tipo_impuesto: string
@@ -175,7 +178,14 @@ export function PurchasesPage() {
   const prodRef = useRef<HTMLButtonElement>(null)
   const cantRef = useRef<HTMLInputElement>(null)
   const costoRef = useRef<HTMLInputElement>(null)
+  const compraScanRef = useRef<HTMLInputElement>(null)
+  const scanFlowRef = useRef(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const [scanCode, setScanCode] = useState("")
+  const [resolvingScan, setResolvingScan] = useState(false)
+  const [scanFeedback, setScanFeedback] = useState("")
+  const [unknownScanCode, setUnknownScanCode] = useState("")
+  const [showAsociarModal, setShowAsociarModal] = useState(false)
   const [provId, setProvId] = useState("")
   const [numFactura, setNumFactura] = useState("")
   const [fechaCompra, setFechaCompra] = useState(() => getLocalDateISO())
@@ -313,9 +323,153 @@ export function PurchasesPage() {
     setSelCosto("")
     setSelLote("")
     setSelVence("")
+    const cameFromScan = scanFlowRef.current
+    scanFlowRef.current = false
     window.setTimeout(() => {
-      prodRef.current?.focus()
+      if (cameFromScan) {
+        compraScanRef.current?.focus()
+      } else {
+        prodRef.current?.focus()
+      }
     }, 0)
+  }
+
+  function formatScanQty(val: number): string {
+    return String(Math.round(val * 1000) / 1000)
+  }
+
+  function applyPurchaseResolvedScan(res: ResolucionCodigoEncontrado) {
+    const prod = res.producto
+    const nextId = String(prod.id)
+    const sameProduct = selProd === nextId
+
+    setData((prev) => {
+      if (!prev) return prev
+      const exists = prev.productos.some((x) => x.id === prod.id)
+      const extraBarcodes = [
+        res.codigo,
+        prod.codigo_barra || "",
+        ...(prod.codigos_barra ?? []).map((cb) => cb.codigo),
+      ].filter(Boolean)
+      if (!exists) {
+        return {
+          ...prev,
+          productos: [
+            ...prev.productos,
+            {
+              id: prod.id,
+              codigo: prod.codigo || "",
+              codigo_barra: prod.codigo_barra || res.codigo,
+              codigos_barra: extraBarcodes,
+              nombre: prod.nombre,
+              unidad: prod.unidad,
+              tipo_impuesto: prod.tipo_impuesto || "isv_15",
+              tasa_impuesto: prod.tasa_impuesto || "15.00",
+              costo_ultimo: prod.costo_ultimo || "0.00",
+            },
+          ],
+        }
+      }
+      return {
+        ...prev,
+        productos: prev.productos.map((x) =>
+          x.id === prod.id
+            ? {
+                ...x,
+                codigo_barra: prod.codigo_barra || x.codigo_barra || res.codigo,
+                codigos_barra: Array.from(
+                  new Set([
+                    ...(x.codigos_barra ?? []).map((cb) => (typeof cb === "string" ? cb : cb.codigo)),
+                    ...extraBarcodes,
+                  ]),
+                ),
+              }
+            : x,
+        ),
+      }
+    })
+
+    const localProd = data?.productos.find((x) => x.id === prod.id)
+    const costoVal = Number(localProd?.costo_ultimo || prod.costo_ultimo || 0)
+    const unidad = localProd?.unidad || prod.unidad
+
+    setSelProd(nextId)
+    if (!sameProduct) {
+      setSelCosto(costoVal > 0 ? String(costoVal) : "")
+      if (unidad === "unidad") setSelPesoLb("")
+    } else if (!selCosto && costoVal > 0) {
+      setSelCosto(String(costoVal))
+    }
+
+    const delta =
+      res.tipo_match === "peso_variable"
+        ? Number(res.peso_detectado || "0") || 0
+        : Number(res.factor_conversion || "1") || 1
+
+    setSelCant((prev) => formatScanQty((sameProduct ? Number(prev) || 0 : 0) + delta))
+    setUnknownScanCode("")
+    setCompraError("")
+    setScanFeedback(
+      res.tipo_match === "peso_variable"
+        ? `${prod.nombre}: +${formatScanQty(delta)} (${res.regla_nombre || "peso variable"})`
+        : `${prod.nombre} (${res.tipo_empaque}): +${formatScanQty(delta)}`,
+    )
+    scanFlowRef.current = true
+    window.setTimeout(() => {
+      if (costoVal <= 0 && !selCosto) {
+        costoRef.current?.focus()
+      } else {
+        cantRef.current?.focus()
+      }
+    }, 0)
+  }
+
+  async function handlePurchaseBarcodeEnter() {
+    const code = scanCode.trim()
+    if (!code || resolvingScan || !data) return
+    setScanCode("")
+    setResolvingScan(true)
+    setScanFeedback("")
+    setUnknownScanCode("")
+    try {
+      const res = await resolverCodigoBarra(code)
+      if (res.encontrado) {
+        applyPurchaseResolvedScan(res)
+      } else {
+        setUnknownScanCode(code)
+        window.setTimeout(() => compraScanRef.current?.focus(), 0)
+      }
+    } catch {
+      const lower = code.toLowerCase()
+      const localProd = data.productos.find((p) => {
+        const extra = (p.codigos_barra ?? []).map((cb) => (typeof cb === "string" ? cb : cb.codigo).toLowerCase())
+        return (
+          (p.codigo || "").toLowerCase() === lower ||
+          (p.codigo_barra || "").toLowerCase() === lower ||
+          extra.includes(lower)
+        )
+      })
+      if (localProd) {
+        const nextId = String(localProd.id)
+        const sameProduct = selProd === nextId
+        setSelProd(nextId)
+        const costoVal = Number(localProd.costo_ultimo || 0)
+        if (!sameProduct && costoVal > 0) setSelCosto(String(costoVal))
+        if (localProd.unidad === "unidad") setSelPesoLb("")
+        setSelCant((prev) => formatScanQty((sameProduct ? Number(prev) || 0 : 0) + 1))
+        setScanFeedback(`${localProd.nombre}: +1`)
+        scanFlowRef.current = true
+        window.setTimeout(() => {
+          if (costoVal <= 0 && !selCosto) costoRef.current?.focus()
+          else cantRef.current?.focus()
+        }, 0)
+      } else {
+        setUnknownScanCode(code)
+        window.setTimeout(() => compraScanRef.current?.focus(), 0)
+      }
+    } finally {
+      setResolvingScan(false)
+    }
   }
 
   function assignCatalogProductToLine(idx: number, prodIdStr: string) {
@@ -603,6 +757,9 @@ export function PurchasesPage() {
         "Compra registrada en estado 'Pendiente de comprobación en Bodega'. El stock se habilitará al confirmar la recepción física en Bodega.",
       )
       setShowCompraModal(false)
+      setScanCode("")
+      setScanFeedback("")
+      setUnknownScanCode("")
       setNumFactura("")
       setCestasFacturadas("")
       setTotalFacturaDeclarado("")
@@ -776,7 +933,16 @@ export function PurchasesPage() {
               <button type="button" className="button button-quiet" onClick={() => setShowProvModal(true)}>
                 + Nuevo proveedor
               </button>
-              <button type="button" className="button" onClick={() => setShowCompraModal(true)}>
+              <button
+                type="button"
+                className="button"
+                onClick={() => {
+                  setScanCode("")
+                  setScanFeedback("")
+                  setUnknownScanCode("")
+                  setShowCompraModal(true)
+                }}
+              >
                 + Registrar compra
               </button>
             </>
@@ -1315,6 +1481,59 @@ export function PurchasesPage() {
 
                 <div style={{ padding: "0.75rem", background: "#f8fafc", borderRadius: 8, border: "1px solid var(--line)" }}>
                   <p style={{ fontWeight: 700, marginBottom: "0.5rem" }}>Agregar productos de la factura / guía</p>
+                  <div style={{ marginBottom: "0.65rem" }}>
+                    <label style={{ display: "block", fontSize: "0.85rem", fontWeight: 600 }}>
+                      Escanear código de barras (Enter)
+                      <input
+                        ref={compraScanRef}
+                        value={scanCode}
+                        onChange={(e) => setScanCode(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key !== "Enter") return
+                          e.preventDefault()
+                          e.stopPropagation()
+                          void handlePurchaseBarcodeEnter()
+                        }}
+                        placeholder={resolvingScan ? "Buscando código…" : "Escanea código de barras y presiona Enter…"}
+                        autoComplete="off"
+                      />
+                    </label>
+                    {scanFeedback ? (
+                      <p style={{ margin: "0.3rem 0 0", fontSize: "0.82rem", color: "#15803d", fontWeight: 600 }}>
+                        ✓ {scanFeedback} (presiona Enter en Cantidad para agregar la línea)
+                      </p>
+                    ) : null}
+                    {unknownScanCode ? (
+                      <div
+                        role="status"
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: "0.5rem",
+                          flexWrap: "wrap",
+                          marginTop: "0.4rem",
+                          padding: "0.45rem 0.65rem",
+                          borderRadius: 8,
+                          background: "#fffbeb",
+                          border: "1px solid #f59e0b",
+                          color: "#92400e",
+                          fontSize: "0.84rem",
+                        }}
+                      >
+                        <span>
+                          Código <strong>{unknownScanCode}</strong> no encontrado.
+                        </span>
+                        <button
+                          type="button"
+                          className="button button-quiet button-sm"
+                          onClick={() => setShowAsociarModal(true)}
+                        >
+                          Asociar código a un producto
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
                   <div className="filter-grid">
                     <label>
                       Producto
@@ -1328,12 +1547,14 @@ export function PurchasesPage() {
                           if (p && p.unidad === "unidad") setSelPesoLb("")
                         }}
                         placeholder="Selecciona producto…"
-                        searchPlaceholder="Buscar por nombre o código…"
+                        searchPlaceholder="Buscar por nombre, código o código de barras…"
                         options={(data.productos ?? []).map((p) => ({
                           value: String(p.id),
                           label: p.nombre,
                           sublabel: `ISV ${Number(p.tasa_impuesto)}%`,
-                          keywords: p.codigo ?? "",
+                          keywords: `${p.codigo ?? ""} ${p.codigo_barra ?? ""} ${(p.codigos_barra ?? [])
+                            .map((cb) => (typeof cb === "string" ? cb : cb.codigo))
+                            .join(" ")}`,
                         }))}
                       />
                     </label>
@@ -1459,7 +1680,9 @@ export function PurchasesPage() {
                                         value: String(p.id),
                                         label: p.nombre,
                                         sublabel: p.codigo ? `Cód. ${p.codigo}` : p.unidad,
-                                        keywords: p.codigo ?? "",
+                                        keywords: `${p.codigo ?? ""} ${p.codigo_barra ?? ""} ${(p.codigos_barra ?? [])
+                                          .map((cb) => (typeof cb === "string" ? cb : cb.codigo))
+                                          .join(" ")}`,
                                       }))}
                                     />
                                   </div>
@@ -1656,6 +1879,21 @@ export function PurchasesPage() {
         </div>
       ) : null}
 
+      <AsociarCodigoBarraModal
+        open={showAsociarModal}
+        codigo={unknownScanCode}
+        productos={data?.productos}
+        onClose={() => {
+          setShowAsociarModal(false)
+          window.setTimeout(() => {
+            compraScanRef.current?.focus()
+          }, 0)
+        }}
+        onAsociado={(res) => {
+          applyPurchaseResolvedScan(res)
+        }}
+      />
+
       {/* Modal: Nuevo proveedor */}
       <Modal
         open={showProvModal}
@@ -1827,6 +2065,21 @@ export function PurchasesPage() {
           </div>
         </div>
       ) : null}
+
+      <AsociarCodigoBarraModal
+        open={showAsociarModal}
+        codigo={unknownScanCode}
+        productos={data?.productos}
+        onClose={() => {
+          setShowAsociarModal(false)
+          window.setTimeout(() => {
+            compraScanRef.current?.focus()
+          }, 0)
+        }}
+        onAsociado={(res) => {
+          applyPurchaseResolvedScan(res)
+        }}
+      />
       <Modal
         open={Boolean(editProvTarget)}
         onClose={() => setEditProvTarget(null)}

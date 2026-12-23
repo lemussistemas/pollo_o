@@ -7,8 +7,11 @@ import {
   DEFAULT_EMISOR_FISCAL_SAR,
   api,
   fetchConfiguracionFiscalSAR,
+  resolverCodigoBarra,
   type EmisorFiscalSAR,
 } from "../api.ts"
+import { AsociarCodigoBarraModal, type ResolucionCodigoEncontrado } from "../components/AsociarCodigoBarraModal.tsx"
+import type { Producto } from "../types.ts"
 import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
 import { getLocalDateISO } from "../date.ts"
 import { useAuth } from "../auth/useAuth.ts"
@@ -46,6 +49,8 @@ type PendienteItem = {
   existencia_id?: number | null
   punto_name?: string
   codigo_articulo?: string
+  codigo_barra?: string
+  codigos_barra?: string[]
   producto_nombre: string
   unidad: string
   unidad_medida?: string
@@ -193,6 +198,11 @@ export function InvoicesPage() {
   const [histAnularTarget, setHistAnularTarget] = useState<(Documento & { canal?: string }) | null>(null)
   const [histAnularBusy, setHistAnularBusy] = useState(false)
   const [barcodeScan, setBarcodeScan] = useState("")
+  const [resolvingScan, setResolvingScan] = useState(false)
+  const [scanFeedback, setScanFeedback] = useState("")
+  const [unknownScanCode, setUnknownScanCode] = useState("")
+  const [showAsociarModal, setShowAsociarModal] = useState(false)
+  const barcodeScanRef = useRef<HTMLInputElement>(null)
   const [vouchersExtra, setVouchersExtra] = useState<
     { forma: string; banco: string; monto: string; referencia: string }[]
   >([])
@@ -316,12 +326,13 @@ export function InvoicesPage() {
       })
   }, [searchAllClients, allClients.length])
 
-  const loadDia = useCallback(async () => {
-    if (!can("facturacion.pdv") || !puntoId) return
+  const loadDia = useCallback(async (): Promise<DiaPayload | null> => {
+    if (!can("facturacion.pdv") || !puntoId) return null
     const params = new URLSearchParams({ punto: puntoId })
     if (clienteId) params.set("cliente", clienteId)
     const data = await api<DiaPayload>(`/api/facturacion/facturas/?${params.toString()}`)
     setDia(data)
+    return data
   }, [can, puntoId, clienteId])
 
   const loadReabastecimientos = useCallback(async () => {
@@ -482,9 +493,140 @@ export function InvoicesPage() {
     return (
       item.producto_nombre.toLowerCase().includes(term) ||
       (item.codigo_articulo || "").toLowerCase().includes(term) ||
+      (item.codigo_barra || "").toLowerCase().includes(term) ||
+      (item.codigos_barra ?? []).some((cb) => cb.toLowerCase().includes(term)) ||
       (item.lote || "").toLowerCase().includes(term)
     )
   })
+
+  function formatScanQty(val: number): string {
+    const rounded = Math.round(val * 1000) / 1000
+    return String(rounded)
+  }
+
+  function findLocalPendingMatch(pendientesList: PendienteItem[], rawCode: string): PendienteItem | null {
+    const lower = rawCode.trim().toLowerCase()
+    if (!lower) return null
+    return (
+      pendientesList.find((item) => {
+        const it = item as PendienteItem & { producto_codigo?: string; codigo?: string }
+        return (
+          (it.codigos_barra ?? []).some((c) => c.toLowerCase() === lower) ||
+          (it.codigo_barra || "").toLowerCase() === lower ||
+          (it.codigo_articulo || "").toLowerCase() === lower ||
+          (it.producto_codigo || "").toLowerCase() === lower ||
+          (it.codigo || "").toLowerCase() === lower
+        )
+      }) ?? null
+    )
+  }
+
+  function applyInvoiceDelta(match: PendienteItem, delta: number, labelInfo: string) {
+    const key = getItemKey(match)
+    const cur = Number(qtys[key] || "0") || 0
+    const disp = Number(match.pendiente ?? "0") || 0
+    if (cur + delta > disp) {
+      setError(`Stock insuficiente para ${match.producto_nombre} (disponible: ${disp}, en factura: ${cur}).`)
+      setScanFeedback("")
+      return
+    }
+    const nextQty = formatScanQty(cur + delta)
+    setError("")
+    setUnknownScanCode("")
+    setQtys((prev) => ({ ...prev, [key]: nextQty }))
+    setScanFeedback(`${match.producto_nombre}: +${formatScanQty(delta)} (${labelInfo})`)
+  }
+
+  function applyInvoiceResolvedScan(pendientesList: PendienteItem[], res: ResolucionCodigoEncontrado) {
+    const prod: Producto = res.producto
+    const prodCodeLower = (prod.codigo || "").trim().toLowerCase()
+    const prodMainBarcodeLower = (prod.codigo_barra || "").trim().toLowerCase()
+    const prodAllBarcodes = new Set(
+      [
+        res.codigo,
+        prod.codigo_barra || "",
+        ...(prod.codigos_barra ?? []).map((cb) => cb.codigo),
+      ]
+        .map((c) => c.trim().toLowerCase())
+        .filter(Boolean),
+    )
+    const prodNameLower = prod.nombre.trim().toLowerCase()
+
+    const candidates = pendientesList.filter((item) => {
+      if (prodCodeLower && (item.codigo_articulo || "").trim().toLowerCase() === prodCodeLower) {
+        return true
+      }
+      if (prodMainBarcodeLower && (item.codigo_barra || "").trim().toLowerCase() === prodMainBarcodeLower) {
+        return true
+      }
+      if ((item.codigos_barra ?? []).some((c) => prodAllBarcodes.has(c.trim().toLowerCase()))) {
+        return true
+      }
+      return item.producto_nombre.trim().toLowerCase() === prodNameLower
+    })
+
+    if (candidates.length === 0) {
+      setError(`El producto "${prod.nombre}" no tiene stock disponible para facturar en ${selectedPuntoName}.`)
+      setScanFeedback("")
+      setUnknownScanCode("")
+      return
+    }
+
+    const delta =
+      res.tipo_match === "peso_variable"
+        ? Number(res.peso_detectado || "0") || 0
+        : Number(res.factor_conversion || "1") || 1
+
+    const fitCandidate =
+      candidates.find((item) => {
+        const cur = Number(qtys[getItemKey(item)] || "0") || 0
+        const disp = Number(item.pendiente ?? "0") || 0
+        return cur + delta <= disp
+      }) ?? candidates[0]
+
+    const infoLabel =
+      res.tipo_match === "peso_variable"
+        ? res.regla_nombre || "peso variable"
+        : res.tipo_empaque || "unidad"
+
+    applyInvoiceDelta(fitCandidate, delta, infoLabel)
+  }
+
+  async function handleInvoiceBarcodeEnter() {
+    const rawCode = barcodeScan.trim()
+    if (!rawCode || !dia || resolvingScan) return
+    setBarcodeScan("")
+    setResolvingScan(true)
+    setScanFeedback("")
+    setUnknownScanCode("")
+    try {
+      const res = await resolverCodigoBarra(rawCode)
+      if (res.encontrado) {
+        applyInvoiceResolvedScan(dia.pendientes, res)
+      } else {
+        const localMatch = findLocalPendingMatch(dia.pendientes, rawCode)
+        if (localMatch) {
+          applyInvoiceDelta(localMatch, 1, "coincidencia local")
+        } else {
+          setError("")
+          setUnknownScanCode(rawCode)
+        }
+      }
+    } catch {
+      const localMatch = findLocalPendingMatch(dia.pendientes, rawCode)
+      if (localMatch) {
+        applyInvoiceDelta(localMatch, 1, "modo local")
+      } else {
+        setError("")
+        setUnknownScanCode(rawCode)
+      }
+    } finally {
+      setResolvingScan(false)
+      window.setTimeout(() => {
+        barcodeScanRef.current?.focus()
+      }, 0)
+    }
+  }
 
   const filteredCatalogo = (reabData?.catalogo ?? []).filter((prod) => {
     const term = reabSearch.trim().toLowerCase()
@@ -1159,46 +1301,55 @@ export function InvoicesPage() {
                 <label>
                   Escanear código de barras (USB/Bluetooth)
                   <input
+                    ref={barcodeScanRef}
                     autoFocus
                     value={barcodeScan}
                     onChange={(e) => setBarcodeScan(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key !== "Enter") return
                       e.preventDefault()
-                      const code = barcodeScan.trim().toLowerCase()
-                      if (!code || !dia) return
-                      const match = dia.pendientes.find((item) => {
-                        const it = item as unknown as {
-                          codigo_barra?: string
-                          producto_codigo?: string
-                          codigo?: string
-                        }
-                        return (
-                          (it.codigo_barra || "").toLowerCase() === code ||
-                          (it.producto_codigo || "").toLowerCase() === code ||
-                          (it.codigo || "").toLowerCase() === code
-                        )
-                      })
-                      if (!match) {
-                        setError(`Producto con código "${barcodeScan.trim()}" no encontrado en ${selectedPuntoName}.`)
-                        setBarcodeScan("")
-                        return
-                      }
-                      const key = getItemKey(match)
-                      const cur = Number(qtys[key] || "0") || 0
-                      const disp = Number(match.pendiente ?? "0") || 0
-                      if (cur + 1 > disp) {
-                        setError(`Stock insuficiente para ${match.producto_nombre} (disponible: ${disp}).`)
-                        setBarcodeScan("")
-                        return
-                      }
-                      setError("")
-                      setQtys((prev) => ({ ...prev, [key]: String(cur + 1) }))
-                      setBarcodeScan("")
+                      e.stopPropagation()
+                      void handleInvoiceBarcodeEnter()
                     }}
-                    placeholder="Escanear código de barras..."
+                    placeholder={resolvingScan ? "Buscando código…" : "Escanear código de barras..."}
+                    autoComplete="off"
                   />
                 </label>
+                {scanFeedback ? (
+                  <p style={{ margin: "0.35rem 0 0", fontSize: "0.84rem", color: "#15803d", fontWeight: 600 }}>
+                    ✓ {scanFeedback}
+                  </p>
+                ) : null}
+                {unknownScanCode ? (
+                  <div
+                    role="status"
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: "0.75rem",
+                      flexWrap: "wrap",
+                      marginTop: "0.45rem",
+                      padding: "0.55rem 0.75rem",
+                      borderRadius: 8,
+                      background: "#fffbeb",
+                      border: "1px solid #f59e0b",
+                      color: "#92400e",
+                      fontSize: "0.86rem",
+                    }}
+                  >
+                    <span>
+                      Código <strong>{unknownScanCode}</strong> no encontrado.
+                    </span>
+                    <button
+                      type="button"
+                      className="button button-quiet button-sm"
+                      onClick={() => setShowAsociarModal(true)}
+                    >
+                      Asociar código a un producto
+                    </button>
+                  </div>
+                ) : null}
               </div>
 
               <div className="table-scroll">
@@ -1465,6 +1616,24 @@ export function InvoicesPage() {
               </div>
             </section>
           </div>
+
+          <AsociarCodigoBarraModal
+            open={showAsociarModal}
+            codigo={unknownScanCode}
+            onClose={() => {
+              setShowAsociarModal(false)
+              window.setTimeout(() => {
+                barcodeScanRef.current?.focus()
+              }, 0)
+            }}
+            onAsociado={async (res) => {
+              const fresh = await loadDia()
+              applyInvoiceResolvedScan(fresh?.pendientes ?? dia?.pendientes ?? [], res)
+              window.setTimeout(() => {
+                barcodeScanRef.current?.focus()
+              }, 0)
+            }}
+          />
 
           <CheckoutModal
             open={showCheckout}

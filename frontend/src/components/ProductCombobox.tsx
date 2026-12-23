@@ -6,6 +6,7 @@ export interface ProductComboboxItem {
   codigo?: string | null
   nombre: string
   codigo_barra?: string | null
+  codigos_barra?: Array<string | { codigo: string }> | null
   unidad: string
   unidad_label?: string | null
 }
@@ -83,8 +84,12 @@ export function ProductCombobox<T extends ProductComboboxItem = ProductComboboxI
     const tokens = normalizeProductSearch(query).trim().split(/\s+/).filter(Boolean)
     if (tokens.length === 0) return productos
     return productos.filter((p) => {
+      const extraBarcodes = (p.codigos_barra ?? [])
+        .map((cb) => (typeof cb === "string" ? cb : cb.codigo))
+        .filter(Boolean)
+        .join(" ")
       const haystack = normalizeProductSearch(
-        `${p.codigo ?? ""} ${p.nombre} ${p.codigo_barra ?? ""}`,
+        `${p.codigo ?? ""} ${p.nombre} ${p.codigo_barra ?? ""} ${extraBarcodes}`,
       )
       return tokens.every((token) => haystack.includes(token))
     })

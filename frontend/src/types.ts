@@ -307,9 +307,47 @@ export type PrecioNivelProtegido = {
   protegido_por_costo: boolean
 }
 
+export type TipoEmpaque = "unidad" | "bolsa" | "paquete" | "caja" | "fardo" | "bandeja"
+
+export const TIPO_EMPAQUE_OPTIONS: { value: TipoEmpaque; label: string }[] = [
+  { value: "unidad", label: "Unidad" },
+  { value: "bolsa", label: "Bolsa" },
+  { value: "paquete", label: "Paquete" },
+  { value: "caja", label: "Caja" },
+  { value: "fardo", label: "Fardo" },
+  { value: "bandeja", label: "Bandeja" },
+]
+
+export type ProductoCodigoBarra = {
+  id: number
+  producto_id: number
+  codigo: string
+  tipo_empaque: TipoEmpaque
+  tipo_empaque_label: string
+  factor_conversion: string
+  es_principal: boolean
+  activo: boolean
+  creado_en: string
+}
+
+export type ReglaCodigoPesoVariable = {
+  id: number
+  producto_id: number
+  nombre: string
+  prefijo: string
+  longitud_total: number | null
+  peso_inicio: number
+  peso_longitud: number
+  peso_decimales: number
+  activo: boolean
+}
+
 export type Producto = {
   id: number
   codigo: string
+  codigo_barra?: string
+  codigos_barra?: ProductoCodigoBarra[]
+  reglas_peso_variable?: ReglaCodigoPesoVariable[]
   nombre: string
   categoria_id: number | null
   categoria_nombre: string
