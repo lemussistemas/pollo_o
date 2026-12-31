@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react"
-import { Link, Navigate } from "react-router-dom"
+import { Link, Navigate, useSearchParams } from "react-router-dom"
 
 import { ApiError, api, downloadAuthorized } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
@@ -205,7 +205,11 @@ export function DailySummaryPage() {
   const canExecuteClose = roleCode === "admin" || roleCode === "gerencia" || roleCode === "contador"
   const canDownloadBackup = roleCode === "admin" || roleCode === "gerencia"
 
-  const [fecha, setFecha] = useState(() => getLocalDateISO())
+  const [searchParams] = useSearchParams()
+  const initialFechaParam = searchParams.get("fecha") || ""
+  const [fecha, setFecha] = useState(() =>
+    /^\d{4}-\d{2}-\d{2}$/.test(initialFechaParam) ? initialFechaParam : getLocalDateISO(),
+  )
   const [data, setData] = useState<CierreDiaPayload | null>(null)
   const [loading, setLoading] = useState(false)
   const [capturing, setCapturing] = useState(false)

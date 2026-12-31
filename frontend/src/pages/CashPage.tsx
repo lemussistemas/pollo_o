@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
 import type { FormEvent } from "react"
+import { useSearchParams } from "react-router-dom"
 
 import { ApiError, api, fetchCuentasBancarias } from "../api.ts"
 import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
@@ -218,7 +219,16 @@ export function CashPage() {
   const canOperateCaja = can("caja.operar", "operate") || isAdminOrGerencia || roleCode === "facturacion"
   const isGerenciaOrContabilidad = isAdminOrGerencia || roleCode === "contador"
 
-  const [tab, setTab] = useState<"caja" | "cxc" | "caja_chica" | "conciliacion" | "cuentas_bancarias">("caja")
+  const [searchParams] = useSearchParams()
+  const initialTabParam = searchParams.get("tab")
+  const [tab, setTab] = useState<"caja" | "cxc" | "caja_chica" | "conciliacion" | "cuentas_bancarias">(
+    initialTabParam === "cxc" ||
+      initialTabParam === "caja_chica" ||
+      initialTabParam === "conciliacion" ||
+      initialTabParam === "cuentas_bancarias"
+      ? initialTabParam
+      : "caja",
+  )
   const [caja, setCaja] = useState<CajaPayload | null>(null)
   const [cxc, setCxc] = useState<CxCPayload | null>(null)
   const [cuentasBancarias, setCuentasBancarias] = useState<CuentaBancaria[]>([])

@@ -487,8 +487,9 @@ class OperacionVivoView(APIView):
         from decimal import Decimal
         from bodega.models import Existencia, Movimiento, TipoMovimiento
         from facturacion.caja_cxc_views import _totales_turno
-        from facturacion.models import EstadoFactura, Factura
+        from facturacion.models import EstadoFactura, Factura, FormaPago
         from libros.models import InstantaneaAperturaDiaria
+        from .novedades_gerencia import construir_novedades_gerencia
 
         tz = timezone.get_current_timezone()
         inicio_dt = timezone.make_aware(datetime.combine(today, dt_time.min), tz)
@@ -508,10 +509,27 @@ class OperacionVivoView(APIView):
         caja_actual_esperado = Decimal("0.00")
         caja_ingresos_ef = Decimal("0.00")
         caja_egresos_ef = Decimal("0.00")
+        caja_transferencias_cheques = Decimal("0.00")
+        formas_no_efectivo = {
+            FormaPago.TRANSFERENCIA,
+            FormaPago.DEPOSITO,
+            FormaPago.VOUCHER,
+            FormaPago.CHEQUE,
+        }
         for t in turnos_hoy:
             ing_ef, _ing_tr, egr_ef, esp_ef = _totales_turno(t)
             caja_ingresos_ef += ing_ef
             caja_egresos_ef += egr_ef
+            caja_transferencias_cheques += sum(
+                (
+                    m.monto
+                    for m in t.movimientos.all()
+                    if m.tipo in ("ingreso_venta", "abono_cxc")
+                    and m.forma in formas_no_efectivo
+                    and (m.factura_id is None or m.factura.estado == EstadoFactura.VIGENTE)
+                ),
+                Decimal("0.00"),
+            )
             if t.estado == EstadoTurnoCaja.ABIERTA:
                 caja_actual_esperado += esp_ef
             elif t.efectivo_contado is not None:
@@ -550,10 +568,12 @@ class OperacionVivoView(APIView):
             "caja_inicial": f"{caja_inicial:.2f}",
             "caja_ingresos_efectivo": f"{caja_ingresos_ef:.2f}",
             "caja_egresos_efectivo": f"{caja_egresos_ef:.2f}",
+            "caja_transferencias_cheques": f"{caja_transferencias_cheques:.2f}",
             "caja_final": f"{caja_actual_esperado:.2f}",
             "ventas_contado": f"{ventas_contado_hoy:.2f}",
             "ventas_credito": f"{ventas_credito_hoy:.2f}",
             "ventas_totales": f"{(ventas_contado_hoy + ventas_credito_hoy):.2f}",
+            "facturas_hoy_count": len(facturas_hoy),
             "inventario_inicial_unidades": f"{inv_ini_cant:.3f}",
             "inventario_inicial_valor": f"{inv_ini_val:.2f}",
             "inventario_actual_unidades": f"{inv_actual_cant:.3f}",
@@ -562,11 +582,26 @@ class OperacionVivoView(APIView):
             "mermas_valor": f"{mermas_hoy_val:.2f}",
         }
 
+        novedades_gerencia = construir_novedades_gerencia(
+            today=today,
+            cajas=cajas,
+            jornada_abierta=jornada_abierta,
+            sol_aprobacion=sol_aprobacion,
+            sol_por_cargar=sol_por_cargar,
+            cargas_regreso=cargas_regreso,
+            compras_pendientes=compras_pendientes,
+            creditos_pendientes=creditos_pendientes,
+            stock_criticos=stock_criticos,
+            inactividad_recientes=inactividad_recientes,
+            precios_bajo_min=precios_bajo_min,
+        )
+
         return Response(
             {
                 "timestamp": now.isoformat(),
                 "inicio_dia": serializar_snapshot_inventario(snapshot_hoy),
                 "resumen_ejecutivo_hoy": resumen_ejecutivo_hoy,
+                "novedades_gerencia": novedades_gerencia,
                 "ganancia_bruta_acumulada": f"{metricas_hoy['ganancia_bruta']:.2f}",
                 "resumen_dia": {
                     "fecha": today.isoformat(),
