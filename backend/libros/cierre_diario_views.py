@@ -350,7 +350,7 @@ def _construir_bloque_finanzas(dia):
     )
     pagos_dia = list(
         Pago.objects.filter(creado_en__range=(inicio_dt, fin_dt), factura__estado=EstadoFactura.VIGENTE)
-        .select_related("factura__punto")
+        .select_related("factura__punto", "cuenta_bancaria")
     )
     turnos_dia = list(
         TurnoCaja.objects.filter(fecha_apertura__range=(inicio_dt, fin_dt))
@@ -456,8 +456,16 @@ def _construir_bloque_finanzas(dia):
             }
         )
 
+    from facturacion.caja_cxc_views import resumen_medios_y_cuentas_pagos
+
+    ingresos_por_medio, ingresos_por_cuenta_bancaria = resumen_medios_y_cuentas_pagos(
+        (p.forma, p.monto, p.banco, p.cuenta_bancaria) for p in pagos_dia
+    )
+
     return {
         "denominaciones": list(DENOMINACIONES_BILLETES),
+        "ingresos_por_medio": ingresos_por_medio,
+        "ingresos_por_cuenta_bancaria": ingresos_por_cuenta_bancaria,
         "totales": {
             "efectivo_inicial": f"{tot_inicial:.2f}",
             "ventas_contado": f"{tot_ventas_contado:.2f}",

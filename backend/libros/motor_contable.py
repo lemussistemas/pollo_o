@@ -336,16 +336,22 @@ def crear_partida_contable(
     return partida
 
 
-def _cta_pago_cliente(forma: str, banco: str):
+def _cta_pago_cliente(forma: str, banco: str, cuenta_bancaria=None):
     if forma == "efectivo":
         return _cuenta_debe_regla("VENTA_CONTADO_EFECTIVO")
-    return _cuenta_debe_regla(_clave_banco("VENTA_BANCO", banco))
+    if cuenta_bancaria is not None and getattr(cuenta_bancaria, "cuenta_contable_id", None):
+        return cuenta_bancaria.cuenta_contable
+    banco_eff = banco or (cuenta_bancaria.banco if cuenta_bancaria is not None else "")
+    return _cuenta_debe_regla(_clave_banco("VENTA_BANCO", banco_eff))
 
 
-def _cta_cobro_cxc(forma: str, banco: str):
+def _cta_cobro_cxc(forma: str, banco: str, cuenta_bancaria=None):
     if forma == "efectivo":
         return _cuenta_debe_regla("COBRO_CXC_EFECTIVO")
-    return _cuenta_debe_regla(_clave_banco("COBRO_CXC_BANCO", banco))
+    if cuenta_bancaria is not None and getattr(cuenta_bancaria, "cuenta_contable_id", None):
+        return cuenta_bancaria.cuenta_contable
+    banco_eff = banco or (cuenta_bancaria.banco if cuenta_bancaria is not None else "")
+    return _cuenta_debe_regla(_clave_banco("COBRO_CXC_BANCO", banco_eff))
 
 
 def _cta_pago_compra(forma: str, banco: str):
@@ -364,17 +370,18 @@ def contabilizar_factura(factura, usuario=None):
     factura.refresh_from_db()
     lineas = []
     pagado = ZERO
-    for pago in factura.pagos.all():
+    for pago in factura.pagos.select_related("cuenta_bancaria__cuenta_contable").all():
         monto = _d2(pago.monto)
         if monto <= ZERO:
             continue
         pagado += monto
-        cta = _cta_pago_cliente(pago.forma, pago.banco)
+        cta = _cta_pago_cliente(pago.forma, pago.banco, getattr(pago, "cuenta_bancaria", None))
         if cta:
+            extra_chq = f" #{pago.numero_cheque}" if pago.numero_cheque else ""
             lineas.append(
                 {
                     "cuenta": cta,
-                    "descripcion": f"Cobro {pago.get_forma_display()} {factura.codigo}",
+                    "descripcion": f"Cobro {pago.get_forma_display()}{extra_chq} {factura.codigo}",
                     "debe": monto,
                     "haber": ZERO,
                 }
@@ -460,12 +467,12 @@ def contabilizar_anulacion_factura(factura, costo_revertido=ZERO, usuario=None):
         )
 
     pagado = ZERO
-    for pago in factura.pagos.all():
+    for pago in factura.pagos.select_related("cuenta_bancaria__cuenta_contable").all():
         monto = _d2(pago.monto)
         if monto <= ZERO:
             continue
         pagado += monto
-        cta = _cta_pago_cliente(pago.forma, pago.banco)
+        cta = _cta_pago_cliente(pago.forma, pago.banco, getattr(pago, "cuenta_bancaria", None))
         if cta:
             lineas.append(
                 {
@@ -623,21 +630,22 @@ def contabilizar_cobro_cxc(pago, fecha=None, usuario=None):
     monto = _d2(pago.monto)
     if monto <= ZERO:
         return None
-    cta_debe = _cta_cobro_cxc(pago.forma, pago.banco)
+    cta_debe = _cta_cobro_cxc(pago.forma, pago.banco, getattr(pago, "cuenta_bancaria", None))
     cta_haber = _cuenta_haber_regla("COBRO_CXC_EFECTIVO")
     if not cta_debe or not cta_haber:
         return None
     fecha_op = fecha or (pago.creado_en.date() if pago.creado_en else timezone.localdate())
+    extra_chq = f" #{pago.numero_cheque}" if getattr(pago, "numero_cheque", "") else ""
     return crear_partida_contable(
         fecha=fecha_op,
         tipo=TipoPartida.AUTOMATICA,
         concepto=f"Cobro CxC {pago.factura.codigo} · {pago.factura.cliente.nombre}",
         lineas=[
-            {"cuenta": cta_debe, "descripcion": f"Cobro {pago.get_forma_display()} {pago.banco}".strip(), "debe": monto, "haber": ZERO},
+            {"cuenta": cta_debe, "descripcion": f"Cobro {pago.get_forma_display()}{extra_chq} {pago.banco}".strip(), "debe": monto, "haber": ZERO},
             {"cuenta": cta_haber, "descripcion": f"Abono a factura {pago.factura.codigo}", "debe": ZERO, "haber": monto},
         ],
         usuario=usuario or pago.creado_por,
-        referencia=pago.referencia or pago.factura.codigo,
+        referencia=pago.numero_recibo or pago.referencia or pago.factura.codigo,
         origen_modulo="facturacion",
         origen_evento="cobro_cxc",
         origen_objeto=pago,

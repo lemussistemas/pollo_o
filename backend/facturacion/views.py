@@ -58,6 +58,25 @@ def _origen(line):
     return line.existencia_pos
 
 
+def _parse_pagos_payload(pagos):
+    limpios = []
+    for pago in pagos:
+        if not isinstance(pago, dict):
+            raise ValidationError({"monto": "Indica el pago."})
+        limpios.append(
+            {
+                "forma": pago.get("forma"),
+                "monto": _decimal(pago.get("monto"), "monto", "Indica el pago."),
+                "referencia": pago.get("referencia") or "",
+                "banco": pago.get("banco") or "",
+                "cuenta_bancaria_id": pago.get("cuenta_bancaria_id") or pago.get("cuenta_bancaria"),
+                "numero_cheque": pago.get("numero_cheque") or "",
+                "banco_emisor_cheque": pago.get("banco_emisor_cheque") or "",
+            }
+        )
+    return limpios
+
+
 def _rango(rango):
     alert_data = alertas_rango_fiscal(rango)
     return {
@@ -244,6 +263,12 @@ def _factura(factura):
             {
                 "id": pago.id,
                 "forma": pago.forma,
+                "banco": pago.banco,
+                "cuenta_bancaria_id": pago.cuenta_bancaria_id,
+                "cuenta_bancaria_nombre": pago.cuenta_bancaria.nombre if pago.cuenta_bancaria_id else "",
+                "numero_recibo": pago.numero_recibo,
+                "numero_cheque": pago.numero_cheque,
+                "banco_emisor_cheque": pago.banco_emisor_cheque,
                 "monto": pago.monto,
                 "referencia": pago.referencia,
                 "creado_en": pago.creado_en,
@@ -276,7 +301,7 @@ def _facturas_de(punto):
             "lineas__despacho_linea__linea__producto",
             "lineas__carga_linea__producto",
             "lineas__existencia_pos__producto",
-            "pagos",
+            "pagos__cuenta_bancaria",
             "notas__lineas",
         )
         .order_by("-id")[:25]
@@ -563,17 +588,7 @@ class FacturaListCreateView(APIView):
             if item.get("descuento") not in (None, ""):
                 line_payload["descuento"] = _decimal(item.get("descuento"), "descuento", "Indica un descuento válido.")
             lineas.append(line_payload)
-        limpios = []
-        for pago in pagos:
-            if not isinstance(pago, dict):
-                raise ValidationError({"monto": "Indica el pago."})
-            limpios.append(
-                {
-                    "forma": pago.get("forma"),
-                    "monto": _decimal(pago.get("monto"), "monto", "Indica el pago."),
-                    "referencia": pago.get("referencia") or "",
-                }
-            )
+        limpios = _parse_pagos_payload(pagos)
         try:
             factura = facturar(
                 punto,
@@ -677,6 +692,9 @@ class FacturaAbonoView(APIView):
                             banco=p.get("banco") or "",
                             desglose_entrada=request.data.get("desglose_entrada") if p.get("forma") == "efectivo" else None,
                             desglose_salida=request.data.get("desglose_salida") if p.get("forma") == "efectivo" else None,
+                            cuenta_bancaria_id=p.get("cuenta_bancaria_id") or p.get("cuenta_bancaria"),
+                            numero_cheque=p.get("numero_cheque") or "",
+                            banco_emisor_cheque=p.get("banco_emisor_cheque") or "",
                         )
                     registrar_auditoria(
                         usuario=request.user,
@@ -698,6 +716,9 @@ class FacturaAbonoView(APIView):
                     banco=request.data.get("banco") or "",
                     desglose_entrada=request.data.get("desglose_entrada"),
                     desglose_salida=request.data.get("desglose_salida"),
+                    cuenta_bancaria_id=request.data.get("cuenta_bancaria_id") or request.data.get("cuenta_bancaria"),
+                    numero_cheque=request.data.get("numero_cheque") or "",
+                    banco_emisor_cheque=request.data.get("banco_emisor_cheque") or "",
                 )
                 registrar_auditoria(
                     usuario=request.user,
@@ -799,7 +820,7 @@ def _ruta(user, vehiculo_id, fecha, cliente_id, zona=None, dias_ventana=None):
         .prefetch_related(
             "lineas__carga_linea__producto",
             "lineas__despacho_linea__linea__producto",
-            "pagos",
+            "pagos__cuenta_bancaria",
             "notas__lineas",
         )
         .order_by("-fecha", "-id")
@@ -913,7 +934,7 @@ def _ruta(user, vehiculo_id, fecha, cliente_id, zona=None, dias_ventana=None):
         .prefetch_related(
             "lineas__carga_linea__producto",
             "lineas__despacho_linea__linea__producto",
-            "pagos",
+            "pagos__cuenta_bancaria",
             "notas__lineas",
         )
         .distinct()
@@ -1012,17 +1033,7 @@ class RutaFacturaView(APIView):
             if item.get("descuento") not in (None, ""):
                 line_payload["descuento"] = _decimal(item.get("descuento"), "descuento", "Indica un descuento válido.")
             lineas.append(line_payload)
-        limpios = []
-        for pago in pagos:
-            if not isinstance(pago, dict):
-                raise ValidationError({"monto": "Indica el pago."})
-            limpios.append(
-                {
-                    "forma": pago.get("forma"),
-                    "monto": _decimal(pago.get("monto"), "monto", "Indica el pago."),
-                    "referencia": pago.get("referencia") or "",
-                }
-            )
+        limpios = _parse_pagos_payload(pagos)
         try:
             factura = facturar_ruta(
                 cliente,
@@ -1071,8 +1082,12 @@ class RutaAbonoView(APIView):
                 _decimal(request.data.get("monto"), "monto", "Indica el abono."),
                 request.user,
                 request.data.get("referencia") or "",
+                banco=request.data.get("banco") or "",
                 desglose_entrada=request.data.get("desglose_entrada"),
                 desglose_salida=request.data.get("desglose_salida"),
+                cuenta_bancaria_id=request.data.get("cuenta_bancaria_id") or request.data.get("cuenta_bancaria"),
+                numero_cheque=request.data.get("numero_cheque") or "",
+                banco_emisor_cheque=request.data.get("banco_emisor_cheque") or "",
             )
         except FacturaError as exc:
             raise ValidationError({"detail": exc.message}) from exc
@@ -1404,7 +1419,7 @@ class FacturaHistoricoView(APIView):
                 "lineas__despacho_linea__linea__producto",
                 "lineas__carga_linea__producto",
                 "lineas__existencia_pos__producto",
-                "pagos",
+                "pagos__cuenta_bancaria",
                 "notas__lineas",
             )
             .order_by("-id")

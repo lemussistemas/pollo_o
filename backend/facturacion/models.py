@@ -18,6 +18,7 @@ class FormaPago(models.TextChoices):
     TRANSFERENCIA = "transferencia", "Transferencia"
     VOUCHER = "voucher", "Voucher (POS/Tarjeta)"
     DEPOSITO = "deposito", "Depósito"
+    CHEQUE = "cheque", "Cheque"
 
 
 class BancoHonduras(models.TextChoices):
@@ -27,6 +28,36 @@ class BancoHonduras(models.TextChoices):
     DAVIVIENDA = "davivienda", "Davivienda"
     BAC = "bac", "BAC"
     OTROS = "otros", "Otros"
+
+
+class MonedaCuenta(models.TextChoices):
+    HNL = "HNL", "HNL (Lempiras)"
+    USD = "USD", "USD (Dólares)"
+
+
+class CuentaBancaria(models.Model):
+    nombre = models.CharField("nombre", max_length=120)
+    banco = models.CharField("banco", max_length=40, choices=BancoHonduras.choices)
+    numero_cuenta = models.CharField("número de cuenta", max_length=50)
+    moneda = models.CharField("moneda", max_length=8, choices=MonedaCuenta.choices, default=MonedaCuenta.HNL)
+    cuenta_contable = models.ForeignKey(
+        "libros.CuentaContable",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="cuentas_bancarias",
+        verbose_name="cuenta contable",
+    )
+    activa = models.BooleanField("activa", default=True)
+    creado_en = models.DateTimeField("creado en", auto_now_add=True)
+
+    class Meta:
+        ordering = ["nombre", "id"]
+        verbose_name = "cuenta bancaria"
+        verbose_name_plural = "cuentas bancarias"
+
+    def __str__(self):
+        return f"{self.nombre} ({self.get_banco_display()} · {self.numero_cuenta})"
 
 
 class EstadoConciliacion(models.TextChoices):
@@ -48,6 +79,9 @@ class CondicionDocumento(models.TextChoices):
 class FormaDocumento(models.TextChoices):
     EFECTIVO = "efectivo", "Efectivo"
     TRANSFERENCIA = "transferencia", "Transferencia"
+    CHEQUE = "cheque", "Cheque"
+    VOUCHER = "voucher", "Voucher (POS/Tarjeta)"
+    DEPOSITO = "deposito", "Depósito"
     MIXTO = "mixto", "Mixto"
     CREDITO = "credito", "Crédito"
 
@@ -267,8 +301,19 @@ class Pago(TransactionalModelMixin):
     factura = models.ForeignKey(Factura, related_name="pagos", on_delete=models.CASCADE)
     forma = models.CharField("forma", max_length=20, choices=FormaPago.choices)
     banco = models.CharField("banco", max_length=40, choices=BancoHonduras.choices, blank=True, default="")
+    cuenta_bancaria = models.ForeignKey(
+        CuentaBancaria,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="pagos",
+        verbose_name="cuenta bancaria",
+    )
     monto = models.DecimalField("monto", max_digits=12, decimal_places=2)
     referencia = models.CharField("referencia", max_length=80, blank=True)
+    numero_recibo = models.CharField("número de recibo", max_length=32, blank=True, default="", db_index=True)
+    numero_cheque = models.CharField("número de cheque", max_length=40, blank=True, default="")
+    banco_emisor_cheque = models.CharField("banco emisor del cheque", max_length=60, blank=True, default="")
     estado_conciliacion = models.CharField(
         "estado de conciliación",
         max_length=20,
@@ -289,6 +334,12 @@ class Pago(TransactionalModelMixin):
         ordering = ["id"]
         verbose_name = "pago"
         verbose_name_plural = "pagos"
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        if not self.numero_recibo:
+            self.numero_recibo = f"REC-{self.pk:05d}"
+            super().save(update_fields=["numero_recibo"])
 
 
 class RangoFiscal(models.Model):
@@ -583,6 +634,7 @@ class MovimientoCaja(TransactionalModelMixin):
     desglose_entrada = models.JSONField("billetes recibidos", default=dict, blank=True)
     desglose_salida = models.JSONField("billetes entregados (vuelto/egreso)", default=dict, blank=True)
     factura = models.ForeignKey(Factura, null=True, blank=True, on_delete=models.SET_NULL, related_name="movimientos_caja")
+    pago = models.ForeignKey(Pago, null=True, blank=True, on_delete=models.SET_NULL, related_name="movimientos_caja")
     referencia = models.CharField("referencia", max_length=80, blank=True, default="")
     nota = models.CharField("nota", max_length=200, blank=True, default="")
     creado_por = models.ForeignKey(

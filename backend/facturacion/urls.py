@@ -10,6 +10,9 @@ from .caja_chica_views import (
 )
 from .caja_cxc_views import (
     CajaAlertasView,
+    ClienteEstadoCuentaView,
+    CuentaBancariaDetailView,
+    CuentaBancariaListCreateView,
     CxCListView,
     TurnoCajaCambioView,
     TurnoCajaCerrarView,
@@ -91,6 +94,9 @@ urlpatterns = [
     path("caja/conciliacion/extractos/<int:pk>/cerrar/", ExtractoCerrarView.as_view(), name="conciliacion-cerrar"),
     path("caja/conciliacion/lineas/<int:linea_id>/conciliar/", LineaExtractoConciliarView.as_view(), name="conciliacion-linea"),
     path("cxc/", CxCListView.as_view(), name="cxc-list"),
+    path("cuentas-bancarias/", CuentaBancariaListCreateView.as_view(), name="cuentas-bancarias-list"),
+    path("cuentas-bancarias/<int:pk>/", CuentaBancariaDetailView.as_view(), name="cuentas-bancarias-detail"),
+    path("clientes/<int:pk>/estado-cuenta/", ClienteEstadoCuentaView.as_view(), name="cliente-estado-cuenta"),
     path("reportes/categorias/", ReporteVentasCategoriasView.as_view(), name="reportes-categorias"),
     path("reportes/categorias/excel/", ReporteVentasCategoriasExcelView.as_view(), name="reportes-categorias-excel"),
     path("facturacion/devoluciones-clientes/", DevolucionClienteListCreateView.as_view(), name="facturacion-devoluciones-clientes"),

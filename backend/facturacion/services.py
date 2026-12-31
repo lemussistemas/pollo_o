@@ -30,6 +30,7 @@ from .billetes import aplicar_movimiento_desglose, normalizar_desglose, tiene_de
 from .models import (
     CanalFactura,
     CondicionDocumento,
+    CuentaBancaria,
     EstadoFactura,
     EstadoNota,
     EstadoTurnoCaja,
@@ -320,20 +321,75 @@ def en_camion(linea):
     return despachado, vendido, linea.cantidad - despachado - vendido
 
 
+def _resolver_pago_meta(
+    forma,
+    banco="",
+    cuenta_bancaria=None,
+    cuenta_bancaria_id=None,
+    numero_cheque="",
+    banco_emisor_cheque="",
+    referencia="",
+):
+    formas_validas = (
+        FormaPago.EFECTIVO,
+        FormaPago.TRANSFERENCIA,
+        FormaPago.VOUCHER,
+        FormaPago.DEPOSITO,
+        FormaPago.CHEQUE,
+    )
+    if forma not in formas_validas:
+        raise FacturaError("Forma de pago inválida.")
+    if cuenta_bancaria is None and cuenta_bancaria_id not in (None, "", 0, "0"):
+        try:
+            cb_id = int(cuenta_bancaria_id)
+        except (TypeError, ValueError) as exc:
+            raise FacturaError("Cuenta bancaria inválida.") from exc
+        cuenta_bancaria = CuentaBancaria.objects.select_related("cuenta_contable").filter(pk=cb_id).first()
+        if cuenta_bancaria is None:
+            raise FacturaError("La cuenta bancaria seleccionada no existe.")
+    if cuenta_bancaria is not None and not cuenta_bancaria.activa:
+        raise FacturaError("La cuenta bancaria seleccionada está inactiva.")
+
+    ref_clean = (referencia or "").strip()[:80]
+    if forma == FormaPago.EFECTIVO:
+        return "", None, "", "", ref_clean
+
+    banco_clean = (banco or "").strip()[:40]
+    if cuenta_bancaria is not None and not banco_clean:
+        banco_clean = cuenta_bancaria.banco
+    num_cheque_clean = (numero_cheque or "").strip()[:40] if forma == FormaPago.CHEQUE else ""
+    banco_emisor_clean = (banco_emisor_cheque or "").strip()[:60] if forma == FormaPago.CHEQUE else ""
+    return banco_clean, cuenta_bancaria, num_cheque_clean, banco_emisor_clean, ref_clean
+
+
 def _preparar_pagos(cliente, total, pagos):
     pagado = Decimal("0.00")
     limpios = []
-    formas_validas = (FormaPago.EFECTIVO, FormaPago.TRANSFERENCIA, FormaPago.VOUCHER, FormaPago.DEPOSITO)
     for pago in pagos:
-        if pago["forma"] not in formas_validas:
-            raise FacturaError("Forma de pago inválida.")
         monto = dinero(pago["monto"])
         if monto <= 0:
             raise FacturaError("El pago tiene que ser mayor que cero.")
         pagado += monto
-        banco = (pago.get("banco") or "").strip()[:40]
-        referencia = (pago.get("referencia") or "").strip()[:80]
-        limpios.append((pago["forma"], monto, banco, referencia))
+        banco_clean, cb, num_cheque, banco_emisor, ref_clean = _resolver_pago_meta(
+            pago["forma"],
+            banco=pago.get("banco") or "",
+            cuenta_bancaria=pago.get("cuenta_bancaria"),
+            cuenta_bancaria_id=pago.get("cuenta_bancaria_id"),
+            numero_cheque=pago.get("numero_cheque") or "",
+            banco_emisor_cheque=pago.get("banco_emisor_cheque") or "",
+            referencia=pago.get("referencia") or "",
+        )
+        limpios.append(
+            {
+                "forma": pago["forma"],
+                "monto": monto,
+                "banco": banco_clean,
+                "cuenta_bancaria": cb,
+                "numero_cheque": num_cheque,
+                "banco_emisor_cheque": banco_emisor,
+                "referencia": ref_clean,
+            }
+        )
     if pagado > total:
         raise FacturaError("El pago pasa el total de la factura.")
     saldo = total - pagado
@@ -543,6 +599,7 @@ def _registrar_en_caja_abierta(factura, pagos_creados, tipo_mov, usuario, desglo
             desglose_entrada=ent_pago,
             desglose_salida=sal_pago,
             factura=factura,
+            pago=pago,
             referencia=pago.referencia or "",
             nota=f"{factura.codigo} · {factura.cliente.nombre}",
             creado_por=usuario,
@@ -895,9 +952,9 @@ def _facturar_atomic(
 
     limpios = _preparar_pagos(cliente_bloqueado, total, pagos)
 
-    pagado_total = sum(monto for _, monto, _, _ in limpios)
+    pagado_total = sum(p["monto"] for p in limpios)
     es_contado = pagado_total >= total
-    cobra_efectivo = any(forma == FormaPago.EFECTIVO and monto > 0 for forma, monto, _, _ in limpios)
+    cobra_efectivo = any(p["forma"] == FormaPago.EFECTIVO and p["monto"] > 0 for p in limpios)
     turno_abierto = TurnoCaja.objects.filter(punto=punto, estado=EstadoTurnoCaja.ABIERTA).order_by("-fecha_apertura").first()
     if es_contado and turno_abierto is not None and timezone.localdate(turno_abierto.fecha_apertura) < timezone.localdate():
         raise FacturaError(
@@ -1024,19 +1081,20 @@ def _facturar_atomic(
             monto=precio_ap,
             origen="WEB",
         )
-    pagos_creados = Pago.objects.bulk_create(
-        [
-            Pago(
-                factura=factura,
-                forma=forma,
-                monto=monto,
-                banco=banco,
-                referencia=referencia,
-                creado_por=usuario,
-            )
-            for forma, monto, banco, referencia in limpios
-        ]
-    )
+    pagos_creados = [
+        Pago.objects.create(
+            factura=factura,
+            forma=p["forma"],
+            monto=p["monto"],
+            banco=p["banco"],
+            cuenta_bancaria=p["cuenta_bancaria"],
+            numero_cheque=p["numero_cheque"],
+            banco_emisor_cheque=p["banco_emisor_cheque"],
+            referencia=p["referencia"],
+            creado_por=usuario,
+        )
+        for p in limpios
+    ]
     factura = cerrar_documento(factura)
     contabilizar_factura(factura, usuario=usuario)
     _registrar_en_caja_abierta(
@@ -1067,7 +1125,20 @@ def _facturar_atomic(
     return factura
 
 
-def abonar(factura, forma, monto, usuario, referencia="", banco="", desglose_entrada=None, desglose_salida=None):
+def abonar(
+    factura,
+    forma,
+    monto,
+    usuario,
+    referencia="",
+    banco="",
+    desglose_entrada=None,
+    desglose_salida=None,
+    cuenta_bancaria=None,
+    cuenta_bancaria_id=None,
+    numero_cheque="",
+    banco_emisor_cheque="",
+):
     try:
         verificar_periodo_abierto(factura.fecha, usuario, "facturacion", factura.codigo, "registrar_abono")
     except PeriodoCerradoError as exc:
@@ -1082,16 +1153,40 @@ def abonar(factura, forma, monto, usuario, referencia="", banco="", desglose_ent
         banco=banco,
         desglose_entrada=desglose_entrada,
         desglose_salida=desglose_salida,
+        cuenta_bancaria=cuenta_bancaria,
+        cuenta_bancaria_id=cuenta_bancaria_id,
+        numero_cheque=numero_cheque,
+        banco_emisor_cheque=banco_emisor_cheque,
     )
 
 
 @transaction.atomic
-def _abonar_atomic(factura, forma, monto, usuario, referencia="", banco="", desglose_entrada=None, desglose_salida=None):
+def _abonar_atomic(
+    factura,
+    forma,
+    monto,
+    usuario,
+    referencia="",
+    banco="",
+    desglose_entrada=None,
+    desglose_salida=None,
+    cuenta_bancaria=None,
+    cuenta_bancaria_id=None,
+    numero_cheque="",
+    banco_emisor_cheque="",
+):
     factura = Factura.objects.select_for_update().get(pk=factura.pk)
     if factura.estado != EstadoFactura.VIGENTE:
         raise FacturaError("Esta factura está anulada.")
-    if forma not in (FormaPago.EFECTIVO, FormaPago.TRANSFERENCIA, FormaPago.VOUCHER, FormaPago.DEPOSITO):
-        raise FacturaError("Forma de pago inválida.")
+    banco_clean, cb, num_cheque_clean, banco_emisor_clean, ref_clean = _resolver_pago_meta(
+        forma,
+        banco=banco,
+        cuenta_bancaria=cuenta_bancaria,
+        cuenta_bancaria_id=cuenta_bancaria_id,
+        numero_cheque=numero_cheque,
+        banco_emisor_cheque=banco_emisor_cheque,
+        referencia=referencia,
+    )
     monto = dinero(monto)
     if monto <= 0:
         raise FacturaError("El abono tiene que ser mayor que cero.")
@@ -1111,9 +1206,12 @@ def _abonar_atomic(factura, forma, monto, usuario, referencia="", banco="", desg
     pago = Pago.objects.create(
         factura=factura,
         forma=forma,
-        banco=(banco or "").strip()[:40],
+        banco=banco_clean,
+        cuenta_bancaria=cb,
+        numero_cheque=num_cheque_clean,
+        banco_emisor_cheque=banco_emisor_clean,
         monto=monto,
-        referencia=(referencia or "")[:80],
+        referencia=ref_clean,
         creado_por=usuario,
     )
     cerrar_documento(factura)
@@ -1648,9 +1746,9 @@ def _facturar_ruta_atomic(
     limpios = _preparar_pagos(cliente_bloqueado, total, pagos)
 
     punto = cliente_bloqueado.punto
-    pagado_total = sum(monto for _, monto, _, _ in limpios)
+    pagado_total = sum(p["monto"] for p in limpios)
     es_contado = pagado_total >= total
-    cobra_efectivo = any(forma == FormaPago.EFECTIVO and monto > 0 for forma, monto, _, _ in limpios)
+    cobra_efectivo = any(p["forma"] == FormaPago.EFECTIVO and p["monto"] > 0 for p in limpios)
     turno_abierto = TurnoCaja.objects.filter(punto=punto, estado=EstadoTurnoCaja.ABIERTA).order_by("-fecha_apertura").first()
     if es_contado and turno_abierto is not None and timezone.localdate(turno_abierto.fecha_apertura) < timezone.localdate():
         raise FacturaError(
@@ -1752,19 +1850,20 @@ def _facturar_ruta_atomic(
             monto=precio_ap,
             origen="WEB",
         )
-    pagos_creados = Pago.objects.bulk_create(
-        [
-            Pago(
-                factura=factura,
-                forma=forma,
-                monto=monto,
-                banco=banco,
-                referencia=referencia,
-                creado_por=usuario,
-            )
-            for forma, monto, banco, referencia in limpios
-        ]
-    )
+    pagos_creados = [
+        Pago.objects.create(
+            factura=factura,
+            forma=p["forma"],
+            monto=p["monto"],
+            banco=p["banco"],
+            cuenta_bancaria=p["cuenta_bancaria"],
+            numero_cheque=p["numero_cheque"],
+            banco_emisor_cheque=p["banco_emisor_cheque"],
+            referencia=p["referencia"],
+            creado_por=usuario,
+        )
+        for p in limpios
+    ]
     factura = cerrar_documento(factura)
     contabilizar_factura(factura, usuario=usuario)
     _registrar_en_caja_abierta(
