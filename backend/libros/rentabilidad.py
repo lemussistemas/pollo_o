@@ -1,6 +1,6 @@
 import calendar
 from collections import defaultdict
-from datetime import date
+from datetime import date, datetime, time
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.contrib.auth import get_user_model
@@ -44,6 +44,13 @@ def _pct(numerador: Decimal, denominador: Decimal) -> Decimal:
     if numerador and numerador > 0:
         return Decimal("100.00")
     return ZERO
+
+
+def _rango_datetime_local(desde: date, hasta: date) -> tuple[datetime, datetime]:
+    tz = timezone.get_current_timezone()
+    inicio = timezone.make_aware(datetime.combine(desde, time.min), tz)
+    fin = timezone.make_aware(datetime.combine(hasta, time.max), tz)
+    return inicio, fin
 
 
 def _parse_date(val: str, field_name: str) -> date:
@@ -367,10 +374,12 @@ def _calcular_impacto_mermas(filtros: dict, margen_bruto_total: Decimal, margen_
     hasta = filtros["hasta"]
     bodega_id = filtros["bodega_id"]
 
+    dt_inicio, dt_fin = _rango_datetime_local(desde, hasta)
+
     kardex_qs = KardexMovimiento.objects.filter(
         tipo_movimiento=TipoKardex.MERMA,
-        fecha__date__gte=desde,
-        fecha__date__lte=hasta,
+        fecha__gte=dt_inicio,
+        fecha__lte=dt_fin,
     ).select_related("producto", "ubicacion")
     if bodega_id:
         kardex_qs = kardex_qs.filter(ubicacion_id=bodega_id)
@@ -391,10 +400,11 @@ def _calcular_impacto_mermas(filtros: dict, margen_bruto_total: Decimal, margen_
         doc = (km.documento or "").strip()
         if doc:
             docs_vistos.add(doc)
-        tuplas_vistas.add((km.producto_id, km.ubicacion_id, km.fecha.date(), qty))
+        fecha_local = timezone.localdate(km.fecha)
+        tuplas_vistas.add((km.producto_id, km.ubicacion_id, fecha_local, qty))
         registros.append(
             {
-                "fecha": km.fecha.date().isoformat(),
+                "fecha": fecha_local.isoformat(),
                 "documento": doc or f"KDX-{km.id}",
                 "origen": "Kárdex / Merma",
                 "producto_id": km.producto_id,
@@ -412,15 +422,16 @@ def _calcular_impacto_mermas(filtros: dict, margen_bruto_total: Decimal, margen_
 
     movs_qs = Movimiento.objects.filter(
         tipo=TipoMovimiento.SALIDA_DANADO,
-        creado_en__date__gte=desde,
-        creado_en__date__lte=hasta,
+        creado_en__gte=dt_inicio,
+        creado_en__lte=dt_fin,
     ).select_related("producto", "ubicacion")
     if bodega_id:
         movs_qs = movs_qs.filter(ubicacion_id=bodega_id)
 
     for mov in movs_qs.order_by("-creado_en", "-id"):
         doc = f"MOV-{mov.id}"
-        tupla = (mov.producto_id, mov.ubicacion_id, mov.creado_en.date(), mov.cantidad)
+        fecha_local = timezone.localdate(mov.creado_en)
+        tupla = (mov.producto_id, mov.ubicacion_id, fecha_local, mov.cantidad)
         if doc in docs_vistos or tupla in tuplas_vistas:
             continue
         qty = mov.cantidad or ZERO_QTY
@@ -435,7 +446,7 @@ def _calcular_impacto_mermas(filtros: dict, margen_bruto_total: Decimal, margen_
         tuplas_vistas.add(tupla)
         registros.append(
             {
-                "fecha": mov.creado_en.date().isoformat(),
+                "fecha": fecha_local.isoformat(),
                 "documento": doc,
                 "origen": "Bodega / Salida Dañado",
                 "producto_id": mov.producto_id,
@@ -778,10 +789,11 @@ def calcular_rentabilidad_completa(params) -> dict:
             }
 
     # Turnos de caja por PDV en el período
+    dt_inicio, dt_fin = _rango_datetime_local(filtros["desde"], filtros["hasta"])
     turnos_map = defaultdict(int)
     for tid in TurnoCaja.objects.filter(
-        fecha_apertura__date__gte=filtros["desde"],
-        fecha_apertura__date__lte=filtros["hasta"],
+        fecha_apertura__gte=dt_inicio,
+        fecha_apertura__lte=dt_fin,
     ).values_list("punto_id", flat=True):
         turnos_map[tid] += 1
 

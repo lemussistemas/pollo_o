@@ -187,16 +187,15 @@ class CierreAutomaticoJornadaTests(TestCase):
         self.assertEqual(turno_ayer.efectivo_contado, Decimal("700.00"))
         self.assertIn("Cierre automático", turno_ayer.notas_cierre)
 
-        # Hoy se puede abrir una caja nueva desde 0 sin bloqueos
-        resp_open = self.client.post(
+        # Con turno en cierre_auto_pendiente, abrir una caja nueva debe bloquearse (400)
+        resp_open_blocked = self.client.post(
             "/api/caja/turnos/",
             {"punto_id": self.punto.id, "monto_inicial": "0.00"},
             format="json",
         )
-        self.assertEqual(resp_open.status_code, 201, resp_open.data)
-        self.assertEqual(resp_open.data["turno"]["estado"], EstadoTurnoCaja.ABIERTA)
+        self.assertEqual(resp_open_blocked.status_code, 400, resp_open_blocked.data)
 
-        # Administración (otro usuario por segregación de funciones) concilia la caja auto-cerrada después
+        # Administración (otro usuario por segregación de funciones) concilia la caja auto-cerrada
         auditor = User.objects.create_user(
             username="gerente_conciliador",
             password="pass1234",
@@ -213,6 +212,15 @@ class CierreAutomaticoJornadaTests(TestCase):
         turno_ayer.refresh_from_db()
         self.assertEqual(turno_ayer.estado, EstadoTurnoCaja.CERRADA)
         self.assertEqual(turno_ayer.diferencia_efectivo, Decimal("-10.00"))
+
+        # Tras conciliar el turno pendiente, sí permite abrir la caja nueva de hoy desde 0 (201)
+        resp_open = self.client.post(
+            "/api/caja/turnos/",
+            {"punto_id": self.punto.id, "monto_inicial": "0.00"},
+            format="json",
+        )
+        self.assertEqual(resp_open.status_code, 201, resp_open.data)
+        self.assertEqual(resp_open.data["turno"]["estado"], EstadoTurnoCaja.ABIERTA)
 
     def test_respeta_flag_mantener_abierto_siguiente_dia(self):
         carga_excepcion = Carga.objects.create(

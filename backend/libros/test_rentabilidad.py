@@ -254,7 +254,11 @@ class RentabilidadModulo18Tests(TestCase):
             costo_total=Decimal("200.00"),
         )
 
-        TurnoCaja.objects.create(punto=self.pdv_sala, usuario_apertura=self.gerente)
+        turno_sala = TurnoCaja.objects.create(punto=self.pdv_sala, usuario_apertura=self.gerente)
+        # Simular apertura nocturna (22:00 hora local = 04:00 UTC del día siguiente) para validar filtro UTC-6
+        TurnoCaja.objects.filter(pk=turno_sala.pk).update(
+            fecha_apertura=timezone.make_aware(timezone.datetime(2026, 12, 16, 22, 0, 0))
+        )
 
     def test_gasto_directo_ruta_creacion_autoresolucion_y_liquidacion(self):
         # Crear vía API usando solo carga (auto-resuelve vehículo, vendedor y ruta_codigo)
