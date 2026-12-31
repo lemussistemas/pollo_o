@@ -329,7 +329,7 @@ export function ReturnPage() {
               {detalle.carga.regreso_declarado_en ? (
                 <div
                   className="success-banner"
-                  style={{ marginBottom: "0.75rem", background: "#fffbeb", borderColor: "#f59e0b", color: "#92400e" }}
+                  style={{ marginBottom: "0.75rem", background: "var(--alert-warning-bg)", borderColor: "var(--alert-warning-border)", color: "var(--alert-warning-text)" }}
                 >
                   <strong>Regreso declarado por el vendedor:</strong>{" "}
                   {new Date(detalle.carga.regreso_declarado_en).toLocaleString("es-HN", {
@@ -418,7 +418,7 @@ export function ReturnPage() {
                     <div
                       style={{
                         padding: "0.85rem 1rem",
-                        background: "#f8fafc",
+                        background: "var(--bg-card-subtle)",
                         borderRadius: 8,
                         border: "1px solid var(--line)",
                       }}

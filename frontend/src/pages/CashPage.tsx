@@ -156,12 +156,12 @@ function DesgloseMediosYCuentas({
                 style={{
                   padding: "0.45rem 0.65rem",
                   borderRadius: 8,
-                  border: "1px solid var(--line, #d5e0ef)",
-                  background: "#f8fafc",
+                  border: "1px solid var(--border-subtle)",
+                  background: "var(--bg-card-subtle)",
                 }}
               >
-                <div style={{ fontSize: "0.76rem", color: "#475569" }}>{m.label}</div>
-                <div style={{ fontWeight: 800, fontSize: "0.95rem", color: "#10284a" }}>
+                <div style={{ fontSize: "0.76rem", color: "var(--text-muted)" }}>{m.label}</div>
+                <div style={{ fontWeight: 800, fontSize: "0.95rem", color: "var(--text-primary)" }}>
                   {money(desgloseMedios[m.key] ?? 0)}
                 </div>
               </div>
@@ -719,8 +719,8 @@ export function CashPage() {
                     style={{
                       padding: "0.9rem 1rem",
                       borderRadius: "10px",
-                      border: t.tiene_alerta_sencillo ? "1px solid #f59e0b" : "1px solid #d5e0ef",
-                      background: "#ffffff",
+                      border: t.tiene_alerta_sencillo ? "1px solid var(--alert-warning-border)" : "1px solid var(--border-subtle)",
+                      background: "var(--bg-card)",
                     }}
                   >
                     <div

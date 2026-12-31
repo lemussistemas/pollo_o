@@ -222,10 +222,10 @@ function StatusBadge({
   tone: "green" | "gray" | "amber" | "blue"
 }) {
   const styles: Record<typeof tone, { bg: string; color: string; border: string }> = {
-    green: { bg: "rgba(22, 163, 74, 0.12)", color: "#15803d", border: "rgba(22, 163, 74, 0.35)" },
-    gray: { bg: "rgba(100, 116, 139, 0.12)", color: "#475569", border: "rgba(100, 116, 139, 0.3)" },
-    amber: { bg: "rgba(217, 119, 6, 0.12)", color: "#b45309", border: "rgba(217, 119, 6, 0.35)" },
-    blue: { bg: "rgba(37, 99, 235, 0.12)", color: "#1d4ed8", border: "rgba(37, 99, 235, 0.35)" },
+    green: { bg: "var(--alert-success-bg)", color: "var(--alert-success-amount)", border: "var(--alert-success-border)" },
+    gray: { bg: "var(--badge-neutral-bg)", color: "var(--badge-neutral-text)", border: "var(--badge-neutral-border)" },
+    amber: { bg: "var(--alert-warning-bg)", color: "var(--alert-warning-text)", border: "var(--alert-warning-border)" },
+    blue: { bg: "var(--alert-info-bg)", color: "var(--alert-info-text)", border: "var(--alert-info-border)" },
   }
   const s = styles[tone]
   return (
@@ -388,47 +388,47 @@ export function LiveOperationsPage() {
               gap: "0.85rem",
             }}
           >
-            <div style={{ padding: "0.85rem 1rem", borderRadius: 10, border: "1px solid #e2e8f0", background: "#f8fafc" }}>
-              <div style={{ fontSize: "0.8rem", color: "#475569", fontWeight: 600 }}>Caja del día (Inicial → Final)</div>
-              <div style={{ fontSize: "1.25rem", fontWeight: 700, color: "#0f172a", marginTop: "0.25rem" }}>
+            <div style={{ padding: "0.85rem 1rem", borderRadius: 10, border: "1px solid var(--border-subtle)", background: "var(--bg-card-subtle)" }}>
+              <div style={{ fontSize: "0.8rem", color: "var(--text-muted)", fontWeight: 600 }}>Caja del día (Inicial → Final)</div>
+              <div style={{ fontSize: "1.25rem", fontWeight: 700, color: "var(--text-primary)", marginTop: "0.25rem" }}>
                 L {Number(operacion.resumen_ejecutivo_hoy.caja_inicial).toLocaleString("es-HN", { minimumFractionDigits: 2 })} →{" "}
                 L {Number(operacion.resumen_ejecutivo_hoy.caja_final).toLocaleString("es-HN", { minimumFractionDigits: 2 })}
               </div>
-              <div style={{ fontSize: "0.8rem", color: "#64748b", marginTop: "0.25rem" }}>
+              <div style={{ fontSize: "0.8rem", color: "var(--text-muted)", marginTop: "0.25rem" }}>
                 Ingresos ef.: L {Number(operacion.resumen_ejecutivo_hoy.caja_ingresos_efectivo).toLocaleString("es-HN", { minimumFractionDigits: 2 })} ·
                 Egresos: L {Number(operacion.resumen_ejecutivo_hoy.caja_egresos_efectivo).toLocaleString("es-HN", { minimumFractionDigits: 2 })}
               </div>
             </div>
 
-            <div style={{ padding: "0.85rem 1rem", borderRadius: 10, border: "1px solid #e2e8f0", background: "#f8fafc" }}>
-              <div style={{ fontSize: "0.8rem", color: "#475569", fontWeight: 600 }}>Inventario (Inicial → Actual)</div>
-              <div style={{ fontSize: "1.1rem", fontWeight: 700, color: "#0f172a", marginTop: "0.25rem" }}>
+            <div style={{ padding: "0.85rem 1rem", borderRadius: 10, border: "1px solid var(--border-subtle)", background: "var(--bg-card-subtle)" }}>
+              <div style={{ fontSize: "0.8rem", color: "var(--text-muted)", fontWeight: 600 }}>Inventario (Inicial → Actual)</div>
+              <div style={{ fontSize: "1.1rem", fontWeight: 700, color: "var(--text-primary)", marginTop: "0.25rem" }}>
                 L {Number(operacion.resumen_ejecutivo_hoy.inventario_inicial_valor).toLocaleString("es-HN", { minimumFractionDigits: 2 })} →{" "}
                 L {Number(operacion.resumen_ejecutivo_hoy.inventario_actual_valor).toLocaleString("es-HN", { minimumFractionDigits: 2 })}
               </div>
-              <div style={{ fontSize: "0.8rem", color: "#64748b", marginTop: "0.25rem" }}>
+              <div style={{ fontSize: "0.8rem", color: "var(--text-muted)", marginTop: "0.25rem" }}>
                 {Number(operacion.resumen_ejecutivo_hoy.inventario_inicial_unidades).toLocaleString("es-HN", { maximumFractionDigits: 2 })} u →{" "}
                 {Number(operacion.resumen_ejecutivo_hoy.inventario_actual_unidades).toLocaleString("es-HN", { maximumFractionDigits: 2 })} u
               </div>
             </div>
 
-            <div style={{ padding: "0.85rem 1rem", borderRadius: 10, border: "1px solid #e2e8f0", background: "#f8fafc" }}>
-              <div style={{ fontSize: "0.8rem", color: "#475569", fontWeight: 600 }}>Ventas del día (Contado + Crédito)</div>
-              <div style={{ fontSize: "1.25rem", fontWeight: 700, color: "#1b4f9c", marginTop: "0.25rem" }}>
+            <div style={{ padding: "0.85rem 1rem", borderRadius: 10, border: "1px solid var(--border-subtle)", background: "var(--bg-card-subtle)" }}>
+              <div style={{ fontSize: "0.8rem", color: "var(--text-muted)", fontWeight: 600 }}>Ventas del día (Contado + Crédito)</div>
+              <div style={{ fontSize: "1.25rem", fontWeight: 700, color: "var(--text-accent-blue)", marginTop: "0.25rem" }}>
                 L {Number(operacion.resumen_ejecutivo_hoy.ventas_totales).toLocaleString("es-HN", { minimumFractionDigits: 2 })}
               </div>
-              <div style={{ fontSize: "0.8rem", color: "#64748b", marginTop: "0.25rem" }}>
+              <div style={{ fontSize: "0.8rem", color: "var(--text-muted)", marginTop: "0.25rem" }}>
                 Contado: L {Number(operacion.resumen_ejecutivo_hoy.ventas_contado).toLocaleString("es-HN", { minimumFractionDigits: 2 })} ·
                 Crédito: L {Number(operacion.resumen_ejecutivo_hoy.ventas_credito).toLocaleString("es-HN", { minimumFractionDigits: 2 })}
               </div>
             </div>
 
-            <div style={{ padding: "0.85rem 1rem", borderRadius: 10, border: "1px solid rgba(220, 38, 38, 0.2)", background: "rgba(220, 38, 38, 0.04)" }}>
-              <div style={{ fontSize: "0.8rem", color: "#991b1b", fontWeight: 600 }}>Mermas y Ganancia Bruta Hoy</div>
-              <div style={{ fontSize: "1.1rem", fontWeight: 700, color: "#15803d", marginTop: "0.25rem" }}>
+            <div style={{ padding: "0.85rem 1rem", borderRadius: 10, border: "1px solid var(--alert-danger-border)", background: "var(--alert-danger-bg)" }}>
+              <div style={{ fontSize: "0.8rem", color: "var(--alert-danger-text)", fontWeight: 600 }}>Mermas y Ganancia Bruta Hoy</div>
+              <div style={{ fontSize: "1.1rem", fontWeight: 700, color: "var(--alert-success-amount)", marginTop: "0.25rem" }}>
                 Ganancia: L {Number(operacion.ganancia_bruta_acumulada || 0).toLocaleString("es-HN", { minimumFractionDigits: 2 })}
               </div>
-              <div style={{ fontSize: "0.8rem", color: "#991b1b", marginTop: "0.25rem" }}>
+              <div style={{ fontSize: "0.8rem", color: "var(--alert-danger-text)", marginTop: "0.25rem" }}>
                 Mermas: {Number(operacion.resumen_ejecutivo_hoy.mermas_unidades).toLocaleString("es-HN", { maximumFractionDigits: 2 })} u (L{" "}
                 {Number(operacion.resumen_ejecutivo_hoy.mermas_valor).toLocaleString("es-HN", { minimumFractionDigits: 2 })})
               </div>
@@ -463,9 +463,9 @@ export function LiveOperationsPage() {
             style={{
               padding: "0.75rem 1rem",
               borderRadius: 8,
-              background: "rgba(22, 163, 74, 0.08)",
-              border: "1px solid rgba(22, 163, 74, 0.3)",
-              color: "#166534",
+              background: "var(--alert-success-bg)",
+              border: "1px solid var(--alert-success-border)",
+              color: "var(--alert-success-text)",
               fontSize: "0.9rem",
             }}
           >
@@ -482,9 +482,11 @@ export function LiveOperationsPage() {
             {alertas.map((al) => {
               const isCrit = al.severidad === "critica"
               const isWarn = al.severidad === "advertencia"
-              const bg = isCrit ? "rgba(220, 38, 38, 0.07)" : isWarn ? "rgba(217, 119, 6, 0.09)" : "rgba(37, 99, 235, 0.07)"
-              const border = isCrit ? "rgba(220, 38, 38, 0.35)" : isWarn ? "rgba(217, 119, 6, 0.38)" : "rgba(37, 99, 235, 0.3)"
-              const titleColor = isCrit ? "#991b1b" : isWarn ? "#92400e" : "#1e40af"
+              const bg = isCrit ? "var(--alert-danger-bg)" : isWarn ? "var(--alert-warning-bg)" : "var(--alert-info-bg)"
+              const border = isCrit ? "var(--alert-danger-border)" : isWarn ? "var(--alert-warning-border)" : "var(--alert-info-border)"
+              const titleColor = isCrit ? "var(--alert-danger-text)" : isWarn ? "var(--alert-warning-text)" : "var(--alert-info-text)"
+              const badgeBg = isCrit ? "var(--badge-danger-bg)" : isWarn ? "var(--badge-warning-bg)" : "var(--badge-info-bg)"
+              const badgeText = isCrit ? "var(--badge-danger-text)" : isWarn ? "var(--badge-warning-text)" : "var(--badge-info-text)"
               return (
                 <div
                   key={al.id}
@@ -505,8 +507,8 @@ export function LiveOperationsPage() {
                       <span
                         className="badge-pill"
                         style={{
-                          background: "#fff",
-                          color: titleColor,
+                          background: badgeBg,
+                          color: badgeText,
                           border: `1px solid ${border}`,
                           fontSize: "0.7rem",
                         }}
@@ -514,7 +516,7 @@ export function LiveOperationsPage() {
                         {isCrit ? "BLOQUEA OPERACIÓN" : isWarn ? "ATENCIÓN" : "PENDIENTE"}
                       </span>
                     </div>
-                    <p style={{ margin: 0, fontSize: "0.84rem", color: "#334155", lineHeight: 1.35 }}>
+                    <p style={{ margin: 0, fontSize: "0.84rem", color: "var(--alert-danger-body)", lineHeight: 1.35 }}>
                       {al.afecta}
                     </p>
                   </div>
@@ -551,9 +553,9 @@ export function LiveOperationsPage() {
                 <span
                   className="badge-pill"
                   style={{
-                    background: "rgba(220, 38, 38, 0.12)",
-                    color: "#991b1b",
-                    border: "1px solid rgba(220, 38, 38, 0.35)",
+                    background: "var(--badge-danger-pill-bg)",
+                    color: "var(--badge-danger-text)",
+                    border: "1px solid var(--alert-danger-border)",
                     fontWeight: 700,
                   }}
                 >
@@ -567,8 +569,8 @@ export function LiveOperationsPage() {
                     style={{
                       padding: "0.55rem 0.7rem",
                       borderRadius: 6,
-                      background: "rgba(220, 38, 38, 0.05)",
-                      border: "1px solid rgba(220, 38, 38, 0.2)",
+                      background: "var(--alert-danger-bg)",
+                      border: "1px solid var(--alert-danger-border)",
                       fontSize: "0.85rem",
                       display: "flex",
                       justifyContent: "space-between",
@@ -583,7 +585,7 @@ export function LiveOperationsPage() {
                       </div>
                     </div>
                     <div style={{ textAlign: "right", whiteSpace: "nowrap" }}>
-                      <strong style={{ color: "#991b1b" }}>{al.existencia_actual}</strong>
+                      <strong style={{ color: "var(--alert-danger-text)" }}>{al.existencia_actual}</strong>
                       <div className="perm-help" style={{ margin: 0 }}>
                         Mín: {al.stock_minimo}
                       </div>
@@ -606,9 +608,9 @@ export function LiveOperationsPage() {
                 <span
                   className="badge-pill"
                   style={{
-                    background: "rgba(217, 119, 6, 0.14)",
-                    color: "#92400e",
-                    border: "1px solid rgba(217, 119, 6, 0.4)",
+                    background: "var(--badge-warning-bg)",
+                    color: "var(--badge-warning-text)",
+                    border: "1px solid var(--alert-warning-border)",
                     fontWeight: 700,
                   }}
                 >
@@ -622,8 +624,8 @@ export function LiveOperationsPage() {
                     style={{
                       padding: "0.55rem 0.7rem",
                       borderRadius: 6,
-                      background: "rgba(217, 119, 6, 0.06)",
-                      border: "1px solid rgba(217, 119, 6, 0.25)",
+                      background: "var(--alert-warning-bg)",
+                      border: "1px solid var(--alert-warning-border)",
                       fontSize: "0.84rem",
                     }}
                   >
@@ -631,7 +633,7 @@ export function LiveOperationsPage() {
                       <strong>{al.modulo} · {al.usuario_nombre}</strong>
                       <span className="perm-help" style={{ margin: 0 }}>{formatDateTime(al.creado_en)}</span>
                     </div>
-                    <p style={{ margin: "0.2rem 0 0", color: "#334155" }}>{al.detalle}</p>
+                    <p style={{ margin: "0.2rem 0 0", color: "var(--alert-warning-body)" }}>{al.detalle}</p>
                   </div>
                 ))}
               </div>
@@ -672,7 +674,7 @@ export function LiveOperationsPage() {
               {operacion.bodega.jornada.abierta_por || "Bodega"} ({formatTime(operacion.bodega.jornada.abierta_en)})
             </p>
           ) : (
-            <p className="perm-help" style={{ margin: 0, fontSize: "0.82rem", color: "#b45309" }}>
+            <p className="perm-help" style={{ margin: 0, fontSize: "0.82rem", color: "var(--alert-warning-text)" }}>
               Sin jornada abierta hoy: bloquea ingresos, despachos a camiones y retornos.
             </p>
           )}

@@ -69,7 +69,7 @@ export function InicioDelDiaCards({
         }}
       >
         <h2 style={{ margin: 0 }}>Inicio del Día</h2>
-        <span style={{ fontSize: "0.82rem", color: "#64748b" }}>
+        <span style={{ fontSize: "0.82rem", color: "var(--text-muted)" }}>
           {tieneSnapshot
             ? `Foto inmutable del ${inicioDia?.fecha ?? "-"}`
             : "Sin snapshot capturado aún para hoy"}
@@ -87,25 +87,25 @@ export function InicioDelDiaCards({
           style={{
             padding: "1rem 1.15rem",
             borderRadius: 10,
-            border: "1px solid #e2e8f0",
-            background: "#f8fafc",
+            border: "1px solid var(--border-subtle)",
+            background: "var(--bg-card-subtle)",
           }}
         >
-          <div style={{ fontSize: "0.82rem", color: "#475569", fontWeight: 600 }}>
+          <div style={{ fontSize: "0.82rem", color: "var(--text-muted)", fontWeight: 600 }}>
             Inventario Inicial
           </div>
           <div
             style={{
               fontSize: "1.75rem",
               fontWeight: 700,
-              color: "#0f172a",
+              color: "var(--text-primary)",
               marginTop: "0.35rem",
               lineHeight: 1.15,
             }}
           >
             {tieneSnapshot ? formatUnidades(unidades) : "-"}
           </div>
-          <div style={{ fontSize: "0.82rem", color: "#64748b", marginTop: "0.35rem" }}>
+          <div style={{ fontSize: "0.82rem", color: "var(--text-muted)", marginTop: "0.35rem" }}>
             {tieneSnapshot ? `${skus} producto(s) / SKUs con existencia` : "Sin datos"}
           </div>
         </div>
@@ -114,25 +114,25 @@ export function InicioDelDiaCards({
           style={{
             padding: "1rem 1.15rem",
             borderRadius: 10,
-            border: "1px solid #e2e8f0",
-            background: "#f8fafc",
+            border: "1px solid var(--border-subtle)",
+            background: "var(--bg-card-subtle)",
           }}
         >
-          <div style={{ fontSize: "0.82rem", color: "#475569", fontWeight: 600 }}>
+          <div style={{ fontSize: "0.82rem", color: "var(--text-muted)", fontWeight: 600 }}>
             Costo Total del Inventario
           </div>
           <div
             style={{
               fontSize: "1.75rem",
               fontWeight: 700,
-              color: "#0f172a",
+              color: "var(--text-primary)",
               marginTop: "0.35rem",
               lineHeight: 1.15,
             }}
           >
             {formatLempiras(costoTotal)}
           </div>
-          <div style={{ fontSize: "0.82rem", color: "#64748b", marginTop: "0.35rem" }}>
+          <div style={{ fontSize: "0.82rem", color: "var(--text-muted)", marginTop: "0.35rem" }}>
             Capital invertido al arranque
           </div>
         </div>
@@ -141,25 +141,25 @@ export function InicioDelDiaCards({
           style={{
             padding: "1rem 1.15rem",
             borderRadius: 10,
-            border: "1px solid rgba(22, 163, 74, 0.25)",
-            background: "rgba(22, 163, 74, 0.05)",
+            border: "1px solid var(--alert-success-border)",
+            background: "var(--alert-success-bg)",
           }}
         >
-          <div style={{ fontSize: "0.82rem", color: "#166534", fontWeight: 600 }}>
+          <div style={{ fontSize: "0.82rem", color: "var(--alert-success-text)", fontWeight: 600 }}>
             Ganancia Esperada (sin descuento)
           </div>
           <div
             style={{
               fontSize: "1.75rem",
               fontWeight: 700,
-              color: "#15803d",
+              color: "var(--alert-success-amount)",
               marginTop: "0.35rem",
               lineHeight: 1.15,
             }}
           >
             {formatLempiras(gananciaEsperada)}
           </div>
-          <div style={{ fontSize: "0.82rem", color: "#166534", marginTop: "0.35rem" }}>
+          <div style={{ fontSize: "0.82rem", color: "var(--alert-success-sub)", marginTop: "0.35rem" }}>
             Venta esperada: {formatLempiras(valorVenta)}
           </div>
         </div>
@@ -170,12 +170,12 @@ export function InicioDelDiaCards({
 
 function margenBadgeStyle(margen: number) {
   if (margen >= 20) {
-    return { bg: "rgba(22, 163, 74, 0.12)", color: "#15803d", label: "Saludable" }
+    return { bg: "var(--badge-success-bg)", color: "var(--badge-success-text)", label: "Saludable" }
   }
   if (margen >= 10) {
-    return { bg: "rgba(217, 119, 6, 0.12)", color: "#b45309", label: "Moderado" }
+    return { bg: "var(--badge-warning-bg)", color: "var(--badge-warning-text)", label: "Moderado" }
   }
-  return { bg: "rgba(220, 38, 38, 0.12)", color: "#b91c1c", label: "Bajo" }
+  return { bg: "var(--badge-danger-pill-bg)", color: "var(--badge-danger-text)", label: "Bajo" }
 }
 
 export function BitacoraGananciasBrutas() {
@@ -289,14 +289,14 @@ export function BitacoraGananciasBrutas() {
           style={{
             padding: "0.75rem 0.9rem",
             borderRadius: 8,
-            background: "#f8fafc",
-            border: "1px solid #e2e8f0",
+            background: "var(--bg-card-subtle)",
+            border: "1px solid var(--border-subtle)",
           }}
         >
-          <div style={{ fontSize: "0.78rem", color: "#64748b", fontWeight: 600 }}>
+          <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", fontWeight: 600 }}>
             Ganancia Bruta Acumulada
           </div>
-          <div style={{ fontSize: "1.25rem", fontWeight: 700, color: "#0f172a", marginTop: "0.2rem" }}>
+          <div style={{ fontSize: "1.25rem", fontWeight: 700, color: "var(--text-primary)", marginTop: "0.2rem" }}>
             {formatLempiras(resumen.acumulada)}
           </div>
         </div>
@@ -305,14 +305,14 @@ export function BitacoraGananciasBrutas() {
           style={{
             padding: "0.75rem 0.9rem",
             borderRadius: 8,
-            background: "#f8fafc",
-            border: "1px solid #e2e8f0",
+            background: "var(--bg-card-subtle)",
+            border: "1px solid var(--border-subtle)",
           }}
         >
-          <div style={{ fontSize: "0.78rem", color: "#64748b", fontWeight: 600 }}>
+          <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", fontWeight: 600 }}>
             Promedio Diario
           </div>
-          <div style={{ fontSize: "1.25rem", fontWeight: 700, color: "#0f172a", marginTop: "0.2rem" }}>
+          <div style={{ fontSize: "1.25rem", fontWeight: 700, color: "var(--text-primary)", marginTop: "0.2rem" }}>
             {formatLempiras(resumen.promedio)}
           </div>
         </div>
@@ -321,17 +321,17 @@ export function BitacoraGananciasBrutas() {
           style={{
             padding: "0.75rem 0.9rem",
             borderRadius: 8,
-            background: "rgba(22, 163, 74, 0.06)",
-            border: "1px solid rgba(22, 163, 74, 0.25)",
+            background: "var(--alert-success-bg)",
+            border: "1px solid var(--alert-success-border)",
           }}
         >
-          <div style={{ fontSize: "0.78rem", color: "#166534", fontWeight: 600 }}>
+          <div style={{ fontSize: "0.78rem", color: "var(--alert-success-text)", fontWeight: 600 }}>
             Mejor Día
           </div>
-          <div style={{ fontSize: "1.25rem", fontWeight: 700, color: "#15803d", marginTop: "0.2rem" }}>
+          <div style={{ fontSize: "1.25rem", fontWeight: 700, color: "var(--alert-success-amount)", marginTop: "0.2rem" }}>
             {resumen.mejorDia ? formatLempiras(resumen.mejorDia.ganancia_bruta) : "-"}
           </div>
-          <div style={{ fontSize: "0.75rem", color: "#166534" }}>
+          <div style={{ fontSize: "0.75rem", color: "var(--alert-success-sub)" }}>
             {resumen.mejorDia ? resumen.mejorDia.fecha : "Sin cierres"}
           </div>
         </div>
@@ -342,18 +342,18 @@ export function BitacoraGananciasBrutas() {
           style={{
             padding: "0.75rem 1rem",
             borderRadius: 8,
-            background: "rgba(220, 38, 38, 0.08)",
-            border: "1px solid rgba(220, 38, 38, 0.25)",
-            color: "#991b1b",
+            background: "var(--alert-danger-bg)",
+            border: "1px solid var(--alert-danger-border)",
+            color: "var(--alert-danger-text)",
             fontSize: "0.9rem",
           }}
         >
           {error}
         </div>
       ) : loading ? (
-        <p style={{ color: "#64748b", margin: 0 }}>Cargando cierres...</p>
+        <p style={{ color: "var(--text-muted)", margin: 0 }}>Cargando cierres...</p>
       ) : cierres.length === 0 ? (
-        <p style={{ color: "#64748b", margin: 0 }}>
+        <p style={{ color: "var(--text-muted)", margin: 0 }}>
           No hay cierres registrados en los últimos {dias} días.
         </p>
       ) : (
@@ -364,8 +364,8 @@ export function BitacoraGananciasBrutas() {
               position: "relative",
               padding: "0.75rem",
               borderRadius: 10,
-              border: "1px solid #e2e8f0",
-              background: "#ffffff",
+              border: "1px solid var(--border-subtle)",
+              background: "var(--bg-card)",
             }}
           >
             {hoveredItem && (
@@ -465,7 +465,7 @@ export function BitacoraGananciasBrutas() {
                         <td style={{ fontWeight: 600 }}>{c.fecha}</td>
                         <td>{formatLempiras(c.ventas_totales_netas)}</td>
                         <td>{formatLempiras(c.costo_de_lo_vendido)}</td>
-                        <td style={{ fontWeight: 700, color: "#15803d" }}>
+                        <td style={{ fontWeight: 700, color: "var(--alert-success-amount)" }}>
                           {formatLempiras(c.ganancia_bruta)}
                         </td>
                         <td>
@@ -489,10 +489,10 @@ export function BitacoraGananciasBrutas() {
                           <td
                             colSpan={5}
                             style={{
-                              background: "#f8fafc",
+                              background: "var(--bg-card-subtle)",
                               padding: "0.75rem 1rem",
                               fontSize: "0.83rem",
-                              color: "#334155",
+                              color: "var(--text-secondary)",
                             }}
                           >
                             <div
@@ -522,7 +522,7 @@ export function BitacoraGananciasBrutas() {
                                   </div>
                                 </>
                               ) : (
-                                <div style={{ color: "#64748b" }}>
+                                <div style={{ color: "var(--text-muted)" }}>
                                   Sin snapshot de inicio del día para esta fecha.
                                 </div>
                               )}

@@ -111,11 +111,11 @@ export function HomePage() {
         <div
           role="alert"
           style={{
-            border: `1px solid ${alertasSar.some((a) => a.severidad === "critica") ? "#dc2626" : "#d97706"}`,
+            border: `1px solid ${alertasSar.some((a) => a.severidad === "critica") ? "var(--alert-danger-border)" : "var(--alert-warning-border)"}`,
             background: alertasSar.some((a) => a.severidad === "critica")
-              ? "rgba(220, 38, 38, 0.08)"
-              : "rgba(217, 119, 6, 0.1)",
-            color: alertasSar.some((a) => a.severidad === "critica") ? "#991b1b" : "#92400e",
+              ? "var(--alert-danger-bg)"
+              : "var(--alert-warning-bg)",
+            color: alertasSar.some((a) => a.severidad === "critica") ? "var(--alert-danger-text)" : "var(--alert-warning-text)",
             borderRadius: "8px",
             padding: "0.75rem 1rem",
             marginBottom: "1rem",

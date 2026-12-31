@@ -195,40 +195,40 @@ export function GerenciaClientesPanel() {
             gap: "0.85rem",
           }}
         >
-          <div style={{ padding: "0.85rem 1rem", borderRadius: 10, border: "1px solid #e2e8f0", background: "#f8fafc" }}>
-            <div style={{ fontSize: "0.78rem", color: "#475569", fontWeight: 600 }}>Clientes Activos (Mes)</div>
-            <div style={{ fontSize: "1.55rem", fontWeight: 700, color: "#15803d", marginTop: "0.25rem" }}>
+          <div style={{ padding: "0.85rem 1rem", borderRadius: 10, border: "1px solid var(--border-subtle)", background: "var(--bg-card-subtle)" }}>
+            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", fontWeight: 600 }}>Clientes Activos (Mes)</div>
+            <div style={{ fontSize: "1.55rem", fontWeight: 700, color: "var(--alert-success-amount)", marginTop: "0.25rem" }}>
               {kpis.clientes_activos_mes}
             </div>
-            <div style={{ fontSize: "0.78rem", color: "#64748b" }}>de {kpis.total_clientes} cliente(s)</div>
+            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>de {kpis.total_clientes} cliente(s)</div>
           </div>
-          <div style={{ padding: "0.85rem 1rem", borderRadius: 10, border: "1px solid #e2e8f0", background: "#f8fafc" }}>
-            <div style={{ fontSize: "0.78rem", color: "#475569", fontWeight: 600 }}>Clientes Inactivos (Mes)</div>
-            <div style={{ fontSize: "1.55rem", fontWeight: 700, color: "#b91c1c", marginTop: "0.25rem" }}>
+          <div style={{ padding: "0.85rem 1rem", borderRadius: 10, border: "1px solid var(--border-subtle)", background: "var(--bg-card-subtle)" }}>
+            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", fontWeight: 600 }}>Clientes Inactivos (Mes)</div>
+            <div style={{ fontSize: "1.55rem", fontWeight: 700, color: "var(--alert-danger-text)", marginTop: "0.25rem" }}>
               {kpis.clientes_inactivos_mes}
             </div>
-            <div style={{ fontSize: "0.78rem", color: "#64748b" }}>sin compras en el mes</div>
+            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>sin compras en el mes</div>
           </div>
-          <div style={{ padding: "0.85rem 1rem", borderRadius: 10, border: "1px solid #e2e8f0", background: "#f8fafc" }}>
-            <div style={{ fontSize: "0.78rem", color: "#475569", fontWeight: 600 }}>Monto Comprado</div>
-            <div style={{ fontSize: "1.55rem", fontWeight: 700, color: "#0f172a", marginTop: "0.25rem" }}>
+          <div style={{ padding: "0.85rem 1rem", borderRadius: 10, border: "1px solid var(--border-subtle)", background: "var(--bg-card-subtle)" }}>
+            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", fontWeight: 600 }}>Monto Comprado</div>
+            <div style={{ fontSize: "1.55rem", fontWeight: 700, color: "var(--text-primary)", marginTop: "0.25rem" }}>
               {formatLempiras(kpis.monto_total_mes)}
             </div>
-            <div style={{ fontSize: "0.78rem", color: "#64748b" }}>{kpis.total_compras_mes} compra(s)</div>
+            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>{kpis.total_compras_mes} compra(s)</div>
           </div>
-          <div style={{ padding: "0.85rem 1rem", borderRadius: 10, border: "1px solid #e2e8f0", background: "#f8fafc" }}>
-            <div style={{ fontSize: "0.78rem", color: "#475569", fontWeight: 600 }}>Frecuencia Promedio</div>
-            <div style={{ fontSize: "1.55rem", fontWeight: 700, color: "#1d4ed8", marginTop: "0.25rem" }}>
+          <div style={{ padding: "0.85rem 1rem", borderRadius: 10, border: "1px solid var(--border-subtle)", background: "var(--bg-card-subtle)" }}>
+            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", fontWeight: 600 }}>Frecuencia Promedio</div>
+            <div style={{ fontSize: "1.55rem", fontWeight: 700, color: "var(--text-accent-blue)", marginTop: "0.25rem" }}>
               {kpis.frecuencia_promedio}
             </div>
-            <div style={{ fontSize: "0.78rem", color: "#64748b" }}>compras / cliente activo</div>
+            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>compras / cliente activo</div>
           </div>
-          <div style={{ padding: "0.85rem 1rem", borderRadius: 10, border: "1px solid #e2e8f0", background: "#f8fafc" }}>
-            <div style={{ fontSize: "0.78rem", color: "#475569", fontWeight: 600 }}>Descuentos Otorgados</div>
-            <div style={{ fontSize: "1.55rem", fontWeight: 700, color: "#9333ea", marginTop: "0.25rem" }}>
+          <div style={{ padding: "0.85rem 1rem", borderRadius: 10, border: "1px solid var(--border-subtle)", background: "var(--bg-card-subtle)" }}>
+            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", fontWeight: 600 }}>Descuentos Otorgados</div>
+            <div style={{ fontSize: "1.55rem", fontWeight: 700, color: "var(--text-accent-purple)", marginTop: "0.25rem" }}>
               {formatLempiras(kpis.descuentos_otorgados_mes)}
             </div>
-            <div style={{ fontSize: "0.78rem", color: "#64748b" }}>en el mes seleccionado</div>
+            <div style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>en el mes seleccionado</div>
           </div>
         </div>
       )}
@@ -238,14 +238,14 @@ export function GerenciaClientesPanel() {
           style={{
             padding: "0.8rem 1rem",
             borderRadius: 10,
-            border: "1px solid #fde68a",
-            background: "#fffbeb",
+            border: "1px solid var(--alert-warning-border)",
+            background: "var(--alert-warning-bg)",
           }}
         >
-          <strong style={{ color: "#92400e", display: "block", marginBottom: "0.35rem" }}>
+          <strong style={{ color: "var(--alert-warning-text)", display: "block", marginBottom: "0.35rem" }}>
             Avisos de inactividad (&gt; 1 mes sin compras — regreso automático a Cat 1)
           </strong>
-          <ul style={{ margin: 0, paddingLeft: "1.2rem", fontSize: "0.85rem", color: "#78350f" }}>
+          <ul style={{ margin: 0, paddingLeft: "1.2rem", fontSize: "0.85rem", color: "var(--alert-warning-body)" }}>
             {data!.inactividad_reciente.slice(0, 5).map((item) => (
               <li key={item.id}>
                 <strong>{item.cliente_codigo} {item.cliente_nombre}</strong>: {item.detalle}
@@ -293,8 +293,8 @@ export function GerenciaClientesPanel() {
                     <span
                       className="pill"
                       style={{
-                        background: c.activo_en_mes ? "#dcfce7" : "#fee2e2",
-                        color: c.activo_en_mes ? "#166534" : "#991b1b",
+                        background: c.activo_en_mes ? "var(--badge-success-bg)" : "var(--badge-danger-pill-bg)",
+                        color: c.activo_en_mes ? "var(--badge-success-text)" : "var(--badge-danger-text)",
                       }}
                     >
                       {c.activo_en_mes ? "Activo" : "Inactivo"}
