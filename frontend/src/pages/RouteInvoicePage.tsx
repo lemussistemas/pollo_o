@@ -8,7 +8,7 @@ import { useAuth } from "../auth/useAuth.ts"
 import { ErrorAlert } from "../components/ErrorAlert.tsx"
 import type { ErrorAlertValue } from "../components/ErrorAlert.tsx"
 import { InvoiceSheet } from "../components/InvoiceSheet.tsx"
-import type { Documento } from "../components/InvoiceSheet.tsx"
+import type { AbonoPayload, Documento } from "../components/InvoiceSheet.tsx"
 import { SearchableSelect } from "../components/SearchableSelect.tsx"
 import { SmartNumberInput } from "../components/SmartNumberInput.tsx"
 import { TableFullscreenContainer } from "../components/TableFullscreenContainer.tsx"
@@ -284,7 +284,7 @@ export function RouteInvoicePage() {
     }
   }
 
-  async function abonar(facturaId: number, forma: string, monto: string, referencia: string) {
+  async function abonar(facturaId: number, payload: AbonoPayload) {
     setError(null)
     setNotice("")
     if (!clienteId) {
@@ -294,7 +294,7 @@ export function RouteInvoicePage() {
     try {
       const saved = await api<Dia>(`/api/facturacion/ruta/${facturaId}/abonos/`, {
         method: "POST",
-        body: JSON.stringify({ forma, monto, referencia }),
+        body: JSON.stringify(payload),
       })
       setDia(saved)
       setNotice("El abono quedó aplicado.")

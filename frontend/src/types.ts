@@ -626,6 +626,95 @@ export type MatrizUbicacionesResponse = {
   usuarios: User[]
 }
 
+export type FormaPago = "efectivo" | "transferencia" | "deposito" | "voucher" | "cheque"
+
+export type CuentaBancaria = {
+  id: number
+  nombre: string
+  banco: string
+  banco_label: string
+  numero_cuenta: string
+  moneda: "HNL" | "USD" | string
+  cuenta_contable_id: number | null
+  cuenta_contable_codigo: string
+  cuenta_contable_nombre: string
+  activa: boolean
+  creado_en: string
+}
+
+export type CuentasBancariasListResponse = {
+  cuentas: CuentaBancaria[]
+  bancos: { code: string; label: string }[]
+  monedas: { code: string; label: string }[]
+}
+
+export type DesgloseMedios = {
+  efectivo: string
+  transferencia: string
+  deposito: string
+  voucher: string
+  cheque: string
+  [key: string]: string
+}
+
+export type IngresoPorCuenta = {
+  cuenta_bancaria_id: number | null
+  nombre: string
+  banco: string
+  numero_cuenta: string
+  total: string
+  cantidad_pagos: number
+}
+
+export type MovimientoEstadoCuenta = {
+  fecha: string
+  tipo: "FAC" | "EFE" | "TRANSF" | "CHQ" | "DEP" | "VOU" | "NC" | string
+  factura_id: number
+  documento: string
+  numero_recibo: string
+  descripcion: string
+  medio_pago: string
+  banco: string
+  cuenta_bancaria_id: number | null
+  cuenta_bancaria_nombre: string
+  referencia: string
+  numero_cheque: string
+  banco_emisor_cheque: string
+  cargo: string
+  abono: string
+  saldo_acumulado: string
+  estado_factura: "pagada" | "vencida" | "pendiente" | string
+  fecha_vencimiento: string | null
+  vencida: boolean
+}
+
+export type EstadoCuentaClienteResponse = {
+  cliente: {
+    id: number
+    codigo: string
+    nombre: string
+    rtn: string
+    telefono: string
+    credito_habilitado: boolean
+    limite_credito: string
+    dias_credito: number
+  }
+  filtros: {
+    desde: string | null
+    hasta: string | null
+    solo_pendientes: boolean
+    vencidas: boolean
+  }
+  saldo_anterior: string
+  saldo_actual: string
+  total_facturas: number
+  total_recibos: number
+  total_cargos: string
+  total_abonos: string
+  monto_vencido: string
+  movimientos: MovimientoEstadoCuenta[]
+}
+
 const RANK: Record<AccessLevel, number> = {
   none: 0,
   view: 1,

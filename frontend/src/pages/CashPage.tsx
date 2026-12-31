@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useState } from "react"
 import type { FormEvent } from "react"
 
-import { ApiError, api } from "../api.ts"
+import { ApiError, api, fetchCuentasBancarias } from "../api.ts"
 import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
 import { useAuth } from "../auth/useAuth.ts"
 import { CajaChicaPanel } from "../components/CajaChicaPanel.tsx"
 import { ConciliacionBancariaPanel } from "../components/ConciliacionBancariaPanel.tsx"
+import { CuentasBancariasPanel } from "../components/CuentasBancariasPanel.tsx"
+import { EstadoCuentaClienteModal } from "../components/EstadoCuentaClienteModal.tsx"
+import { Modal } from "../components/Modal.tsx"
 import { VouchersBancosPanel } from "../components/VouchersBancosPanel.tsx"
-import { BANCOS_HONDURAS, TIPOS_PAGO_BANCO } from "../constants/bancos.ts"
+import { BANCOS_HONDURAS, TIPOS_PAGO_BANCO, nombreBanco } from "../constants/bancos.ts"
 import { formatMoneyBlur, sanitizeMoneyInput } from "../money.ts"
 import { SmartNumberInput } from "../components/SmartNumberInput.tsx"
+import type { CuentaBancaria, DesgloseMedios, IngresoPorCuenta } from "../types.ts"
 import {
   BillDenominationInputs,
   DENOMINACIONES,
@@ -58,6 +62,8 @@ type TurnoCaja = {
   efectivo_esperado: string
   efectivo_contado: string | null
   transferencias_verificadas: string
+  desglose_medios?: DesgloseMedios
+  ingresos_por_cuenta?: IngresoPorCuenta[]
   diferencia_efectivo: string
   usuario_cierre: string
   fecha_cierre: string | null
@@ -81,6 +87,8 @@ type CuentaCxC = {
   vencida: boolean
   dias_mora: number
   punto_nombre: string
+  cliente_id: number
+  cliente_codigo?: string
   cliente_nombre: string
   cliente_telefono: string
   total: string
@@ -109,6 +117,99 @@ function fmtDateTime(val: string | null | undefined) {
   return new Date(val).toLocaleString("es-HN", { dateStyle: "short", timeStyle: "short" })
 }
 
+function DesgloseMediosYCuentas({
+  desgloseMedios,
+  ingresosPorCuenta,
+  compact = false,
+}: {
+  desgloseMedios?: DesgloseMedios
+  ingresosPorCuenta?: IngresoPorCuenta[]
+  compact?: boolean
+}) {
+  if (!desgloseMedios && (!ingresosPorCuenta || ingresosPorCuenta.length === 0)) return null
+  const mediosList = [
+    { key: "efectivo", label: "Efectivo" },
+    { key: "transferencia", label: "Transferencias" },
+    { key: "deposito", label: "Depósitos" },
+    { key: "voucher", label: "Vouchers (POS)" },
+    { key: "cheque", label: "Cheques" },
+  ]
+  const cuentas = ingresosPorCuenta ?? []
+
+  return (
+    <div className="stack" style={{ marginTop: compact ? "0.65rem" : 0, gap: "0.65rem" }}>
+      {desgloseMedios ? (
+        <div>
+          <p className="perm-help" style={{ margin: "0 0 0.35rem", fontWeight: 700 }}>
+            Ingresos por medio de pago
+          </p>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))",
+              gap: "0.45rem",
+            }}
+          >
+            {mediosList.map((m) => (
+              <div
+                key={m.key}
+                style={{
+                  padding: "0.45rem 0.65rem",
+                  borderRadius: 8,
+                  border: "1px solid var(--line, #d5e0ef)",
+                  background: "#f8fafc",
+                }}
+              >
+                <div style={{ fontSize: "0.76rem", color: "#475569" }}>{m.label}</div>
+                <div style={{ fontWeight: 800, fontSize: "0.95rem", color: "#10284a" }}>
+                  {money(desgloseMedios[m.key] ?? 0)}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {cuentas.length > 0 ? (
+        <div>
+          <p className="perm-help" style={{ margin: "0 0 0.35rem", fontWeight: 700 }}>
+            Ingresos por cuenta bancaria del depósito
+          </p>
+          <div className="table-scroll">
+            <table className="table-compact">
+              <thead>
+                <tr>
+                  <th>Cuenta bancaria</th>
+                  <th>Banco / N° Cuenta</th>
+                  <th className="num">Pagos</th>
+                  <th className="num">Total ingresado</th>
+                </tr>
+              </thead>
+              <tbody>
+                {cuentas.map((c, idx) => (
+                  <tr key={`${c.cuenta_bancaria_id ?? "sin"}-${c.banco}-${idx}`}>
+                    <td>
+                      <strong>{c.nombre}</strong>
+                    </td>
+                    <td>
+                      {c.banco ? nombreBanco(c.banco) : "—"}
+                      {c.numero_cuenta ? <span className="code-mono"> · {c.numero_cuenta}</span> : null}
+                    </td>
+                    <td className="num">{c.cantidad_pagos}</td>
+                    <td className="num">
+                      <strong>{money(c.total)}</strong>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 export function CashPage() {
   const { user, can } = useAuth()
   const roleCode = user?.role?.code || ""
@@ -117,9 +218,12 @@ export function CashPage() {
   const canOperateCaja = can("caja.operar", "operate") || isAdminOrGerencia || roleCode === "facturacion"
   const isGerenciaOrContabilidad = isAdminOrGerencia || roleCode === "contador"
 
-  const [tab, setTab] = useState<"caja" | "cxc" | "caja_chica" | "conciliacion">("caja")
+  const [tab, setTab] = useState<"caja" | "cxc" | "caja_chica" | "conciliacion" | "cuentas_bancarias">("caja")
   const [caja, setCaja] = useState<CajaPayload | null>(null)
   const [cxc, setCxc] = useState<CxCPayload | null>(null)
+  const [cuentasBancarias, setCuentasBancarias] = useState<CuentaBancaria[]>([])
+  const [estadoCuentaTarget, setEstadoCuentaTarget] = useState<{ id: number; nombre: string } | null>(null)
+  const [desgloseTurnoTarget, setDesgloseTurnoTarget] = useState<TurnoCaja | null>(null)
   const [error, setError] = useState("")
   const [success, setSuccess] = useState("")
   const [saving, setSaving] = useState(false)
@@ -156,12 +260,32 @@ export function CashPage() {
   // Modal abono CxC
   const [abonoTarget, setAbonoTarget] = useState<CuentaCxC | null>(null)
   const [abonoBanco, setAbonoBanco] = useState("atlantida")
+  const [abonoCuentaBancariaId, setAbonoCuentaBancariaId] = useState("")
+  const [abonoNumeroCheque, setAbonoNumeroCheque] = useState("")
+  const [abonoBancoEmisorCheque, setAbonoBancoEmisorCheque] = useState("")
   const [abonoPagosExtra, setAbonoPagosExtra] = useState<
-    { forma: string; banco: string; monto: string; referencia: string }[]
+    {
+      forma: string
+      banco: string
+      cuenta_bancaria_id: string
+      numero_cheque: string
+      banco_emisor_cheque: string
+      monto: string
+      referencia: string
+    }[]
   >([])
   const [abonoMonto, setAbonoMonto] = useState("")
   const [abonoForma, setAbonoForma] = useState("efectivo")
   const [abonoRef, setAbonoRef] = useState("")
+
+  const loadCuentasBancarias = useCallback(async () => {
+    try {
+      const res = await fetchCuentasBancarias()
+      setCuentasBancarias(res.cuentas || [])
+    } catch {
+      setCuentasBancarias([])
+    }
+  }, [])
 
   const loadAll = useCallback(async () => {
     const [cRes, cxcRes] = await Promise.all([
@@ -179,7 +303,8 @@ export function CashPage() {
     void loadAll().catch((e: unknown) =>
       setError(e instanceof ApiError ? e.message : "No se pudo cargar Caja y Cuentas por Cobrar."),
     )
-  }, [loadAll])
+    void loadCuentasBancarias()
+  }, [loadAll, loadCuentasBancarias])
 
   async function onOpenCaja(e: FormEvent) {
     e.preventDefault()
@@ -390,13 +515,25 @@ export function CashPage() {
     setError("")
     setSuccess("")
     try {
-      const pagos: { forma: string; monto: string; referencia: string; banco?: string }[] = []
+      const pagos: {
+        forma: string
+        monto: string
+        referencia: string
+        banco?: string
+        cuenta_bancaria_id?: number
+        numero_cheque?: string
+        banco_emisor_cheque?: string
+      }[] = []
       if (Number(abonoMonto) > 0) {
         pagos.push({
           forma: abonoForma,
           monto: abonoMonto,
           referencia: abonoRef,
           banco: abonoForma === "efectivo" ? "" : abonoBanco,
+          cuenta_bancaria_id:
+            abonoForma !== "efectivo" && abonoCuentaBancariaId ? Number(abonoCuentaBancariaId) : undefined,
+          numero_cheque: abonoForma === "cheque" ? abonoNumeroCheque : undefined,
+          banco_emisor_cheque: abonoForma === "cheque" ? abonoBancoEmisorCheque : undefined,
         })
       }
       for (const p of abonoPagosExtra) {
@@ -406,6 +543,9 @@ export function CashPage() {
             monto: p.monto,
             referencia: p.referencia,
             banco: p.banco,
+            cuenta_bancaria_id: p.cuenta_bancaria_id ? Number(p.cuenta_bancaria_id) : undefined,
+            numero_cheque: p.forma === "cheque" ? p.numero_cheque : undefined,
+            banco_emisor_cheque: p.forma === "cheque" ? p.banco_emisor_cheque : undefined,
           })
         }
       }
@@ -419,6 +559,10 @@ export function CashPage() {
                 monto: abonoMonto,
                 referencia: abonoRef,
                 banco: abonoForma === "efectivo" ? "" : abonoBanco,
+                cuenta_bancaria_id:
+                  abonoForma !== "efectivo" && abonoCuentaBancariaId ? Number(abonoCuentaBancariaId) : undefined,
+                numero_cheque: abonoForma === "cheque" ? abonoNumeroCheque : undefined,
+                banco_emisor_cheque: abonoForma === "cheque" ? abonoBancoEmisorCheque : undefined,
               },
         ),
       })
@@ -426,6 +570,9 @@ export function CashPage() {
       setAbonoTarget(null)
       setAbonoMonto("")
       setAbonoRef("")
+      setAbonoCuentaBancariaId("")
+      setAbonoNumeroCheque("")
+      setAbonoBancoEmisorCheque("")
       setAbonoPagosExtra([])
       await loadAll()
     } catch (cause: unknown) {
@@ -542,6 +689,15 @@ export function CashPage() {
         >
           Conciliación Bancaria
         </button>
+        {isAdminOrGerencia ? (
+          <button
+            type="button"
+            className={tab === "cuentas_bancarias" ? "tab-btn tab-active" : "tab-btn"}
+            onClick={() => setTab("cuentas_bancarias")}
+          >
+            Cuentas Bancarias ({cuentasBancarias.length})
+          </button>
+        ) : null}
       </div>
 
       {tab === "caja" ? (
@@ -658,6 +814,12 @@ export function CashPage() {
                         <div className="bill-sub">Fraccionario</div>
                       </div>
                     </div>
+
+                    <DesgloseMediosYCuentas
+                      desgloseMedios={t.desglose_medios}
+                      ingresosPorCuenta={t.ingresos_por_cuenta}
+                      compact
+                    />
                   </div>
                 ))}
               </div>
@@ -751,9 +913,22 @@ export function CashPage() {
                                 >
                                   {t.mantener_abierto_siguiente_dia ? "Excepción: Mantener abierto" : "Mantener abierto mañana"}
                                 </button>
+                                <button
+                                  type="button"
+                                  className="button button-quiet button-sm"
+                                  onClick={() => setDesgloseTurnoTarget(t)}
+                                >
+                                  Desglose
+                                </button>
                               </div>
                             ) : (
-                              <span className="perm-help">Solo lectura</span>
+                              <button
+                                type="button"
+                                className="button button-quiet button-sm"
+                                onClick={() => setDesgloseTurnoTarget(t)}
+                              >
+                                Desglose
+                              </button>
                             )
                           ) : t.estado === "cierre_auto_pendiente" ? (
                             canOperateCaja || isGerenciaOrContabilidad ? (
@@ -769,13 +944,38 @@ export function CashPage() {
                                 >
                                   Conciliar / Arquear
                                 </button>
+                                <button
+                                  type="button"
+                                  className="button button-quiet button-sm"
+                                  onClick={() => setDesgloseTurnoTarget(t)}
+                                >
+                                  Desglose
+                                </button>
                                 <span className="perm-help">{fmtDateTime(t.fecha_cierre)}</span>
                               </div>
                             ) : (
-                              <span className="perm-help">{fmtDateTime(t.fecha_cierre)}</span>
+                              <div className="table-actions">
+                                <button
+                                  type="button"
+                                  className="button button-quiet button-sm"
+                                  onClick={() => setDesgloseTurnoTarget(t)}
+                                >
+                                  Desglose
+                                </button>
+                                <span className="perm-help">{fmtDateTime(t.fecha_cierre)}</span>
+                              </div>
                             )
                           ) : (
-                            <span className="perm-help">{fmtDateTime(t.fecha_cierre)}</span>
+                            <div className="table-actions">
+                              <button
+                                type="button"
+                                className="button button-quiet button-sm"
+                                onClick={() => setDesgloseTurnoTarget(t)}
+                              >
+                                Desglose
+                              </button>
+                              <span className="perm-help">{fmtDateTime(t.fecha_cierre)}</span>
+                            </div>
                           )}
                         </td>
                       </tr>
@@ -834,16 +1034,34 @@ export function CashPage() {
                         <strong>{money(c.saldo)}</strong>
                       </td>
                       <td>
-                        <button
-                          type="button"
-                          className="button"
-                          onClick={() => {
-                            setAbonoTarget(c)
-                            setAbonoMonto(c.saldo)
-                          }}
-                        >
-                          Cobrar abono
-                        </button>
+                        <div className="table-actions">
+                          <button
+                            type="button"
+                            className="button"
+                            onClick={() => {
+                              setAbonoTarget(c)
+                              setAbonoMonto(c.saldo)
+                              setAbonoForma("efectivo")
+                              setAbonoCuentaBancariaId("")
+                              setAbonoBanco("atlantida")
+                              setAbonoNumeroCheque("")
+                              setAbonoBancoEmisorCheque("")
+                              setAbonoRef("")
+                              setAbonoPagosExtra([])
+                            }}
+                          >
+                            Cobrar abono
+                          </button>
+                          <button
+                            type="button"
+                            className="button button-quiet"
+                            onClick={() =>
+                              setEstadoCuentaTarget({ id: c.cliente_id, nombre: c.cliente_nombre })
+                            }
+                          >
+                            Estado de cuenta
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -857,6 +1075,10 @@ export function CashPage() {
       {tab === "caja_chica" ? <CajaChicaPanel /> : null}
 
       {tab === "conciliacion" ? <ConciliacionBancariaPanel /> : null}
+
+      {tab === "cuentas_bancarias" && isAdminOrGerencia ? (
+        <CuentasBancariasPanel onChanged={() => void loadCuentasBancarias()} />
+      ) : null}
 
       {/* Modal bloqueante: Abrir turno de caja con desglose de billetes */}
       {showOpenModal && caja ? (
@@ -942,7 +1164,11 @@ export function CashPage() {
                   <p className="kpi-value">{money(closeTarget.transferencias_verificadas)}</p>
                 </div>
               </div>
-              <form className="stack" onSubmit={onCloseCaja} noValidate>
+              <DesgloseMediosYCuentas
+                desgloseMedios={closeTarget.desglose_medios}
+                ingresosPorCuenta={closeTarget.ingresos_por_cuenta}
+              />
+              <form className="stack" style={{ marginTop: "0.75rem" }} onSubmit={onCloseCaja} noValidate>
                 <BillDenominationInputs
                   label="Conteo físico de billetes al cierre"
                   value={desgloseCierre}
@@ -1202,7 +1428,18 @@ export function CashPage() {
                 </label>
                 <label>
                   Forma de cobro
-                  <select value={abonoForma} onChange={(e) => setAbonoForma(e.target.value)}>
+                  <select
+                    value={abonoForma}
+                    onChange={(e) => {
+                      const nextForma = e.target.value
+                      setAbonoForma(nextForma)
+                      if (nextForma === "efectivo") {
+                        setAbonoCuentaBancariaId("")
+                        setAbonoNumeroCheque("")
+                        setAbonoBancoEmisorCheque("")
+                      }
+                    }}
+                  >
                     <option value="efectivo">Efectivo</option>
                     {TIPOS_PAGO_BANCO.map((t) => (
                       <option key={t.code} value={t.code}>
@@ -1212,39 +1449,134 @@ export function CashPage() {
                   </select>
                 </label>
                 {abonoForma !== "efectivo" ? (
-                  <label>
-                    Banco
-                    <select value={abonoBanco} onChange={(e) => setAbonoBanco(e.target.value)}>
-                      {BANCOS_HONDURAS.map((b) => (
-                        <option key={b.code} value={b.code}>
-                          {b.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                  <>
+                    <label>
+                      Cuenta bancaria del depósito
+                      <select
+                        value={abonoCuentaBancariaId}
+                        onChange={(e) => {
+                          const cbId = e.target.value
+                          setAbonoCuentaBancariaId(cbId)
+                          const cb = cuentasBancarias.find((c) => String(c.id) === cbId)
+                          if (cb) setAbonoBanco(cb.banco)
+                        }}
+                      >
+                        <option value="">Otra / Solo banco</option>
+                        {cuentasBancarias.map((cb) => (
+                          <option key={cb.id} value={cb.id}>
+                            {cb.nombre} ({cb.banco_label} · {cb.numero_cuenta})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {!abonoCuentaBancariaId ? (
+                      <label>
+                        Banco
+                        <select value={abonoBanco} onChange={(e) => setAbonoBanco(e.target.value)}>
+                          {BANCOS_HONDURAS.map((b) => (
+                            <option key={b.code} value={b.code}>
+                              {b.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    ) : null}
+                  </>
+                ) : null}
+                {abonoForma === "cheque" ? (
+                  <div className="filter-grid">
+                    <label>
+                      Número de cheque
+                      <input
+                        value={abonoNumeroCheque}
+                        onChange={(e) => setAbonoNumeroCheque(e.target.value)}
+                        placeholder="Ej. CHQ-00123"
+                      />
+                    </label>
+                    <label>
+                      Banco emisor
+                      <input
+                        value={abonoBancoEmisorCheque}
+                        onChange={(e) => setAbonoBancoEmisorCheque(e.target.value)}
+                        placeholder="Ej. Banco Ficohsa"
+                      />
+                    </label>
+                  </div>
                 ) : null}
                 <label>
                   Referencia (opcional)
                   <input value={abonoRef} onChange={(e) => setAbonoRef(e.target.value)} placeholder="# Comprobante" />
                 </label>
                 <div style={{ border: "1px solid var(--border, #e5e7eb)", borderRadius: 8, padding: "0.6rem" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.4rem" }}>
-                    <strong style={{ fontSize: "0.85rem" }}>Desglose adicional (Vouchers / Transferencias)</strong>
-                    <button
-                      type="button"
-                      className="button button-quiet"
-                      onClick={() =>
-                        setAbonoPagosExtra([
-                          ...abonoPagosExtra,
-                          { forma: "voucher", banco: "atlantida", monto: "", referencia: "" },
-                        ])
-                      }
-                    >
-                      + Agregar banco
-                    </button>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      marginBottom: "0.4rem",
+                      gap: "0.4rem",
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <strong style={{ fontSize: "0.85rem" }}>
+                      Desglose adicional (Vouchers / Transferencias / Cheques)
+                    </strong>
+                    <div style={{ display: "flex", gap: "0.35rem" }}>
+                      <button
+                        type="button"
+                        className="button button-quiet"
+                        onClick={() => {
+                          const firstCb = cuentasBancarias[0]
+                          setAbonoPagosExtra([
+                            ...abonoPagosExtra,
+                            {
+                              forma: "voucher",
+                              banco: firstCb ? firstCb.banco : "atlantida",
+                              cuenta_bancaria_id: firstCb ? String(firstCb.id) : "",
+                              numero_cheque: "",
+                              banco_emisor_cheque: "",
+                              monto: "",
+                              referencia: "",
+                            },
+                          ])
+                        }}
+                      >
+                        + Agregar banco
+                      </button>
+                      <button
+                        type="button"
+                        className="button button-quiet"
+                        onClick={() => {
+                          const firstCb = cuentasBancarias[0]
+                          setAbonoPagosExtra([
+                            ...abonoPagosExtra,
+                            {
+                              forma: "cheque",
+                              banco: firstCb ? firstCb.banco : "atlantida",
+                              cuenta_bancaria_id: firstCb ? String(firstCb.id) : "",
+                              numero_cheque: "",
+                              banco_emisor_cheque: "",
+                              monto: "",
+                              referencia: "",
+                            },
+                          ])
+                        }}
+                      >
+                        + Agregar cheque
+                      </button>
+                    </div>
                   </div>
                   {abonoPagosExtra.map((p, idx) => (
-                    <div key={idx} className="filter-grid" style={{ marginBottom: "0.4rem", alignItems: "end" }}>
+                    <div
+                      key={idx}
+                      className="filter-grid"
+                      style={{
+                        marginBottom: "0.45rem",
+                        paddingTop: idx > 0 ? "0.45rem" : 0,
+                        borderTop: idx > 0 ? "1px dashed #e2e8f0" : undefined,
+                        alignItems: "end",
+                      }}
+                    >
                       <label>
                         Tipo
                         <select
@@ -1263,22 +1595,76 @@ export function CashPage() {
                         </select>
                       </label>
                       <label>
-                        Banco
+                        Cuenta bancaria del depósito
                         <select
-                          value={p.banco}
+                          value={p.cuenta_bancaria_id}
                           onChange={(e) => {
+                            const cbId = e.target.value
+                            const cb = cuentasBancarias.find((c) => String(c.id) === cbId)
                             const next = [...abonoPagosExtra]
-                            next[idx] = { ...p, banco: e.target.value }
+                            next[idx] = {
+                              ...p,
+                              cuenta_bancaria_id: cbId,
+                              banco: cb ? cb.banco : p.banco,
+                            }
                             setAbonoPagosExtra(next)
                           }}
                         >
-                          {BANCOS_HONDURAS.map((b) => (
-                            <option key={b.code} value={b.code}>
-                              {b.label}
+                          <option value="">Otra / Solo banco</option>
+                          {cuentasBancarias.map((cb) => (
+                            <option key={cb.id} value={cb.id}>
+                              {cb.nombre} ({cb.banco_label} · {cb.numero_cuenta})
                             </option>
                           ))}
                         </select>
                       </label>
+                      {!p.cuenta_bancaria_id ? (
+                        <label>
+                          Banco
+                          <select
+                            value={p.banco}
+                            onChange={(e) => {
+                              const next = [...abonoPagosExtra]
+                              next[idx] = { ...p, banco: e.target.value }
+                              setAbonoPagosExtra(next)
+                            }}
+                          >
+                            {BANCOS_HONDURAS.map((b) => (
+                              <option key={b.code} value={b.code}>
+                                {b.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      ) : null}
+                      {p.forma === "cheque" ? (
+                        <>
+                          <label>
+                            Número de cheque
+                            <input
+                              placeholder="Ej. CHQ-00123"
+                              value={p.numero_cheque}
+                              onChange={(e) => {
+                                const next = [...abonoPagosExtra]
+                                next[idx] = { ...p, numero_cheque: e.target.value }
+                                setAbonoPagosExtra(next)
+                              }}
+                            />
+                          </label>
+                          <label>
+                            Banco emisor
+                            <input
+                              placeholder="Ej. Banco Ficohsa"
+                              value={p.banco_emisor_cheque}
+                              onChange={(e) => {
+                                const next = [...abonoPagosExtra]
+                                next[idx] = { ...p, banco_emisor_cheque: e.target.value }
+                                setAbonoPagosExtra(next)
+                              }}
+                            />
+                          </label>
+                        </>
+                      ) : null}
                       <label>
                         Monto (L)
                         <input
@@ -1327,6 +1713,47 @@ export function CashPage() {
           </div>
         </div>
       ) : null}
+
+      <EstadoCuentaClienteModal
+        open={Boolean(estadoCuentaTarget)}
+        clienteId={estadoCuentaTarget?.id ?? null}
+        clienteNombreFallback={estadoCuentaTarget?.nombre}
+        onClose={() => setEstadoCuentaTarget(null)}
+      />
+
+      <Modal
+        open={Boolean(desgloseTurnoTarget)}
+        onClose={() => setDesgloseTurnoTarget(null)}
+        title={
+          desgloseTurnoTarget
+            ? `Desglose de ingresos · ${desgloseTurnoTarget.punto_nombre} (${fmtDateTime(desgloseTurnoTarget.fecha_apertura)})`
+            : "Desglose de turno"
+        }
+        maxWidthClass="max-w-2xl"
+      >
+        {desgloseTurnoTarget ? (
+          <div className="stack">
+            <div className="kpi-strip" style={{ margin: 0 }}>
+              <div className="kpi-box">
+                <p className="kpi-label">Fondo inicial</p>
+                <p className="kpi-value">{money(desgloseTurnoTarget.monto_inicial)}</p>
+              </div>
+              <div className="kpi-box">
+                <p className="kpi-label">Efectivo esperado</p>
+                <p className="kpi-value">{money(desgloseTurnoTarget.efectivo_esperado)}</p>
+              </div>
+              <div className="kpi-box kpi-gold">
+                <p className="kpi-label">Diferencia</p>
+                <p className="kpi-value">{money(desgloseTurnoTarget.diferencia_efectivo)}</p>
+              </div>
+            </div>
+            <DesgloseMediosYCuentas
+              desgloseMedios={desgloseTurnoTarget.desglose_medios}
+              ingresosPorCuenta={desgloseTurnoTarget.ingresos_por_cuenta}
+            />
+          </div>
+        ) : null}
+      </Modal>
     </div>
   )
 }

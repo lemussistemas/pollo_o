@@ -1,4 +1,7 @@
 import type {
+  CuentaBancaria,
+  CuentasBancariasListResponse,
+  EstadoCuentaClienteResponse,
   LoginResponse,
   ProductoCodigoBarra,
   ReglaCodigoPesoVariable,
@@ -1316,4 +1319,59 @@ export function eliminarReglaPesoProducto(productoId: number, reglaId: number) {
   return api<void>(`/api/productos/${productoId}/reglas-peso/${reglaId}/`, {
     method: "DELETE",
   })
+}
+
+export type CuentaBancariaPayload = {
+  nombre: string
+  banco: string
+  numero_cuenta: string
+  moneda?: string
+  cuenta_contable_id?: number | null
+  activa?: boolean
+}
+
+export function fetchCuentasBancarias(params?: { todas?: boolean }) {
+  const qs = params?.todas ? "?todas=true" : ""
+  return api<CuentasBancariasListResponse>(`/api/cuentas-bancarias/${qs}`)
+}
+
+export function crearCuentaBancaria(payload: CuentaBancariaPayload) {
+  return api<CuentaBancaria>("/api/cuentas-bancarias/", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  })
+}
+
+export function actualizarCuentaBancaria(id: number, payload: Partial<CuentaBancariaPayload>) {
+  return api<CuentaBancaria>(`/api/cuentas-bancarias/${id}/`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  })
+}
+
+export function eliminarCuentaBancaria(id: number) {
+  return api<{ action: "deleted" | "deactivated"; detail: string; cuenta?: CuentaBancaria }>(
+    `/api/cuentas-bancarias/${id}/`,
+    {
+      method: "DELETE",
+    },
+  )
+}
+
+export function fetchEstadoCuentaCliente(
+  clienteId: number,
+  params?: {
+    desde?: string
+    hasta?: string
+    solo_pendientes?: boolean
+    vencidas?: boolean
+  },
+) {
+  const sp = new URLSearchParams()
+  if (params?.desde) sp.set("desde", params.desde)
+  if (params?.hasta) sp.set("hasta", params.hasta)
+  if (params?.solo_pendientes) sp.set("solo_pendientes", "true")
+  if (params?.vencidas) sp.set("vencidas", "true")
+  const qs = sp.toString()
+  return api<EstadoCuentaClienteResponse>(`/api/clientes/${clienteId}/estado-cuenta/${qs ? `?${qs}` : ""}`)
 }

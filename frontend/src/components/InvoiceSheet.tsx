@@ -1,10 +1,22 @@
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import type { FormEvent } from "react"
 
-import { DEFAULT_EMISOR_FISCAL_SAR, type EmisorFiscalSAR } from "../api.ts"
+import { DEFAULT_EMISOR_FISCAL_SAR, fetchCuentasBancarias, type EmisorFiscalSAR } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
+import { BANCOS_HONDURAS, TIPOS_PAGO_BANCO, nombreBanco } from "../constants/bancos.ts"
 import { numeroALetrasLempiras } from "../money.ts"
+import type { CuentaBancaria } from "../types.ts"
 import { AnularCompensarModal, type AnularCompensarPayload } from "./AnularCompensarModal.tsx"
+
+export type AbonoPayload = {
+  forma: string
+  monto: string
+  referencia: string
+  banco?: string
+  cuenta_bancaria_id?: number | null
+  numero_cheque?: string
+  banco_emisor_cheque?: string
+}
 
 export type Documento = {
   id: number
@@ -77,7 +89,19 @@ export type Documento = {
     impuesto_monto?: string
     importe: string
   }[]
-  pagos: { id: number; forma: string; monto: string; referencia: string; creado_en: string }[]
+  pagos: {
+    id: number
+    forma: string
+    banco?: string
+    cuenta_bancaria_id?: number | null
+    cuenta_bancaria_nombre?: string
+    numero_recibo?: string
+    numero_cheque?: string
+    banco_emisor_cheque?: string
+    monto: string
+    referencia: string
+    creado_en: string
+  }[]
   notas: {
     id: number
     codigo: string
@@ -91,6 +115,9 @@ export type Documento = {
 const FORMAS: Record<string, string> = {
   efectivo: "EFECTIVO",
   transferencia: "TRANSFERENCIA",
+  deposito: "DEPÓSITO",
+  voucher: "VOUCHER (POS)",
+  cheque: "CHEQUE",
   mixto: "MIXTO",
   credito: "CRÉDITO",
 }
@@ -138,6 +165,7 @@ export function InvoiceSheet({
   factura,
   empresa,
   emisor,
+  cuentasBancarias: cuentasProp,
   canAct,
   onAnular,
   onAbono,
@@ -146,15 +174,21 @@ export function InvoiceSheet({
   factura: Documento
   empresa: string
   emisor?: EmisorFiscalSAR | null
+  cuentasBancarias?: CuentaBancaria[]
   canAct: boolean
   onAnular: (id: number, payload: AnularCompensarPayload) => Promise<void>
-  onAbono: (id: number, forma: string, monto: string, referencia: string) => Promise<void>
+  onAbono: (id: number, payload: AbonoPayload) => Promise<void>
   onNota: (id: number, motivo: string, lineas: { factura_linea_id: number; cantidad: string }[]) => Promise<void>
 }) {
   const { user } = useAuth()
   const [showAnularModal, setShowAnularModal] = useState(false)
   const [anularBusy, setAnularBusy] = useState(false)
+  const [cuentasLocal, setCuentasLocal] = useState<CuentaBancaria[]>([])
   const [forma, setForma] = useState("efectivo")
+  const [cuentaBancariaId, setCuentaBancariaId] = useState("")
+  const [banco, setBanco] = useState<string>(BANCOS_HONDURAS[0].code)
+  const [numeroCheque, setNumeroCheque] = useState("")
+  const [bancoEmisorCheque, setBancoEmisorCheque] = useState("")
   const [monto, setMonto] = useState("")
   const [referencia, setReferencia] = useState("")
   const [notaMotivo, setNotaMotivo] = useState("")
@@ -167,6 +201,20 @@ export function InvoiceSheet({
   const canAnular =
     factura.estado === "vigente" && (roleCode === "admin" || roleCode === "gerencia" || roleCode === "contador")
   const saldo = Number(factura.saldo)
+  const cuentasBancarias = cuentasProp ?? cuentasLocal
+
+  useEffect(() => {
+    if (cuentasProp !== undefined || !abierta || saldo <= 0) return
+    let active = true
+    void fetchCuentasBancarias()
+      .then((res) => {
+        if (active) setCuentasLocal(res.cuentas || [])
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [cuentasProp, abierta, saldo])
 
   const esFiscal = Boolean(factura.lleva_cai || (factura.cai && factura.serie && factura.numero))
   const tituloDocumento = esFiscal ? "FACTURA DE VENTA" : "COMPROBANTE INTERNO"
@@ -232,9 +280,21 @@ export function InvoiceSheet({
 
   function abonar(event: FormEvent) {
     event.preventDefault()
-    void onAbono(factura.id, forma, monto, referencia).then(() => {
+    const payload: AbonoPayload = {
+      forma,
+      monto,
+      referencia,
+      banco: forma === "efectivo" ? "" : banco,
+      cuenta_bancaria_id: forma !== "efectivo" && cuentaBancariaId ? Number(cuentaBancariaId) : null,
+      numero_cheque: forma === "cheque" ? numeroCheque : "",
+      banco_emisor_cheque: forma === "cheque" ? bancoEmisorCheque : "",
+    }
+    void onAbono(factura.id, payload).then(() => {
       setMonto("")
       setReferencia("")
+      setNumeroCheque("")
+      setBancoEmisorCheque("")
+      setCuentaBancariaId("")
     })
   }
 
@@ -438,12 +498,21 @@ export function InvoiceSheet({
           <div>
             <strong>FORMA DE PAGO:</strong> {formaPagoTexto}
           </div>
-          {(factura.pagos ?? []).map((pago) => (
-            <div key={pago.id}>
-              {FORMAS[pago.forma] ?? pago.forma.toUpperCase()}: L {num2(pago.monto)}
-              {pago.referencia ? ` (${pago.referencia})` : ""}
-            </div>
-          ))}
+          {(factura.pagos ?? []).map((pago) => {
+            const cuentaOBanco = pago.cuenta_bancaria_nombre || (pago.banco ? nombreBanco(pago.banco) : "")
+            const chequeTxt = pago.numero_cheque
+              ? ` · Chq #${pago.numero_cheque}${pago.banco_emisor_cheque ? ` (${pago.banco_emisor_cheque})` : ""}`
+              : ""
+            return (
+              <div key={pago.id}>
+                {FORMAS[pago.forma] ?? pago.forma.toUpperCase()}: L {num2(pago.monto)}
+                {pago.numero_recibo ? ` · ${pago.numero_recibo}` : ""}
+                {cuentaOBanco ? ` · ${cuentaOBanco}` : ""}
+                {chequeTxt}
+                {pago.referencia ? ` (${pago.referencia})` : ""}
+              </div>
+            )
+          })}
         </div>
 
         <div className="sar-ticket-sep" />
@@ -488,6 +557,55 @@ export function InvoiceSheet({
 
       {/* Información operativa adicional fuera del ticket (oculta en impresión) */}
       <div className="no-print" style={{ marginTop: "0.75rem" }}>
+        {(factura.pagos ?? []).length > 0 ? (
+          <div
+            style={{
+              border: "1px solid var(--line, #d5e0ef)",
+              borderRadius: 8,
+              padding: "0.6rem 0.75rem",
+              marginBottom: "0.65rem",
+              background: "#f8fafc",
+            }}
+          >
+            <strong style={{ fontSize: "0.86rem", display: "block", marginBottom: "0.35rem" }}>
+              Detalle de pagos y recibos ({factura.pagos.length})
+            </strong>
+            <div style={{ display: "grid", gap: "0.25rem", fontSize: "0.84rem" }}>
+              {(factura.pagos ?? []).map((pago) => {
+                const cuentaOBanco = pago.cuenta_bancaria_nombre || (pago.banco ? nombreBanco(pago.banco) : "")
+                return (
+                  <div
+                    key={pago.id}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      gap: "0.5rem",
+                      flexWrap: "wrap",
+                      borderBottom: "1px dashed #e2e8f0",
+                      paddingBottom: "0.2rem",
+                    }}
+                  >
+                    <span>
+                      <strong>{FORMAS[pago.forma] ?? pago.forma.toUpperCase()}</strong>
+                      {pago.numero_recibo ? (
+                        <span className="code-mono" style={{ marginLeft: "0.4rem" }}>
+                          {pago.numero_recibo}
+                        </span>
+                      ) : null}
+                      {cuentaOBanco ? ` · ${cuentaOBanco}` : ""}
+                      {pago.numero_cheque
+                        ? ` · Chq #${pago.numero_cheque}${pago.banco_emisor_cheque ? ` (${pago.banco_emisor_cheque})` : ""}`
+                        : ""}
+                      {pago.referencia ? ` · Ref: ${pago.referencia}` : ""}
+                    </span>
+                    <strong>{lempiras(pago.monto)}</strong>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        ) : null}
+
         {(factura.notas ?? []).map((nota) => (
           <p key={nota.id} className="perm-help" style={{ marginTop: "0.35rem" }}>
             Nota de crédito {nota.codigo} · {fecha(nota.fecha)} · {nota.motivo} · {lempiras(nota.total)}
@@ -505,11 +623,81 @@ export function InvoiceSheet({
             <h3>Abono (Saldo: {lempiras(factura.saldo)})</h3>
             <label>
               Forma
-              <select value={forma} onChange={(event) => setForma(event.target.value)}>
+              <select
+                value={forma}
+                onChange={(event) => {
+                  const nextForma = event.target.value
+                  setForma(nextForma)
+                  if (nextForma === "efectivo") {
+                    setCuentaBancariaId("")
+                    setNumeroCheque("")
+                    setBancoEmisorCheque("")
+                  }
+                }}
+              >
                 <option value="efectivo">Efectivo</option>
-                <option value="transferencia">Transferencia</option>
+                {TIPOS_PAGO_BANCO.map((t) => (
+                  <option key={t.code} value={t.code}>
+                    {t.label}
+                  </option>
+                ))}
               </select>
             </label>
+            {forma !== "efectivo" ? (
+              <>
+                <label>
+                  Cuenta bancaria del depósito
+                  <select
+                    value={cuentaBancariaId}
+                    onChange={(event) => {
+                      const cbId = event.target.value
+                      setCuentaBancariaId(cbId)
+                      const cb = cuentasBancarias.find((c) => String(c.id) === cbId)
+                      if (cb) setBanco(cb.banco)
+                    }}
+                  >
+                    <option value="">Otra / Solo banco</option>
+                    {cuentasBancarias.map((cb) => (
+                      <option key={cb.id} value={cb.id}>
+                        {cb.nombre} ({cb.banco_label} · {cb.numero_cuenta})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {!cuentaBancariaId ? (
+                  <label>
+                    Banco
+                    <select value={banco} onChange={(event) => setBanco(event.target.value)}>
+                      {BANCOS_HONDURAS.map((b) => (
+                        <option key={b.code} value={b.code}>
+                          {b.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : null}
+              </>
+            ) : null}
+            {forma === "cheque" ? (
+              <>
+                <label>
+                  Número de cheque
+                  <input
+                    value={numeroCheque}
+                    onChange={(event) => setNumeroCheque(event.target.value)}
+                    placeholder="Ej. CHQ-00123"
+                  />
+                </label>
+                <label>
+                  Banco emisor
+                  <input
+                    value={bancoEmisorCheque}
+                    onChange={(event) => setBancoEmisorCheque(event.target.value)}
+                    placeholder="Ej. Banco Ficohsa"
+                  />
+                </label>
+              </>
+            ) : null}
             <label>
               Monto
               <input

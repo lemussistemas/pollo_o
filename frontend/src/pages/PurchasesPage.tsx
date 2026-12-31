@@ -1977,7 +1977,6 @@ export function PurchasesPage() {
                         {t.label}
                       </option>
                     ))}
-                    <option value="cheque">Cheque</option>
                   </select>
                 </label>
                 {abonoForma !== "efectivo" ? (

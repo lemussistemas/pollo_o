@@ -7,6 +7,7 @@ import { useAuth } from "../auth/useAuth.ts"
 import { ErrorAlert } from "../components/ErrorAlert.tsx"
 import type { ErrorAlertValue } from "../components/ErrorAlert.tsx"
 import { Modal } from "../components/Modal.tsx"
+import { EstadoCuentaClienteModal } from "../components/EstadoCuentaClienteModal.tsx"
 import { ClientesMap } from "../components/ClientesMap.tsx"
 import { PreciosEspecialesPanel } from "../components/PreciosEspecialesPanel.tsx"
 import { SearchableSelect } from "../components/SearchableSelect.tsx"
@@ -150,6 +151,7 @@ export function ClientsPage() {
   const [warning, setWarning] = useState("")
   const [success, setSuccess] = useState("")
   const [saving, setSaving] = useState(false)
+  const [estadoCuentaCliente, setEstadoCuentaCliente] = useState<{ id: number; nombre: string } | null>(null)
 
   const loadOpciones = useCallback(async () => {
     const data = await api<ClienteOpciones>("/api/clientes/opciones/")
@@ -1488,6 +1490,13 @@ export function ClientsPage() {
                       </td>
                       <td>
                         <div className="actions">
+                          <button
+                            type="button"
+                            className="button button-quiet"
+                            onClick={() => setEstadoCuentaCliente({ id: c.id, nombre: c.nombre })}
+                          >
+                            Estado de cuenta
+                          </button>
                           {canManage ? (
                             <button type="button" className="button button-quiet" onClick={() => openEditClient(c)}>
                               Editar
@@ -1682,6 +1691,13 @@ export function ClientsPage() {
 
       {tab === "precios_especiales" ? <PreciosEspecialesPanel /> : null}
       {tab === "mapa" ? <ClientesMap opciones={opciones} /> : null}
+
+      <EstadoCuentaClienteModal
+        open={Boolean(estadoCuentaCliente)}
+        clienteId={estadoCuentaCliente?.id ?? null}
+        clienteNombreFallback={estadoCuentaCliente?.nombre}
+        onClose={() => setEstadoCuentaCliente(null)}
+      />
     </div>
   )
 }

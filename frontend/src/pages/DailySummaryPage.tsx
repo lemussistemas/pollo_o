@@ -4,10 +4,12 @@ import { Link, Navigate } from "react-router-dom"
 import { ApiError, api, downloadAuthorized } from "../api.ts"
 import { useAuth } from "../auth/useAuth.ts"
 import { DENOMINACIONES, type DesgloseBilletes } from "../components/BillDenominationInputs.tsx"
+import { nombreBanco } from "../constants/bancos.ts"
 import { getLocalDateISO } from "../date.ts"
 import { ExportBar } from "../components/ExportBar.tsx"
 import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
 import { downloadExcel, downloadPdf, type Hoja } from "../export.ts"
+import type { DesgloseMedios, IngresoPorCuenta } from "../types.ts"
 
 type InventarioUbicacion = {
   ubicacion_id: number
@@ -98,6 +100,8 @@ type CierreDiaPayload = {
   }
   finanzas_cajas: {
     denominaciones: string[]
+    ingresos_por_medio?: DesgloseMedios
+    ingresos_por_cuenta_bancaria?: IngresoPorCuenta[]
     totales: {
       efectivo_inicial: string
       ventas_contado: string
@@ -326,6 +330,20 @@ export function DailySummaryPage() {
             p.efectivo_contado !== null ? Number(p.efectivo_contado) : null,
             Number(p.diferencia),
             resumenBilletesTexto(p.desglose_final),
+          ]),
+        ],
+      },
+      {
+        nombre: "Ingresos por Cuenta",
+        columnasMonto: [3],
+        filas: [
+          ["Cuenta bancaria", "Banco", "Número de cuenta", "Total ingresado (L)", "Cantidad de pagos"],
+          ...(fin.ingresos_por_cuenta_bancaria ?? []).map((c) => [
+            c.nombre,
+            c.banco ? nombreBanco(c.banco) : "—",
+            c.numero_cuenta || "—",
+            Number(c.total),
+            c.cantidad_pagos,
           ]),
         ],
       },
@@ -732,6 +750,105 @@ export function DailySummaryPage() {
               <div className="kpi-box kpi-gold">
                 <p className="kpi-label">Efectivo final / esperado</p>
                 <p className="kpi-value">{money(fin.totales.efectivo_esperado)}</p>
+              </div>
+            </div>
+
+            {fin.ingresos_por_medio ? (
+              <div style={{ marginBottom: "0.9rem" }}>
+                <p className="perm-help" style={{ margin: "0 0 0.35rem", fontWeight: 700 }}>
+                  Resumen consolidado de ingresos por medio de pago
+                </p>
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))",
+                    gap: "0.55rem",
+                  }}
+                >
+                  {[
+                    { key: "efectivo", label: "Efectivo" },
+                    { key: "transferencia", label: "Transferencias" },
+                    { key: "deposito", label: "Depósitos" },
+                    { key: "voucher", label: "Vouchers (POS)" },
+                    { key: "cheque", label: "Cheques" },
+                  ].map((m) => (
+                    <div
+                      key={m.key}
+                      style={{
+                        padding: "0.55rem 0.75rem",
+                        borderRadius: 8,
+                        border: "1px solid var(--line, #d5e0ef)",
+                        background: "#f8fafc",
+                      }}
+                    >
+                      <div style={{ fontSize: "0.78rem", color: "#475569" }}>{m.label}</div>
+                      <div style={{ fontWeight: 800, fontSize: "1.02rem", color: "#10284a" }}>
+                        {money(fin.ingresos_por_medio?.[m.key] ?? 0)}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            <div style={{ marginBottom: "1rem" }}>
+              <p className="perm-help" style={{ margin: "0 0 0.35rem", fontWeight: 700 }}>
+                Ingresos consolidados por cuenta bancaria del depósito
+              </p>
+              <div className="table-scroll">
+                <table className="table-compact">
+                  <thead>
+                    <tr>
+                      <th>Cuenta bancaria</th>
+                      <th>Banco</th>
+                      <th>Número de cuenta</th>
+                      <th className="num">Pagos</th>
+                      <th className="num">Total ingresado</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(fin.ingresos_por_cuenta_bancaria ?? []).length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="muted">
+                          No se registraron ingresos bancarios, vouchers ni cheques en esta fecha.
+                        </td>
+                      </tr>
+                    ) : (
+                      <>
+                        {(fin.ingresos_por_cuenta_bancaria ?? []).map((cb, idx) => (
+                          <tr key={`${cb.cuenta_bancaria_id ?? "sin"}-${cb.banco}-${idx}`}>
+                            <td>
+                              <strong>{cb.nombre}</strong>
+                            </td>
+                            <td>{cb.banco ? nombreBanco(cb.banco) : "—"}</td>
+                            <td className="code-mono">{cb.numero_cuenta || "—"}</td>
+                            <td className="num">{cb.cantidad_pagos}</td>
+                            <td className="num">
+                              <strong>{money(cb.total)}</strong>
+                            </td>
+                          </tr>
+                        ))}
+                        <tr className="row-total">
+                          <td colSpan={3}>TOTAL INGRESOS NO EFECTIVO</td>
+                          <td className="num">
+                            {(fin.ingresos_por_cuenta_bancaria ?? []).reduce(
+                              (acc, c) => acc + c.cantidad_pagos,
+                              0,
+                            )}
+                          </td>
+                          <td className="num">
+                            {money(
+                              (fin.ingresos_por_cuenta_bancaria ?? []).reduce(
+                                (acc, c) => acc + Number(c.total || 0),
+                                0,
+                              ),
+                            )}
+                          </td>
+                        </tr>
+                      </>
+                    )}
+                  </tbody>
+                </table>
               </div>
             </div>
 

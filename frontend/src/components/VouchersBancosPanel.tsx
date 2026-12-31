@@ -13,6 +13,10 @@ type VoucherItem = {
   proveedor_nombre?: string
   tipo: string
   banco: string
+  cuenta_bancaria_nombre?: string
+  numero_recibo?: string
+  numero_cheque?: string
+  banco_emisor_cheque?: string
   referencia: string
   monto: string
   estado_conciliacion: "pendiente" | "conciliado" | "observado"
@@ -152,8 +156,23 @@ export function VouchersBancosPanel({ mode, title }: Props) {
                       {mode === "clientes" ? item.cliente_nombre : item.proveedor_nombre}
                     </div>
                   </td>
-                  <td>{nombreTipoPago(item.tipo)}</td>
-                  <td>{nombreBanco(item.banco)}</td>
+                  <td>
+                    <div>{nombreTipoPago(item.tipo)}</div>
+                    {item.numero_recibo ? (
+                      <div className="code-mono" style={{ fontSize: "0.78rem" }}>
+                        {item.numero_recibo}
+                      </div>
+                    ) : null}
+                  </td>
+                  <td>
+                    <div>{item.cuenta_bancaria_nombre || nombreBanco(item.banco)}</div>
+                    {item.numero_cheque ? (
+                      <div className="muted" style={{ fontSize: "0.78rem" }}>
+                        Chq #{item.numero_cheque}
+                        {item.banco_emisor_cheque ? ` (${item.banco_emisor_cheque})` : ""}
+                      </div>
+                    ) : null}
+                  </td>
                   <td>{item.referencia || "—"}</td>
                   <td>L {Number(item.monto).toFixed(2)}</td>
                   <td>

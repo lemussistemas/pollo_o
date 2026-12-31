@@ -3098,6 +3098,75 @@ select {
     font-size: 10.5px !important;
     line-height: 1.25 !important;
   }
+
+  @page statement {
+    size: letter;
+    margin: 12mm;
+  }
+
+  body.printing-statement {
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  body.printing-statement * {
+    visibility: hidden;
+  }
+
+  body.printing-statement .no-print {
+    display: none !important;
+  }
+
+  body.printing-statement .sidebar,
+  body.printing-statement nav {
+    display: none !important;
+  }
+
+  body.printing-statement .modal-backdrop {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    padding: 0 !important;
+    background: transparent !important;
+  }
+
+  body.printing-statement .modal-card {
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    overflow: visible !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+  }
+
+  body.printing-statement #estado-cuenta-printable,
+  body.printing-statement #estado-cuenta-printable * {
+    visibility: visible !important;
+  }
+
+  body.printing-statement #estado-cuenta-printable {
+    page: statement;
+  }
+
+  body.printing-statement #estado-cuenta-printable .no-print {
+    display: none !important;
+    visibility: hidden !important;
+  }
+
+  body.printing-statement #estado-cuenta-printable .statement-print-head {
+    display: block !important;
+    border-bottom: 2px solid #10284a;
+    padding-bottom: 8px;
+    margin-bottom: 10px;
+  }
+
+  body.printing-statement #estado-cuenta-printable .table-scroll {
+    max-height: none !important;
+    overflow: visible !important;
+  }
 }
 
 /* SearchableSelect (sin dependencia de Tailwind) */

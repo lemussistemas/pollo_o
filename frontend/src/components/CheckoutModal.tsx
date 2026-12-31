@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react"
 import type { FormEvent } from "react"
 
-import { formatMoneyBlur, sanitizeMoneyInput } from "../money.ts"
 import { BANCOS_HONDURAS, TIPOS_PAGO_BANCO } from "../constants/bancos.ts"
+import { formatMoneyBlur, sanitizeMoneyInput } from "../money.ts"
+import type { CuentaBancaria } from "../types.ts"
 import {
   DENOMINACIONES,
   emptyDesglose,
@@ -12,6 +13,16 @@ import {
 } from "./BillDenominationInputs.tsx"
 
 const QUICK_BILLS = ["500", "200", "100", "50", "20"] as const
+
+export type VoucherExtraRow = {
+  forma: string
+  banco: string
+  cuenta_bancaria_id: string
+  numero_cheque: string
+  banco_emisor_cheque: string
+  monto: string
+  referencia: string
+}
 
 type CajaAbierta = {
   id: number
@@ -46,9 +57,12 @@ type Props = {
   transferencia: string
   setTransferencia: (v: string) => void
   refTransferencia: string
-  vouchersExtra?: { forma: string; banco: string; monto: string; referencia: string }[]
-  setVouchersExtra?: (rows: { forma: string; banco: string; monto: string; referencia: string }[]) => void
   setRefTransferencia: (v: string) => void
+  cuentasBancarias?: CuentaBancaria[]
+  cuentaBancariaTransferId?: string
+  setCuentaBancariaTransferId?: (v: string) => void
+  vouchersExtra?: VoucherExtraRow[]
+  setVouchersExtra?: (rows: VoucherExtraRow[]) => void
   onPagoExacto: () => void
   cajaAbierta: CajaAbierta | null
   desgloseEntrada: DesgloseBilletes
@@ -102,6 +116,19 @@ export function formatResumenGaveta(d: DesgloseBilletes): string {
   return partes.length > 0 ? partes.join(", ") : "Sin billetes asignados"
 }
 
+function createEmptyExtraRow(forma: string, cuentasBancarias: CuentaBancaria[]): VoucherExtraRow {
+  const firstCb = cuentasBancarias[0]
+  return {
+    forma,
+    banco: firstCb ? firstCb.banco : "atlantida",
+    cuenta_bancaria_id: firstCb ? String(firstCb.id) : "",
+    numero_cheque: "",
+    banco_emisor_cheque: "",
+    monto: "",
+    referencia: "",
+  }
+}
+
 export function CheckoutModal({
   open,
   onClose,
@@ -126,9 +153,12 @@ export function CheckoutModal({
   transferencia,
   setTransferencia,
   refTransferencia,
+  setRefTransferencia,
+  cuentasBancarias = [],
+  cuentaBancariaTransferId = "",
+  setCuentaBancariaTransferId,
   vouchersExtra = [],
   setVouchersExtra,
-  setRefTransferencia,
   onPagoExacto,
   cajaAbierta,
   desgloseEntrada,
@@ -140,10 +170,12 @@ export function CheckoutModal({
   const [showManualVuelto, setShowManualVuelto] = useState(false)
 
   const transferNum = Number(transferencia) || 0
-  const faltanteEfectivo = Math.max(0, Math.round((totalCalculado - transferNum) * 100) / 100)
+  const extraNum = vouchersExtra.reduce((acc, v) => acc + (Number(v.monto) || 0), 0)
+  const noEfectivoTotal = Math.round((transferNum + extraNum) * 100) / 100
+  const faltanteEfectivo = Math.max(0, Math.round((totalCalculado - noEfectivoTotal) * 100) / 100)
   const efectivoNum = Number(efectivo) || 0
   const efectivoAplicado = Math.min(efectivoNum, faltanteEfectivo)
-  const pagoTotal = Math.round((efectivoAplicado + transferNum) * 100) / 100
+  const pagoTotal = Math.round((efectivoAplicado + noEfectivoTotal) * 100) / 100
   const saldoPendiente = Math.max(0, Math.round((totalCalculado - pagoTotal) * 100) / 100)
   const vueltoCalculado = Math.max(0, Math.round((efectivoNum - faltanteEfectivo) * 100) / 100)
 
@@ -301,7 +333,7 @@ export function CheckoutModal({
             </div>
           </div>
 
-          {/* Pago en efectivo + botones rápidos + transferencia */}
+          {/* Pago en efectivo + transferencia + cuenta bancaria */}
           <div className="filter-grid">
             <label>
               {condicionVenta === "credito" ? "Abono inicial en efectivo (L)" : "Pago en efectivo (L)"}
@@ -327,6 +359,22 @@ export function CheckoutModal({
                 onBlur={() => setTransferencia(formatMoneyBlur(transferencia))}
               />
             </label>
+            {setCuentaBancariaTransferId && cuentasBancarias.length > 0 ? (
+              <label>
+                Cuenta bancaria del depósito
+                <select
+                  value={cuentaBancariaTransferId}
+                  onChange={(e) => setCuentaBancariaTransferId(e.target.value)}
+                >
+                  <option value="">Sin cuenta específica</option>
+                  {cuentasBancarias.map((cb) => (
+                    <option key={cb.id} value={cb.id}>
+                      {cb.nombre} ({cb.banco_label} · {cb.numero_cuenta})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
             <label>
               Referencia transferencia (opcional)
               <input
@@ -339,90 +387,170 @@ export function CheckoutModal({
 
           {setVouchersExtra ? (
             <div style={{ border: "1px solid var(--border, #e5e7eb)", borderRadius: 8, padding: "0.65rem" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.4rem" }}>
-                <strong style={{ fontSize: "0.88rem" }}>Vouchers / Transferencias / Depósitos por banco</strong>
-                <button
-                  type="button"
-                  className="button button-quiet"
-                  onClick={() =>
-                    setVouchersExtra([
-                      ...vouchersExtra,
-                      { forma: "voucher", banco: "atlantida", monto: "", referencia: "" },
-                    ])
-                  }
-                >
-                  + Agregar banco
-                </button>
-              </div>
-              {vouchersExtra.map((v, idx) => (
-                <div key={idx} className="filter-grid" style={{ marginBottom: "0.4rem", alignItems: "end" }}>
-                  <label>
-                    Tipo
-                    <select
-                      value={v.forma}
-                      onChange={(e) => {
-                        const next = [...vouchersExtra]
-                        next[idx] = { ...v, forma: e.target.value }
-                        setVouchersExtra(next)
-                      }}
-                    >
-                      {TIPOS_PAGO_BANCO.map((t) => (
-                        <option key={t.code} value={t.code}>
-                          {t.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    Banco
-                    <select
-                      value={v.banco}
-                      onChange={(e) => {
-                        const next = [...vouchersExtra]
-                        next[idx] = { ...v, banco: e.target.value }
-                        setVouchersExtra(next)
-                      }}
-                    >
-                      {BANCOS_HONDURAS.map((b) => (
-                        <option key={b.code} value={b.code}>
-                          {b.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    Monto (L)
-                    <input
-                      inputMode="decimal"
-                      placeholder="0.00"
-                      value={v.monto}
-                      onFocus={(e) => e.currentTarget.select()}
-                      onChange={(e) => {
-                        const next = [...vouchersExtra]
-                        next[idx] = { ...v, monto: sanitizeMoneyInput(e.target.value) }
-                        setVouchersExtra(next)
-                      }}
-                    />
-                  </label>
-                  <label>
-                    Referencia
-                    <input
-                      placeholder="# Voucher / Ref"
-                      value={v.referencia}
-                      onChange={(e) => {
-                        const next = [...vouchersExtra]
-                        next[idx] = { ...v, referencia: e.target.value }
-                        setVouchersExtra(next)
-                      }}
-                    />
-                  </label>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  marginBottom: "0.45rem",
+                  gap: "0.5rem",
+                  flexWrap: "wrap",
+                }}
+              >
+                <strong style={{ fontSize: "0.88rem" }}>
+                  Otros pagos (Voucher POS, Transferencia, Depósito, Cheque)
+                </strong>
+                <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
                   <button
                     type="button"
                     className="button button-quiet"
-                    onClick={() => setVouchersExtra(vouchersExtra.filter((_, i) => i !== idx))}
+                    onClick={() => setVouchersExtra([...vouchersExtra, createEmptyExtraRow("voucher", cuentasBancarias)])}
                   >
-                    Quitar
+                    + Agregar banco / POS
                   </button>
+                  <button
+                    type="button"
+                    className="button button-quiet"
+                    onClick={() => setVouchersExtra([...vouchersExtra, createEmptyExtraRow("cheque", cuentasBancarias)])}
+                  >
+                    + Agregar cheque
+                  </button>
+                </div>
+              </div>
+              {vouchersExtra.map((v, idx) => (
+                <div
+                  key={idx}
+                  style={{
+                    borderTop: idx > 0 ? "1px dashed #e2e8f0" : undefined,
+                    paddingTop: idx > 0 ? "0.45rem" : 0,
+                    marginBottom: "0.45rem",
+                  }}
+                >
+                  <div className="filter-grid" style={{ alignItems: "end" }}>
+                    <label>
+                      Medio de pago
+                      <select
+                        value={v.forma}
+                        onChange={(e) => {
+                          const next = [...vouchersExtra]
+                          next[idx] = { ...v, forma: e.target.value }
+                          setVouchersExtra(next)
+                        }}
+                      >
+                        {TIPOS_PAGO_BANCO.map((t) => (
+                          <option key={t.code} value={t.code}>
+                            {t.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Cuenta bancaria del depósito
+                      <select
+                        value={v.cuenta_bancaria_id}
+                        onChange={(e) => {
+                          const cbId = e.target.value
+                          const cb = cuentasBancarias.find((c) => String(c.id) === cbId)
+                          const next = [...vouchersExtra]
+                          next[idx] = {
+                            ...v,
+                            cuenta_bancaria_id: cbId,
+                            banco: cb ? cb.banco : v.banco,
+                          }
+                          setVouchersExtra(next)
+                        }}
+                      >
+                        <option value="">Otra / Solo banco</option>
+                        {cuentasBancarias.map((cb) => (
+                          <option key={cb.id} value={cb.id}>
+                            {cb.nombre} ({cb.banco_label} · {cb.numero_cuenta})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {!v.cuenta_bancaria_id ? (
+                      <label>
+                        Banco
+                        <select
+                          value={v.banco}
+                          onChange={(e) => {
+                            const next = [...vouchersExtra]
+                            next[idx] = { ...v, banco: e.target.value }
+                            setVouchersExtra(next)
+                          }}
+                        >
+                          {BANCOS_HONDURAS.map((b) => (
+                            <option key={b.code} value={b.code}>
+                              {b.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    ) : null}
+                    <label>
+                      Monto (L)
+                      <input
+                        inputMode="decimal"
+                        placeholder="0.00"
+                        value={v.monto}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onChange={(e) => {
+                          const next = [...vouchersExtra]
+                          next[idx] = { ...v, monto: sanitizeMoneyInput(e.target.value) }
+                          setVouchersExtra(next)
+                        }}
+                      />
+                    </label>
+                    <label>
+                      Referencia
+                      <input
+                        placeholder="# Voucher / Ref"
+                        value={v.referencia}
+                        onChange={(e) => {
+                          const next = [...vouchersExtra]
+                          next[idx] = { ...v, referencia: e.target.value }
+                          setVouchersExtra(next)
+                        }}
+                      />
+                    </label>
+                    {v.forma === "cheque" ? (
+                      <>
+                        <label>
+                          Número de cheque
+                          <input
+                            placeholder="Ej. CHQ-00123"
+                            value={v.numero_cheque}
+                            onChange={(e) => {
+                              const next = [...vouchersExtra]
+                              next[idx] = { ...v, numero_cheque: e.target.value }
+                              setVouchersExtra(next)
+                            }}
+                          />
+                        </label>
+                        <label>
+                          Banco emisor
+                          <input
+                            placeholder="Ej. Banco Ficohsa"
+                            value={v.banco_emisor_cheque}
+                            onChange={(e) => {
+                              const next = [...vouchersExtra]
+                              next[idx] = { ...v, banco_emisor_cheque: e.target.value }
+                              setVouchersExtra(next)
+                            }}
+                          />
+                        </label>
+                      </>
+                    ) : null}
+                    <div>
+                      <button
+                        type="button"
+                        className="button button-quiet"
+                        onClick={() => setVouchersExtra(vouchersExtra.filter((_, i) => i !== idx))}
+                      >
+                        Quitar
+                      </button>
+                    </div>
+                  </div>
                 </div>
               ))}
             </div>

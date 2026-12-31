@@ -7,11 +7,12 @@ import {
   DEFAULT_EMISOR_FISCAL_SAR,
   api,
   fetchConfiguracionFiscalSAR,
+  fetchCuentasBancarias,
   resolverCodigoBarra,
   type EmisorFiscalSAR,
 } from "../api.ts"
 import { AsociarCodigoBarraModal, type ResolucionCodigoEncontrado } from "../components/AsociarCodigoBarraModal.tsx"
-import type { Producto } from "../types.ts"
+import type { CuentaBancaria, Producto } from "../types.ts"
 import { QuickGuideButton } from "../components/QuickGuideButton.tsx"
 import { getLocalDateISO } from "../date.ts"
 import { useAuth } from "../auth/useAuth.ts"
@@ -22,8 +23,8 @@ import {
   hasAnyDesglose,
   type DesgloseBilletes,
 } from "../components/BillDenominationInputs.tsx"
-import { CheckoutModal } from "../components/CheckoutModal.tsx"
-import { InvoiceSheet, type Documento } from "../components/InvoiceSheet.tsx"
+import { CheckoutModal, type VoucherExtraRow } from "../components/CheckoutModal.tsx"
+import { InvoiceSheet, type AbonoPayload, type Documento } from "../components/InvoiceSheet.tsx"
 import { AnularCompensarModal, type AnularCompensarPayload } from "../components/AnularCompensarModal.tsx"
 import { DevolucionClientePanel } from "../components/DevolucionClientePanel.tsx"
 import { SortableTh, useSortableData } from "../components/SortableTable.tsx"
@@ -203,9 +204,9 @@ export function InvoicesPage() {
   const [unknownScanCode, setUnknownScanCode] = useState("")
   const [showAsociarModal, setShowAsociarModal] = useState(false)
   const barcodeScanRef = useRef<HTMLInputElement>(null)
-  const [vouchersExtra, setVouchersExtra] = useState<
-    { forma: string; banco: string; monto: string; referencia: string }[]
-  >([])
+  const [cuentasBancarias, setCuentasBancarias] = useState<CuentaBancaria[]>([])
+  const [cuentaBancariaTransferId, setCuentaBancariaTransferId] = useState("")
+  const [vouchersExtra, setVouchersExtra] = useState<VoucherExtraRow[]>([])
 
   // New PDV invoice view
   const [puntoId, setPuntoId] = useState("")
@@ -346,6 +347,9 @@ export function InvoicesPage() {
     void loadHistorico().catch((e: unknown) =>
       setError(e instanceof ApiError ? e.message : "No se pudo cargar el histórico de facturas."),
     )
+    void fetchCuentasBancarias()
+      .then((res) => setCuentasBancarias(res.cuentas || []))
+      .catch(() => {})
   }, [allowed, loadHistorico])
 
   useEffect(() => {
@@ -438,6 +442,8 @@ export function InvoicesPage() {
       setEfectivo("")
       setTransferencia("")
       setRefTransferencia("")
+      setCuentaBancariaTransferId("")
+      setVouchersExtra([])
       setDesgloseEntrada(emptyDesglose())
       setDesgloseSalida(emptyDesglose())
       setShowCheckout(false)
@@ -445,7 +451,7 @@ export function InvoicesPage() {
   }
 
   function onPagoExacto() {
-    const faltante = Math.max(0, totalCalculado - (Number(transferencia) || 0))
+    const faltante = Math.max(0, totalCalculado - transferTotal)
     setEfectivo(faltante.toFixed(2))
     setDesgloseSalida(emptyDesglose())
   }
@@ -648,6 +654,8 @@ export function InvoicesPage() {
     setEfectivo("")
     setTransferencia("")
     setRefTransferencia("")
+    setCuentaBancariaTransferId("")
+    setVouchersExtra([])
     setLlevaCai(false)
     setDesgloseEntrada(emptyDesglose())
     setDesgloseSalida(emptyDesglose())
@@ -695,10 +703,23 @@ export function InvoicesPage() {
       )
       return
     }
-    const pagos: { forma: string; monto: string; referencia?: string; banco?: string }[] = []
+    const pagos: {
+      forma: string
+      monto: string
+      referencia?: string
+      banco?: string
+      cuenta_bancaria_id?: number
+      numero_cheque?: string
+      banco_emisor_cheque?: string
+    }[] = []
     if (efectivoAplicado > 0) pagos.push({ forma: "efectivo", monto: efectivoAplicado.toFixed(2) })
     if (transferNum > 0) {
-      pagos.push({ forma: "transferencia", monto: transferNum.toFixed(2), referencia: refTransferencia })
+      pagos.push({
+        forma: "transferencia",
+        monto: transferNum.toFixed(2),
+        referencia: refTransferencia,
+        cuenta_bancaria_id: cuentaBancariaTransferId ? Number(cuentaBancariaTransferId) : undefined,
+      })
     }
     for (const v of vouchersExtra) {
       const m = Number(v.monto) || 0
@@ -706,6 +727,9 @@ export function InvoicesPage() {
         pagos.push({
           forma: v.forma || "voucher",
           banco: v.banco || "atlantida",
+          cuenta_bancaria_id: v.cuenta_bancaria_id ? Number(v.cuenta_bancaria_id) : undefined,
+          numero_cheque: v.forma === "cheque" ? v.numero_cheque : undefined,
+          banco_emisor_cheque: v.forma === "cheque" ? v.banco_emisor_cheque : undefined,
           monto: m.toFixed(2),
           referencia: v.referencia,
         })
@@ -837,11 +861,11 @@ export function InvoicesPage() {
     await Promise.all([loadHistorico(), loadDia()])
   }
 
-  async function onAbono(id: number, forma: string, monto: string, referencia: string) {
+  async function onAbono(id: number, payload: AbonoPayload) {
     setError("")
     const isRoute = selectedDoc && (selectedDoc as Documento & { canal?: string }).canal === "ruta"
     const url = isRoute ? `/api/facturacion/ruta/${id}/abonos/` : `/api/facturacion/facturas/${id}/abonos/`
-    await api(url, { method: "POST", body: JSON.stringify({ forma, monto, referencia }) })
+    await api(url, { method: "POST", body: JSON.stringify(payload) })
     setSuccess("Abono registrado.")
     const [hist] = await Promise.all([loadHistorico(), loadDia()])
     if (selectedDoc && selectedDoc.id === id) {
@@ -1641,6 +1665,9 @@ export function InvoicesPage() {
             onSubmit={onEmitInvoice}
             saving={saving}
             canOperate={canOperate}
+            cuentasBancarias={cuentasBancarias}
+            cuentaBancariaTransferId={cuentaBancariaTransferId}
+            setCuentaBancariaTransferId={setCuentaBancariaTransferId}
             vouchersExtra={vouchersExtra}
             setVouchersExtra={setVouchersExtra}
             selectedPuntoName={selectedPuntoName}
@@ -1893,6 +1920,7 @@ export function InvoicesPage() {
                 factura={selectedDoc}
                 empresa={historico?.empresa || "Depósito Olanchito"}
                 emisor={emisorFiscal}
+                cuentasBancarias={cuentasBancarias}
                 canAct={canOperate}
                 onAnular={onAnular}
                 onAbono={onAbono}
